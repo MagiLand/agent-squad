@@ -238,13 +238,15 @@ before that line existed. `budget` comes from its header.
   ancestor" answer, makes the whole outcome `null`. That includes the
   ancestry checks of the reviews that decide, in the command's own reads
   and in their rebuild, where a review that a failed check leaves out would
-  otherwise change `pass`. The checks of a `fixed` disposition's SHA decide
-  only whether that disposition stands, never which reviews count, so a Git
-  error in one, such as for a SHA that no local object holds, changes
-  nothing. Only Git that cannot start or times out there makes the outcome
-  `null`, since the read then leaves out the approval it was checking. The
-  rebuild answers those checks without Git. The command itself still reads
-  such a failure as "not an ancestor", as `status` does.
+  otherwise change `pass`. The command's own reads still leave that review
+  out, as `status` does. The checks of a `fixed` disposition's SHA decide
+  only whether that disposition stands, never which reviews count, so Git
+  exiting with an error in one, as for a SHA that no local object holds,
+  changes nothing. Git that cannot start or times out there changes the
+  read as it changes `status`. Either the read fails, and a failed read
+  after publication leaves the decision to the reads before publication,
+  or it leaves out the approval the check was for, and the outcome is
+  `null`. The rebuild answers those checks without Git.
 
 ### Reviewer configuration
 

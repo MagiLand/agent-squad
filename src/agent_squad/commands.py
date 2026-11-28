@@ -137,7 +137,7 @@ def state_for(
     can change which reviews count: every failure of a review's checks,
     and only an error that Git raises in a ``fixed`` disposition's checks,
     whose no decides nothing about a review but whose error makes
-    ``derive`` drop the approval it was checking (#184)."""
+    ``derive`` leave out the approval it was checking, or fail (#184)."""
     pr = snapshot.pr
     # Fetch the exact branches without updating any checked-out branch.
     git_output(

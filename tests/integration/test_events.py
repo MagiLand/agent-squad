@@ -1211,12 +1211,15 @@ class OutcomeTests:
         # Git exits 128 in its ancestry checks. They decide only that the
         # disposition does not stand, never which reviews count: the third
         # review keeps its pass whether the read after publication decides
-        # or fails, and the run is the same as with recording off. Git that
-        # cannot start in one of them, which makes that read leave out the
-        # approval it was checking, still gives null (REV-10).
+        # or fails, and the run is the same as with recording off. When that
+        # read fails, the rebuild answers those checks without Git: the
+        # recording run starts no Git process that may fetch. Git that
+        # cannot start in the check of whether the approval stands, which
+        # makes the read after publication leave the approval out, gives
+        # null (REV-10).
         absent = "ab" * 20
-        runs, posts = {}, {}
-        for name in ("off", "on", "fails", "start"):
+        runs, posts, git = {}, {}, {}
+        for name in ("off", "on", "fails-off", "fails", "start"):
             f, _ = self.fresh()
             f.review("changes_requested", [finding()])
             fix = f.push("value = 1\nsecond = 20\n")
@@ -1231,10 +1234,11 @@ class OutcomeTests:
             self.assertIn("invalid_disposition",
                           [d["kind"] for d in f.status()["diagnostics"]])
             mark = f.root / "start-mark"
-            if name == "off":
+            if name in ("off", "fails-off"):
                 f.env["AGENT_SQUAD_EVENTS"] = "off"
-            elif name == "fails":
+            if name.startswith("fails"):
                 f.settings(snapshot_reads=0, fail_snapshot_read=2)
+                log = wrap_git(f)
             elif name == "start":
                 hooks = f.root / "hooks"
                 hooks.mkdir()
@@ -1247,12 +1251,25 @@ class OutcomeTests:
                 f.settings(mark_after_write=str(mark))
             start = len(f.read_model()["calls"])
             result = f.review("needs_human",
-                              expected=1 if name == "fails" else 0)
+                              expected=1 if name.startswith("fails") else 0)
             self.assertFalse(mark.exists())
             runs[name] = without_commits((result, forge_calls(f, start)))
             posts[name] = outcomes(f, "review", "post")
+            if name.startswith("fails"):
+                git[name] = [
+                    re.sub(r"\b[0-9a-f]{40}\b", "<commit>", line)
+                    for line in log.read_text().splitlines()
+                ]
         self.assertEqual(runs["on"], runs["off"])
+        self.assertEqual(runs["fails"], runs["fails-off"])
         self.assertEqual(runs["start"], runs["off"])
+        self.assertEqual(posts["fails-off"], posts["off"])
+        added = list(git["fails"])
+        for line in git["fails-off"]:
+            added.remove(line)
+        self.assertTrue(any("merge-base" in line for line in added))
+        self.assertEqual(
+            [line for line in added if not line.endswith(" [local]")], [])
         self.assertEqual(len(posts["off"]), 2)
         self.assertEqual(posts["on"][:2], posts["off"])
         self.assertEqual(posts["on"][2], {
