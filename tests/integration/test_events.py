@@ -675,6 +675,41 @@ class OutcomeTests:
             "task_amended": False, "reused": False,
         })
 
+    def test_a_reused_amendment_is_described_as_the_forge_holds_it(
+        self,
+    ) -> None:
+        f = self.f
+        # A retry with another budget and recommendation reuses the
+        # amendment and describes it, not itself (REV-13).
+        task = TASK.replace("Exercise", "Amend")
+        posted = f.decision(task=task, budget=5, recommendation="followed")
+        expected = {
+            "kind": "task-amendment", "merge_instruction": None,
+            "recommendation": "followed", "budget": 5,
+            "task_amended": True, "reused": True,
+        }
+        for record in (True, False):
+            with self.subTest(record_line=record):
+                if not record:
+                    # An amendment from before the Decision record line
+                    # (§7.9): no kind and no recommendation are recorded.
+                    model = f.read_model()
+                    published = model["prs"]["1"]["conversation"][-1]
+                    line = ("Decision record: kind=task-amendment"
+                            " recommendation=followed\n\n")
+                    self.assertIn(line, published["body"])
+                    published["body"] = published["body"].replace(line, "")
+                    f.save_model(model)
+                    expected.update(kind=None, recommendation=None)
+                rerun = f.decision(task=task, budget=6,
+                                   recommendation="changed")
+                self.assertEqual(rerun["decision"]["id"],
+                                 posted["decision"]["id"])
+                self.assertTrue(rerun["reused"])
+                self.assertTrue(rerun["task_mirrored"])
+                self.assertEqual(self.last("decision", "post"), expected)
+                self.assertEqual(len(f.status()["decisions"]), 1)
+
     def test_a_resumed_review_keeps_its_published_anchors(self) -> None:
         f = self.f
         f.review("changes_requested", [finding()])

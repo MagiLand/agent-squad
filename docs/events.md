@@ -157,6 +157,12 @@ Each outcome has exactly these keys, in this order:
 | `reviewer launch` | `effort` | the reasoning-effort level named in `reviewer.start_args`, or `null` |
 | `reviewer launch` | `reviewer_skill` | the first 16 lowercase hexadecimal characters of the SHA-256 digest of the installed `~/.agents/skills/squad-reviewer/SKILL.md`; `null` when that file cannot be read or is not a regular file |
 
+A `decision post` run that reuses an identical Task amendment describes the
+amendment as the forge holds it, not the run's own options. `kind` and
+`recommendation` come from the amendment's Decision record line, and are
+`null` when it has no line that `status` accepts, as for an amendment posted
+before that line existed. `budget` comes from its header.
+
 ### Review measures
 
 - **Previous reviewed head.** The `head` of the latest tagged review before
