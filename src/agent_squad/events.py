@@ -62,9 +62,12 @@ CONFIG_OPTIONS = ("-c", "--config")
 HARNESS_VERSIONS = {"claude": "2.1.332", "codex": "0.172.0"}
 # Per Reviewer kind: every option its harness's --help lists for the
 # top-level command, by the arguments it takes, so that the value of one
-# option is never read as another option (REV-9). docs/events.md repeats
-# the lists. The one unsafe mistake here is an option that takes a value
-# listed under "flag".
+# option is never read as another option (REV-9). "exit" holds the help
+# and version options, after which the harness starts no session.
+# docs/events.md repeats the lists. A row that gives an option fewer
+# arguments than the harness does, such as a value-taking option under
+# "flag" or "optional", lets the option's value be read as a setting; one
+# that gives it more lets the next option's value be read as one.
 HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
     "claude": {
         "flag": (
@@ -73,12 +76,13 @@ HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
             "--continue", "--dangerously-skip-permissions", "--desktop",
             "--disable-slash-commands",
             "--exclude-dynamic-system-prompt-sections", "--fork-session",
-            "--forward-subagent-text", "-h", "--help", "--ide",
+            "--forward-subagent-text", "--ide",
             "--include-hook-events", "--include-partial-messages",
             "--no-chrome", "--no-session-persistence", "-p", "--print",
             "--replay-user-messages", "--restricted", "--safe-mode",
-            "--strict-mcp-config", "--tmux", "--verbose", "-v", "--version",
+            "--strict-mcp-config", "--tmux", "--verbose",
         ),
+        "exit": ("-h", "--help", "-v", "--version"),
         "value": (
             "--agent", "--agents", "--append-system-prompt", "--autocompact",
             "--debug-file", "--effort", "--environment", "--fallback-model",
@@ -105,9 +109,9 @@ HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
             "--strict-config", "--oss", "--approve-for-me",
             "--dangerously-bypass-approvals-and-sandbox",
             "--dangerously-bypass-hook-trust", "--worktree", "--search",
-            "--no-alt-screen", "--no-daemon", "-h", "--help", "-V",
-            "--version",
+            "--no-alt-screen", "--no-daemon",
         ),
+        "exit": ("-h", "--help", "-V", "--version"),
         "value": (
             "-c", "--config", "--enable", "--disable", "--remote",
             "--remote-auth-token-env", "-m", "--model", "--local-provider",
@@ -117,6 +121,10 @@ HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
         "variadic": ("-i", "--image"),
     },
 }
+# Arguments a harness acts on wherever they stand, before it reads its
+# options: with --handle-uri, Claude Code handles a URI instead of starting
+# a session.
+INTERCEPTED = {"claude": ("--handle-uri",), "codex": ()}
 DISABLE_VARIABLE = "AGENT_SQUAD_EVENTS"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 FILE_FLAGS = (
@@ -184,13 +192,17 @@ def named_settings(
     its value is never read as a setting, and ``--`` ends the options
     (REV-1, REV-9). Only the documented forms name a setting. One named
     more than once, or with a value that fails ``SETTING_VALUE``, is None.
-    Both are None when any argument before ``--`` is not understood: an
-    option the table lacks, another spelling, a positional argument, or
-    ``--`` where a value was due. A profile or settings file is never read.
+    Both are None when the harness would start no session (a help or
+    version option, an ``INTERCEPTED`` argument, or an option that needs a
+    value and gets none) and when any argument before ``--`` is not
+    understood: an option the table lacks, another spelling, or a
+    positional argument. A profile or settings file is never read.
     """
     nothing: dict[str, str | None] = {"model": None, "effort": None}
     table = HARNESS_OPTIONS.get(kind)
-    if table is None:
+    if table is None or any(
+        token in INTERCEPTED[kind] for token in start_args
+    ):
         return nothing
     takes = {name: arity for arity, names in table.items() for name in names}
     names = {
@@ -202,7 +214,8 @@ def named_settings(
     tokens = list(start_args)
 
     def dashed(index: int) -> bool:
-        """Whether the harness reads this argument as an option."""
+        """Whether the argument looks like an option: ``--`` does, ``-``
+        alone does not."""
         return len(tokens[index]) > 1 and tokens[index].startswith("-")
 
     index = 0
@@ -215,18 +228,22 @@ def named_settings(
         if not (joined and name.startswith("--")):
             name, attached = token, None
         arity = takes.get(name)
-        if arity is None or (arity == "flag" and attached is not None):
+        if arity in (None, "exit") or (
+            arity == "flag" and attached is not None
+        ):
             return nothing
         value = attached
         if attached is not None:
             pass  # A joined value is the option's whole value.
         elif arity in ("value", "variadic"):
-            # The harness takes the next argument whatever it looks like.
-            if index < len(tokens):
-                if tokens[index] == "--":
-                    return nothing  # Harnesses disagree on this one.
-                value = tokens[index]
-                index += 1
+            # Claude Code takes the next argument whatever it looks like,
+            # "--" included. Codex never takes one that looks like an
+            # option: it reads it as one, and refuses to start, as either
+            # harness does when the value is missing.
+            if index == len(tokens) or (kind == "codex" and dashed(index)):
+                return nothing
+            value = tokens[index]
+            index += 1
             while arity == "variadic" and index < len(tokens) and (
                 not dashed(index)
             ):

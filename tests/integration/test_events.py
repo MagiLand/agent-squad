@@ -244,8 +244,9 @@ class EventStoreTests(unittest.TestCase):
             "-c", f'api_key="{markers["secret"]}"',
             "-c", f"model_provider={markers['secret']}",
             "-p", markers["profile"], "-m", "gpt-6.2-sol",
-            # The value of another option, shaped like a model form.
-            "--enable", f"--model={markers['shaped']}",
+            # The value of another option, shaped like a -c model form.
+            # (Codex refuses a value that looks like an option.)
+            "--enable", f"model={markers['shaped']}",
             "-c", "model_reasoning_effort=high",
         ])
         path.write_text(json.dumps(config))
@@ -1136,10 +1137,15 @@ class GitHubLaunchFormTests(unittest.TestCase):
                         "--effort", "low"], None, "low"),
             ("claude", ["--model", "--effort=Synthetic-level_46"],
              None, None),
-            ("codex", ["-p", "--model=Synthetic-profile_47", "-m", "c6"],
+            ("codex", ["-p", "model=Synthetic-profile_47", "-m", "c6"],
              "c6", None),
-            ("codex", ["--enable", "-m", "-c",
+            ("codex", ["--enable", "model=Synthetic-feature_49", "-c",
                        "model_reasoning_effort=high"], None, "high"),
+            # Codex refuses an option's value that looks like an option.
+            ("codex", ["-p", "--model=Synthetic-profile_47", "-m", "c6"],
+             None, None),
+            ("codex", ["--enable", "-m", "-c",
+                       "model_reasoning_effort=high"], None, None),
             # An argument that is not understood: nothing is recorded.
             ("claude", ["--model", "opus", "--unlisted-option"], None, None),
             ("codex", ["-m", "c7", "Synthetic-prompt_48"], None, None),

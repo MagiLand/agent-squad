@@ -224,8 +224,10 @@ credential.
   - they select a Codex profile (`-p`, `--profile`) or Claude settings
     (`--settings`) and name the setting nowhere else;
   - after quote removal, the value does not match
-    `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}$` in full, which keeps a path, a
-    space, or any longer text out of the store;
+    `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}$` in full, which keeps an absolute
+    or home-relative path, a space, or any longer text out of the store. A
+    relative path that starts with a letter or digit, such as
+    `models/x.gguf`, matches and is recorded;
   - any argument is not understood
     ([Reviewer arguments](#reviewer-arguments)), which makes both values
     `null`.
@@ -233,16 +235,28 @@ credential.
 ### Reviewer arguments
 
 A form counts only where the harness itself would read it as that option.
-In `--append-system-prompt --model=X`, the harness takes `--model=X` as the
+In `--append-system-prompt --model=X`, Claude Code takes `--model=X` as the
 prompt text, so it is never recorded as a model. The arguments are
-therefore read once, from left to right, as the harness reads them:
+therefore read once, from left to right, as the harness reads them. Here an
+argument looks like an option when it starts with `-` and is not `-` alone.
 
 - **An option takes the arguments its row below says.** What an option
   takes is never read as a setting, whatever it looks like. A value joined
   to a long option with `=`, as in `--settings=X`, is that option's whole
   value.
+- **Where a value is due, the harnesses differ.** Claude Code takes the
+  next argument whatever it looks like, `--` included. Codex never takes
+  one that looks like an option, `--` included: it reads it as an option or
+  as the end of the options, and refuses to start, so both values are
+  `null`.
 - **`--` ends the options.** What follows it is positional, such as a
   prompt, and is never read.
+- **Both values are `null` when the harness would start no session.** That
+  is the case for a help or version option before `--`, for an option that
+  needs a value at the end of the arguments, and, for Claude Code, for
+  `--handle-uri` anywhere, even after `--`: Claude Code looks for it before
+  it reads its options, and then handles the URI that follows instead of
+  starting a session.
 - **Both values are `null` when any argument before `--` is not
   understood.** After such an argument, nothing can say which later
   arguments are options and which are values. That is the case for:
@@ -251,24 +265,24 @@ therefore read once, from left to right, as the harness reads them:
   - another spelling of an option: a value joined to a short option (`-mX`,
     `-m=X`), grouped short options (`-pc`), or a value joined to an option
     that takes none;
-  - a positional argument, such as a prompt or a subcommand;
-  - `--` where an option's value was due, which the harnesses read
-    differently.
+  - a positional argument, such as a prompt or a subcommand.
 
 So name the model and the effort level with the forms above, beside options
 from this table only. The table lists every option that the `--help` of
 Claude Code 2.1.332 and of Codex CLI 0.172.0 prints for the top-level
-command. "An optional value" means the next argument, unless it starts with
-`-`. "One or more values" means the next argument, and then every argument
-up to the next one that starts with `-`.
+command. "An optional value" means the next argument, unless it looks like
+an option. "One or more values" means the next argument, as for one value,
+and then every argument up to the next one that looks like an option.
 
 | `reviewer.kind` | Takes | Options |
 | --- | --- | --- |
-| `claude` | no value | `--allow-dangerously-skip-permissions`, `--ax-screen-reader`, `--bg`, `--background`, `--bare`, `--brief`, `--chrome`, `-c`, `--continue`, `--dangerously-skip-permissions`, `--desktop`, `--disable-slash-commands`, `--exclude-dynamic-system-prompt-sections`, `--fork-session`, `--forward-subagent-text`, `-h`, `--help`, `--ide`, `--include-hook-events`, `--include-partial-messages`, `--no-chrome`, `--no-session-persistence`, `-p`, `--print`, `--replay-user-messages`, `--restricted`, `--safe-mode`, `--strict-mcp-config`, `--tmux`, `--verbose`, `-v`, `--version` |
+| `claude` | no value | `--allow-dangerously-skip-permissions`, `--ax-screen-reader`, `--bg`, `--background`, `--bare`, `--brief`, `--chrome`, `-c`, `--continue`, `--dangerously-skip-permissions`, `--desktop`, `--disable-slash-commands`, `--exclude-dynamic-system-prompt-sections`, `--fork-session`, `--forward-subagent-text`, `--ide`, `--include-hook-events`, `--include-partial-messages`, `--no-chrome`, `--no-session-persistence`, `-p`, `--print`, `--replay-user-messages`, `--restricted`, `--safe-mode`, `--strict-mcp-config`, `--tmux`, `--verbose` |
+| `claude` | help or version | `-h`, `--help`, `-v`, `--version` |
 | `claude` | one value | `--agent`, `--agents`, `--append-system-prompt`, `--autocompact`, `--debug-file`, `--effort`, `--environment`, `--fallback-model`, `--input-format`, `--json-schema`, `--max-budget-usd`, `--model`, `-n`, `--name`, `--output-format`, `--permission-mode`, `--permission-prompts`, `--plugin-dir`, `--plugin-url`, `--remote-control-session-name-prefix`, `--session-id`, `--setting-sources`, `--settings`, `--system-prompt`, `--system-prompt-snapshot` |
 | `claude` | an optional value | `--cloud`, `-d`, `--debug`, `--from-pr`, `--prompt-suggestions`, `--remote-control`, `-r`, `--resume`, `--teleport`, `-w`, `--worktree` |
 | `claude` | one or more values | `--add-dir`, `--allowedTools`, `--allowed-tools`, `--betas`, `--disallowedTools`, `--disallowed-tools`, `--file`, `--mcp-config`, `--tools` |
-| `codex` | no value | `--strict-config`, `--oss`, `--approve-for-me`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--worktree`, `--search`, `--no-alt-screen`, `--no-daemon`, `-h`, `--help`, `-V`, `--version` |
+| `codex` | no value | `--strict-config`, `--oss`, `--approve-for-me`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--worktree`, `--search`, `--no-alt-screen`, `--no-daemon` |
+| `codex` | help or version | `-h`, `--help`, `-V`, `--version` |
 | `codex` | one value | `-c`, `--config`, `--enable`, `--disable`, `--remote`, `--remote-auth-token-env`, `-m`, `--model`, `--local-provider`, `-p`, `--profile`, `-s`, `--sandbox`, `-C`, `--cd`, `--add-dir`, `-a`, `--ask-for-approval` |
 | `codex` | one or more values | `-i`, `--image` |
 

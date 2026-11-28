@@ -212,7 +212,8 @@ class StoreTests(unittest.TestCase):
         # knows, under the same number of arguments.
         takes = {"no value": "flag", "one value": "value",
                  "an optional value": "optional",
-                 "one or more values": "variadic"}
+                 "one or more values": "variadic",
+                 "help or version": "exit"}
         documented_options: dict[str, dict[str, tuple[str, ...]]] = {}
         for match in re.finditer(
                 r"^\| `([a-z]+)` \| ([a-z ]+) \| (.*) \|$", reading,
@@ -525,16 +526,21 @@ class StoreTests(unittest.TestCase):
             ("claude", ("--model", "opus", "--effort", "high", "--",
                         "--model=other", "--effort", "low"), "opus", "high"),
             ("codex", ("-m", "o3", "--", "-m", "o4"), "o3", None),
-            # The separator where a value was due: nothing is recorded,
-            # because the harnesses read it differently.
+            # The separator where a value is due: Claude Code takes it as
+            # that value, and Codex refuses to start.
             ("claude", ("--model", "--", "opus"), None, None),
-            ("codex", ("-c", "--", "model=o3"), None, None),
-            ("codex", ("--config", "--", "model_reasoning_effort=high"),
-             None, None),
             ("claude", ("--effort", "high", "--model", "--", "opus"),
              None, None),
             ("claude", ("--effort", "high", "--append-system-prompt", "--",
-                        "--model=opus"), None, None),
+                        "--model=opus"), "opus", "high"),
+            ("claude", ("--append-system-prompt", "--", "--model", "opus"),
+             "opus", None),
+            ("codex", ("-c", "--", "model=o3"), None, None),
+            ("codex", ("--config", "--", "model_reasoning_effort=high"),
+             None, None),
+            ("codex", ("-c", "--", "-m", "o3"), None, None),
+            ("codex", ("-m", "--", "-c", "model_reasoning_effort=high"),
+             None, None),
         ):
             if model == "x":  # Only the effort is repeated here.
                 arguments = (*arguments, "--model", "x")
@@ -563,6 +569,8 @@ class StoreTests(unittest.TestCase):
             ("claude", ("--model", "--effort=high"), None, None),
             ("claude", ("--effort", "--model", "opus"), None, None),
             ("claude", ("--model", "--effort", "high"), None, None),
+            # Codex reads an argument that looks like an option as one,
+            # even where a value is due, and then refuses to start.
             ("codex", ("-m", "-c", "model_reasoning_effort=high"),
              None, None),
             ("codex", ("-p", "--model=Profile_1"), None, None),
@@ -570,6 +578,14 @@ class StoreTests(unittest.TestCase):
             ("codex", ("-c", "--model=o3"), None, None),
             ("codex", ("-c", "-m", "o3"), None, None),
             ("codex", ("--config", "-c", "model=o3"), None, None),
+            ("codex", ("-p", "model=o4", "-m", "c6"), "c6", None),
+            ("codex", ("-c", "model_reasoning_effort=x", "--profile",
+                       "model_reasoning_effort=high"), None, "x"),
+            # A lone "-" is a value to both harnesses.
+            ("claude", ("-r", "-", "--model", "x"), "x", None),
+            ("claude", ("--add-dir", "a", "-", "--model", "x"), "x", None),
+            ("codex", ("-p", "-", "-m", "c6"), "c6", None),
+            ("codex", ("-i", "a", "-", "-m", "c6"), "c6", None),
         ):
             with self.subTest(kind=kind, arguments=arguments):
                 self.assertEqual(
@@ -589,15 +605,23 @@ class StoreTests(unittest.TestCase):
                 for option in options:
                     if option in listed:
                         continue  # The forms above cover a setting's own.
+                    # Codex never takes a value that looks like an option.
+                    dashed = none if kind == "codex" else real
                     cases = {
                         "flag": (
                             ((option, "--model", "real"), real),
                             ((option, "--model=real"), real),
                             ((option, "word", "--model", "real"), none),
                         ),
+                        "exit": (
+                            ((option, "--model", "real"), none),
+                            (("--model", "real", option), none),
+                            (("--model", "real", "--", option), real),
+                        ),
                         "value": (
                             ((option, "--model=Leak_1", "--model", "real"),
-                             real),
+                             dashed),
+                            ((option, "-", "--model", "real"), real),
                             ((option, "--model", "Leak_1"), none),
                             ((option, "word", "--model", "real"), real),
                             ((option, "--model=Leak_1"), none),
@@ -612,7 +636,8 @@ class StoreTests(unittest.TestCase):
                         ),
                         "variadic": (
                             ((option, "--model=Leak_1", "word", "word",
-                              "--model", "real"), real),
+                              "--model", "real"), dashed),
+                            ((option, "-", "-", "--model", "real"), real),
                             ((option, "--model", "Leak_1"), none),
                             ((option, "word", "--model=real"), real),
                         ),
@@ -628,7 +653,7 @@ class StoreTests(unittest.TestCase):
                         with self.subTest(kind=kind, arguments=joined):
                             self.assertEqual(
                                 events.named_settings(kind, joined),
-                                none if arity == "flag" else real)
+                                none if arity in ("flag", "exit") else real)
         # A joined value is the whole value: what follows is positional.
         self.assertEqual(events.named_settings(
             "claude", ("--add-dir=/a", "/b", "--model", "real")), none)
@@ -664,6 +689,50 @@ class StoreTests(unittest.TestCase):
                     events.named_settings(kind, arguments),
                     {"model": None, "effort": None})
 
+    def test_arguments_that_start_no_session_record_no_setting(
+            self) -> None:
+        none = {"model": None, "effort": None}
+        for kind, arguments in (
+            # Help or version, wherever it stands before the separator.
+            ("claude", ("--help", "--model", "opus")),
+            ("claude", ("--model", "opus", "-h")),
+            ("claude", ("--model", "opus", "-v")),
+            ("claude", ("--effort", "high", "--version")),
+            ("codex", ("-m", "o3", "--help")),
+            ("codex", ("-h", "-m", "o3")),
+            ("codex", ("-m", "o3", "-V")),
+            ("codex", ("--version", "-c", "model=o3")),
+            # An option that needs a value, at the end.
+            ("claude", ("--model", "opus", "--append-system-prompt")),
+            ("codex", ("-m", "o3", "-p")),
+            # Claude Code handles a URI instead, wherever --handle-uri
+            # stands, even as another option's value or after "--".
+            ("claude", ("--handle-uri", "claude://x", "--model", "opus")),
+            ("claude", ("--model", "opus", "--handle-uri", "claude://x")),
+            ("claude", ("--append-system-prompt", "--handle-uri",
+                        "--model", "opus")),
+            ("claude", ("--model", "opus", "--", "--handle-uri", "x")),
+        ):
+            with self.subTest(kind=kind, arguments=arguments):
+                self.assertEqual(
+                    events.named_settings(kind, arguments), none)
+        for kind, arguments, model in (
+            # After the separator, help is a positional argument.
+            ("claude", ("--model", "opus", "--", "--help"), "opus"),
+            ("codex", ("-m", "o3", "--", "--version"), "o3"),
+            # Claude Code takes it as a value that is due; Codex refuses.
+            ("claude", ("--append-system-prompt", "--help",
+                        "--model", "opus"), "opus"),
+            ("codex", ("-p", "--help", "-m", "o3"), None),
+            # Only Claude Code acts on --handle-uri.
+            ("codex", ("-p", "--handle-uri", "-m", "o3"), None),
+            ("codex", ("-m", "o3", "--", "--handle-uri"), "o3"),
+        ):
+            with self.subTest(kind=kind, arguments=arguments):
+                self.assertEqual(
+                    events.named_settings(kind, arguments),
+                    {"model": model, "effort": None})
+
     def test_a_named_setting_must_match_the_value_pattern(self) -> None:
         for value, expected in (
             ("a", "a"), ("A" * 64, "A" * 64), ("A" * 65, None),
@@ -671,6 +740,8 @@ class StoreTests(unittest.TestCase):
             ("o3 high", None), ("o3\tx", None), ("model_x", "model_x"),
             ("o3;rm", None), ("tête", None), ("o3=4", None),
             ("~/.secret", None), ("/etc/token", None),
+            # A relative path that starts with a letter or digit passes.
+            ("models/x.gguf", "models/x.gguf"),
         ):
             with self.subTest(value=value):
                 self.assertEqual(
@@ -681,6 +752,8 @@ class StoreTests(unittest.TestCase):
             ('model="o3"', "o3"), ("model='o3'", "o3"),
             ("model=\"'o3'\"", None), ("model=\"o3'", None),
             ('model="', None), ('model=""', None), ("model=o3", "o3"),
+            # Spaces around the value are kept, so it fails the pattern.
+            ("model= o3", None), ("model=o3 ", None),
         ):
             with self.subTest(item=item):
                 self.assertEqual(events.named_settings(
