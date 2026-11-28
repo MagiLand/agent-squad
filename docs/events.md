@@ -122,15 +122,25 @@ its write:
 
 A refused run (exit code `4`), a usage error, and a run that fails before its
 write have `outcome: null`, and so does every other command. A write counts
-as happened once the forge's answer to it shows the submitted review or the
-posted reply, even when reading it back then fails for any reason (exit code
-`1`), such as a Git error in the token check before that read, or is
-interrupted with Ctrl-C (exit code `130`), as Forgejo's review and reply
-read-backs can be. Forgejo groups a thread by the root's review, path, and
-position, so its answer shows a reply only when it names all three. A run
-whose write cannot be confirmed has `outcome: null`: one interrupted before
-the forge answered, and one whose answer or read-back shows something else,
-such as a review Forgejo kept as a draft or a reply in another thread.
+as happened once the forge's answer to it shows the requested write, even
+when reading it back then fails for any reason (exit code `1`), such as a
+Git error in the token check before that read, or is interrupted with
+Ctrl-C (exit code `130`), as Forgejo's review and reply read-backs can be.
+The answer, or the read-back where the adapter reads one, shows the write
+when it names the acting account and the text the run sent, and:
+
+- for a review, the requested state, not a draft (`PENDING`), the reviewed
+  head, and a new review, not one the run read before publishing;
+- for a reply, the finding's thread: on GitHub its root, and on Forgejo,
+  which groups a thread by the root's review, path, and position, all
+  three.
+
+A run whose write cannot be confirmed has `outcome: null`: one interrupted
+before the forge answered, and one whose answer or read-back shows
+something else, such as a review GitHub or Forgejo kept as a draft, a reply
+in another thread, or a Reviewer start whose answer names another name,
+agent, directory, workspace, pane, or terminal than those requested. Its
+exit code and output stay what they would otherwise be.
 
 Each outcome has exactly these keys, in this order:
 
@@ -171,10 +181,17 @@ before that line existed. `budget` comes from its header.
   this one, from the reviews `review post` already reads. The read after
   publication decides, so a stranded draft that the run submitted before
   publishing counts as an earlier review. When that read fails, the reviews
-  read before publication decide, with each draft the run submitted as the
-  forge answered its submission. For `--resume`, it is the latest one
-  before the resumed review. For `--resume`, `blocking`, `optional`, and
-  `pass` also describe the resumed review.
+  read before publication decide, with each draft the run submitted and the
+  published review as the forge answered them. On Forgejo, a review whose
+  read-back failed counts after all of them. For `--resume`, it is the
+  latest one before the resumed review. For `--resume`, `blocking`,
+  `optional`, and `pass` also describe the resumed review.
+- **A review that does not count.** When the reviews that decide hold the
+  review but do not accept it as a tagged review, as `status` would not, it
+  has no pass and the outcome is `null`. Two examples are a review GitHub
+  stored as a draft, and an approval with an unsettled blocking finding
+  from a draft the run submitted first. A review that the read after
+  publication does not return yet counts after every review it lists.
 - **Line counts.** `diff_lines` and `diff_lines_since_previous` sum the
   added and deleted lines of `git diff --numstat` with the rename detection
   that anchor validation uses. A binary file counts `0`.

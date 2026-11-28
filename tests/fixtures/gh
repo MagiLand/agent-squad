@@ -37,13 +37,14 @@ def output(value):
 
 
 def answer(value):
-    """The answer to a write: the first answered write creates the file
-    ``mark_after_write`` names, so a test can fail a later step of the
-    same run (#184)."""
+    """The answer to a write: ``answer_fields`` replaces fields of what was
+    stored, so the answer shows another write than the stored one, and the
+    first answered write creates the file ``mark_after_write`` names, so a
+    test can fail a later step of the same run (#184)."""
     mark = settings.pop("mark_after_write", None)
     if mark:
         open(mark, "w").close()
-    return value
+    return {**value, **settings.get("answer_fields", {})}
 
 
 def fail(message, status=422):
@@ -1076,8 +1077,13 @@ if parts[5] == "reviews":
             fail("injected interruption before review write", 503)
         if settings.get("reject_batch") and payload.get("comments"):
             fail("batch anchor rejection")
+        # keep_review_pending: GitHub stores the review as a draft and
+        # answers with it (#184 REV-12).
         review = review_record(
-            pr, payload["body"], payload["event"], payload["commit_id"]
+            pr, payload["body"],
+            "PENDING" if settings.get("keep_review_pending")
+            else payload["event"],
+            payload["commit_id"],
         )
         for index, comment in enumerate(payload.get("comments", [])):
             if index in settings.get("drop_batch_comments", []):

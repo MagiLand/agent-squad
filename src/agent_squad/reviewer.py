@@ -670,8 +670,10 @@ def launch(
             if error.code == "agent_not_ready":
                 events.outcome(started_outcome)
             raise
+        # Only a start whose answer names the requested Reviewer (#184).
+        startup = verify_agent(started.get("agent"), worktree, resource)
         events.outcome(started_outcome)
-        if verify_agent(started.get("agent"), worktree, resource) == "blocked":
+        if startup == "blocked":
             raise RetainedError(
                 "Reviewer is blocked; answer in its pane, then adopt"
             )

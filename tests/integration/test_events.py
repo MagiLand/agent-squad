@@ -1100,9 +1100,10 @@ class OutcomeTests:
         return commands.review_outcome(
             self.f.repo, self.f.base, self.head, "changes_requested", inputs,
             ["REV-1"], False,
-            {"id": None, "submitted": (), "current": None, "failed": []},
-            lambda: {"reviews": [{"id": 1, "head": previous}],
-                     "findings": []},
+            {"id": None, "submitted": (), "published": None, "current": None,
+             "read": frozenset(), "failed": []},
+            lambda: ({"reviews": [{"id": 1, "head": previous}],
+                      "findings": []}, frozenset({1})),
         )
 
     def test_a_read_after_publication_that_fails(self) -> None:
@@ -1235,6 +1236,66 @@ class OutcomeTests:
 class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     root_failure = {"reject_batch": True}
 
+    def test_a_review_github_keeps_as_a_draft(self) -> None:
+        f = self.f
+        # GitHub stores the review as a draft and answers with it, or with
+        # the review requested: the run keeps its result, and its event
+        # records no outcome. The answer shows a draft (REV-12), or the read
+        # after publication holds one, which has no pass.
+        submitted = {"state": "APPROVED",
+                     "submitted_at": "2026-01-01T00:00:00Z"}
+        for answer in ({}, submitted):
+            with self.subTest(answer=answer):
+                f.settings(keep_review_pending=True, answer_fields=answer)
+                result = f.review("approved")
+                self.assertEqual((result["verdict"], result["findings"]),
+                                 ("approved", []))
+                self.assertIsNone(self.last("review", "post"))
+                f.settings(keep_review_pending=False, answer_fields={})
+                self.assertEqual(
+                    [r["state"] for r in
+                     f.read_model()["prs"]["1"]["reviews"]], ["PENDING"])
+                self.assertEqual(f.status()["reviews"], [])
+                model = f.read_model()
+                model["prs"]["1"]["reviews"] = []
+                f.save_model(model)
+
+    def test_an_answer_that_shows_another_write_records_no_outcome(
+        self,
+    ) -> None:
+        f = self.f
+        f.review("changes_requested", [finding()])
+        state = f.status()
+        root = state["findings"][0]["root"]["id"]
+        # Each field that names the write, changed in GitHub's answer alone:
+        # the run keeps its exit code, and its event records no outcome.
+        # The unchanged answer then records one (Task item 2).
+        other = ({"user": {"login": "someone-else"}},
+                 {"body": "Other text."})
+        for group, command, write, changes in (
+            # needs_human asks for COMMENTED, which a dismissal also reads as.
+            # A new review's answer cannot name a review read before it.
+            ("review", "post", lambda: f.review("needs_human"), (
+                {"state": "PENDING", "submitted_at": None},
+                {"state": "APPROVED"}, {"state": "DISMISSED"},
+                {"commit_id": "0" * 40}, {"id": state["reviews"][0]["id"]},
+                *other)),
+            ("thread", "reply",
+             lambda: f.reply("REV-1", "Scripted reply prose."),
+             ({"in_reply_to_id": root + 1000}, *other)),
+            ("decision", "post", lambda: f.decision(fid="REV-1"), other),
+            ("stop", "post", lambda: self.stop("scope"), other),
+        ):
+            for fields in (*changes, {}):
+                with self.subTest(command=command, fields=fields):
+                    f.settings(answer_fields=fields)
+                    write()
+                    outcome = self.last(group, command)
+                    if fields:
+                        self.assertIsNone(outcome)
+                    else:
+                        self.assertIsNotNone(outcome)
+
     def test_a_submitted_draft_counts_toward_the_pass(self) -> None:
         f = self.f
         strand_draft(f, self.head)
@@ -1244,6 +1305,58 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         self.assertEqual(
             (outcome["pass"], outcome["diff_lines_since_previous"],
              outcome["findings_on_changed_lines"]), (2, 0, 0))
+
+    def test_a_review_a_submitted_draft_makes_invalid_has_no_pass(
+        self,
+    ) -> None:
+        # The stranded draft that review post submits first lists a blocking
+        # finding, so the approval it then publishes has unsettled blocking
+        # findings: status counts the draft and not the approval. Whether
+        # the read after publication decides or, when it fails, the reviews
+        # read before it with the draft and the approval as GitHub answered
+        # them, the approval has no pass. The next review is pass 2.
+        blocked = REVIEW.replace("## Findings\n\nnone\n",
+                                 "## Findings\n\nREV-1 [blocking] Draft\n")
+        self.assertNotEqual(blocked, REVIEW)
+        for fails in (False, True):
+            with self.subTest(read_after_publication_fails=fails):
+                f, head = self.fresh()
+                strand_draft(f, head, "changes_requested", blocked)
+                f.settings(snapshot_reads=0,
+                           fail_snapshot_read=2 if fails else None)
+                f.review("approved", expected=1 if fails else 0)
+                f.settings(fail_snapshot_read=None)
+                self.assertEqual(
+                    [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
+                    [(50, "changes_requested")])
+                f.review("needs_human")
+                passes = outcomes(f, "review", "post")
+                self.assertIsNone(passes[0])
+                self.assertEqual(passes[1]["pass"], 2)
+
+    def test_a_start_answer_naming_another_reviewer_records_no_launch(
+        self,
+    ) -> None:
+        f = self.f
+        # Herdr's answer to the start names another Reviewer than the one
+        # requested, which launch refuses with exit 3: no outcome. With the
+        # answer unchanged, one. Herdr answers alike on either forge.
+        for fields in ({"name": "another"}, {"agent": "another"},
+                       {"cwd": "/elsewhere"}, {"workspace_id": "w-another"},
+                       {"pane_id": "p-another"}, {"terminal_id": "t-another"},
+                       {}):
+            with self.subTest(fields=fields):
+                f.herdr_settings(start_answer_fields=fields)
+                result = f.cli("reviewer", "launch", "--pr", "1",
+                               expected=3 if fields else 0)
+                outcome = self.last("reviewer", "launch", 3 if fields else 0)
+                if fields:
+                    self.assertIn("unexpected Reviewer identity",
+                                  result["error"])
+                    self.assertIsNone(outcome)
+                else:
+                    self.assertIsNotNone(outcome)
+                f.cli("reviewer", "close", "--pr", "1")
 
     def test_a_submitted_draft_and_a_failed_read_after_publication(
         self,
