@@ -804,9 +804,11 @@ class OutcomeTests:
         first = plumbing_commit(f, [self.head, main], cases, "merge main")
         f.git("push", "origin", f"{first}:{branch}")
         f.review("changes_requested", [finding()], head=first, base=main)
+        # The line with the carriage return is replaced in a hunk that
+        # also adds a line, so splitting it there would break the hunk.
         cases = {
             b"blank.txt": f"ONE\n\nTHREE\n{padding}last\n".encode(),
-            b"cr.txt": b"keep\nz\n",
+            b"cr.txt": b"X\nkeep\nz\n",
             b"caf\xe9.txt": b"one\ntwo\n",
         }
         main = plumbing_commit(f, [main], cases, "main: change the cases")
@@ -814,22 +816,22 @@ class OutcomeTests:
         head = plumbing_commit(f, [first, main], {
             **cases,
             b"blank.txt": f"ONE\n\nTHREE\n{padding}LAST\n".encode(),
-            b"cr.txt": b"keep\nZ\n",
+            b"cr.txt": b"X\nkeep\nZ\n",
         }, "merge main, and change the last lines")
         f.git("push", "origin", f"{head}:{branch}")
         f.review("changes_requested", [
             finding(title="Unchanged"),
             {**finding(title="Blank", line=8), "path": "blank.txt"},
-            {**finding(title="Return", line=2), "path": "cr.txt"},
+            {**finding(title="Return", line=3), "path": "cr.txt"},
         ], head=head, base=main)
         outcome = self.last("review", "post")
-        # blank.txt: 3 added, 3 deleted; cr.txt: 1 added, 2 deleted; the
+        # blank.txt: 3 added, 3 deleted; cr.txt: 2 added, 2 deleted; the
         # file with a Latin-1 name: 2 added.
         self.assertEqual(
             (outcome["pass"], outcome["diff_lines_since_previous"],
-             outcome["findings_on_changed_lines"]), (2, 11, 2))
+             outcome["findings_on_changed_lines"]), (2, 12, 2))
         self.assertEqual(changed_lines(f.repo, first, head), {
-            "blank.txt": {1, 3, 8}, "cr.txt": {2}, "caf\udce9.txt": {1, 2},
+            "blank.txt": {1, 3, 8}, "cr.txt": {1, 3}, "caf\udce9.txt": {1, 2},
         })
 
     def test_how_git_draws_a_difference_does_not_change_the_measures(
