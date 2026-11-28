@@ -1333,39 +1333,30 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                 model["prs"]["1"]["reviews"] = []
                 f.save_model(model)
 
-    def test_a_ctrl_c_during_a_read_back_keeps_a_confirmed_write(
-        self,
-    ) -> None:
-        f = self.f
-        # Ctrl-C after Forgejo's answer showed the write, while the run
-        # reads it back: the run ends with 130 and describes the write, as
-        # when the read-back fails.
-        trap: dict = {"path": None, "posted": False}
+    def interrupt_read_back(self, pattern: str, *args: str) -> int:
+        """Run the CLI with ``args`` and send it SIGINT while Forgejo holds
+        the first read after a POST to a path matching ``pattern``."""
+        posted = [False]
         reached, release = threading.Event(), threading.Event()
-        self.addCleanup(release.set)
         original = Handler.handle_request
 
         def handle_request(handler: Handler) -> None:
             path = urlsplit(handler.path).path
-            if (trap["path"] and trap["posted"] and handler.command == "GET"
-                    and re.search(trap["path"], path)):
-                trap["posted"] = False
+            if (posted[0] and handler.command == "GET"
+                    and re.search(pattern, path)):
+                posted[0] = False
                 reached.set()
                 release.wait(30)
                 return  # The client has gone; answer nothing.
             original(handler)
-            if (trap["path"] and handler.command == "POST"
-                    and re.search(trap["path"], path)):
-                trap["posted"] = True
+            if handler.command == "POST" and re.search(pattern, path):
+                posted[0] = True
 
-        def interrupted(pattern: str, *args: str) -> int:
-            trap.update(path=pattern, posted=False)
-            reached.clear()
-            release.clear()
+        with patch.object(Handler, "handle_request", handle_request):
             process = subprocess.Popen(
                 [sys.executable, "-m", "agent_squad", *args, "--json"],
-                cwd=f.worktree, env=f.env, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                cwd=self.f.worktree, env=self.f.env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             try:
                 self.assertTrue(reached.wait(60), "no read-back")
@@ -1376,36 +1367,74 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                     process.kill()
                     process.wait()
                 release.set()
-                trap["path"] = None
 
-        with patch.object(Handler, "handle_request", handle_request):
-            code = interrupted(
-                r"/pulls/1/reviews(/\d+)?$", "review", "post", "--as",
-                "reviewer", "--pr", "1", "--head", self.head, "--base",
-                f.base, "--verdict", "changes_requested", "--summary",
-                f.summary, "--verified-dispositions", f.verified,
-                "--threads", f.write("threads.json", json.dumps([finding()])))
-            self.assertNotEqual(code, 0)
-            self.assertEqual(self.last("review", "post", 130), {
-                "verdict": "changes_requested", "blocking": 1,
-                "optional": 0, "pass": 1, "resumed": False, "diff_lines": 2,
-                "diff_lines_since_previous": None,
-                "findings_on_changed_lines": None,
-            })
-            # Resuming posts the review's thread root.
-            ident = f.status()["reviews"][0]["id"]
-            f.review("changes_requested", [finding()], resume=ident)
-            code = interrupted(
-                r"/pulls/1/reviews/\d+/comments$", "thread", "reply",
-                "--as", "implementer", "--pr", "1", "--finding", "REV-1",
-                "--disposition", "rejected", "--body",
-                f.write("reply.md", "Scripted reply prose."))
-            self.assertNotEqual(code, 0)
-            self.assertEqual(self.last("thread", "reply", 130), {
-                "disposition": "rejected", "verification": None,
-                "rejection": None,
-            })
+    def interrupt_review(self, verdict: str, threads: list[dict]) -> int:
+        f = self.f
+        return self.interrupt_read_back(
+            r"/pulls/1/reviews(/\d+)?$", "review", "post", "--as",
+            "reviewer", "--pr", "1", "--head", self.head, "--base", f.base,
+            "--verdict", verdict, "--summary", f.summary,
+            "--verified-dispositions", f.verified,
+            "--threads", f.write("threads.json", json.dumps(threads)))
+
+    def interrupt_reply(self) -> int:
+        return self.interrupt_read_back(
+            r"/pulls/1/reviews/\d+/comments$", "thread", "reply", "--as",
+            "implementer", "--pr", "1", "--finding", "REV-1",
+            "--disposition", "rejected", "--body",
+            self.f.write("reply.md", "Scripted reply prose."))
+
+    def test_a_ctrl_c_during_a_read_back_keeps_a_confirmed_write(
+        self,
+    ) -> None:
+        f = self.f
+        # Ctrl-C after Forgejo's answer showed the write, while the run
+        # reads it back: the run ends with 130 and describes the write, as
+        # when the read-back fails.
+        self.assertNotEqual(
+            self.interrupt_review("changes_requested", [finding()]), 0)
+        self.assertEqual(self.last("review", "post", 130), {
+            "verdict": "changes_requested", "blocking": 1,
+            "optional": 0, "pass": 1, "resumed": False, "diff_lines": 2,
+            "diff_lines_since_previous": None,
+            "findings_on_changed_lines": None,
+        })
+        # Resuming posts the review's thread root.
+        ident = f.status()["reviews"][0]["id"]
+        f.review("changes_requested", [finding()], resume=ident)
+        self.assertNotEqual(self.interrupt_reply(), 0)
+        self.assertEqual(self.last("thread", "reply", 130), {
+            "disposition": "rejected", "verification": None,
+            "rejection": None,
+        })
         self.assertEqual(len(f.status()["findings"][0]["replies"]), 1)
+
+    def test_a_write_its_answer_does_not_show_stays_unconfirmed(
+        self,
+    ) -> None:
+        f = self.f
+        # Forgejo's answer shows a draft, or a reply with other text, so
+        # neither a failed nor an interrupted read-back confirms the write
+        # (REV-6).
+        f.settings(unknown_event_pending=True)
+        self.assertNotEqual(self.interrupt_review("approved", []), 0)
+        self.assertIsNone(self.last("review", "post", 130))
+        f.settings(unknown_event_pending=False)
+        model = f.read_model()
+        model["prs"]["1"]["reviews"] = []
+        f.save_model(model)
+        f.review("changes_requested", [finding()])
+        f.settings(answer_other_body=True, fail_read_after_write=True)
+        error = f.reply("REV-1", "Scripted reply prose.",
+                        disposition="rejected", expected=1)
+        self.assertIn("injected read-back failure", error["error"])
+        self.assertIsNone(self.last("thread", "reply", 1))
+        f.settings(fail_read_after_write=False, fail_next_read=False)
+        self.assertNotEqual(self.interrupt_reply(), 0)
+        self.assertIsNone(self.last("thread", "reply", 130))
+        # Both replies were stored.
+        f.settings(answer_other_body=False)
+        self.assertEqual(len(f.status()["findings"][0]["replies"]), 2)
 
     def test_a_reply_the_read_back_does_not_show(self) -> None:
         f = self.f

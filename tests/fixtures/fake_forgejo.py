@@ -611,7 +611,12 @@ class Handler(BaseHTTPRequestHandler):
                     pr.setdefault("comments", []).append(row)
                 if settings.get("fail_read_after_write"):
                     settings["fail_next_read"] = True
-                return 200, comment_wire(row, pr, settings)
+                answer = comment_wire(row, pr, settings)
+                if settings.get("answer_other_body"):
+                    # The answer shows text other than the stored comment's,
+                    # so it does not confirm the write (#184 REV-6).
+                    answer["body"] += " (shown otherwise)"
+                return 200, answer
             rows = [comment_wire(c, pr, settings)
                     for c in pr.get("comments", [])
                     if c["pull_request_review_id"] == review_id]
