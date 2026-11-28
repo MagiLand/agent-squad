@@ -813,6 +813,49 @@ class OutcomeTests:
         f.review("approved", expected=1)
         self.assertIsNone(self.last("review", "post", 1))
 
+    def test_a_failing_diff_and_disabled_recording_change_nothing(
+        self,
+    ) -> None:
+        # An outcome's own work never shows in the command (item 6).
+        f = self.f
+        log = wrap_git(f)
+        f.settings(**self.root_failure, fail_roots=["REV-1"])
+        f.review("changes_requested", [finding()], expected=1)
+        f.settings(fail_roots=[])
+        ident = f.status()["reviews"][0]["id"]
+        f.review("changes_requested", [finding()], resume=ident)
+        self.assertIn("--numstat", log.read_text())
+        arguments = f.history[-1]["command"][1:]
+
+        def run(**env: str) -> tuple:
+            saved = dict(f.env)
+            f.env.update(env)
+            log.write_text("")
+            start = len(f.read_model()["calls"])
+            try:
+                result = f.run(
+                    [sys.executable, "-m", "agent_squad", *arguments,
+                     "--json"], cwd=f.worktree)
+            finally:
+                f.env = saved
+            return (result.returncode, result.stdout, result.stderr,
+                    forge_calls(f, start), remote_reads(log))
+
+        before = len(read_events(self.store))
+        disabled = run(AGENT_SQUAD_EVENTS="off")
+        calls = log.read_text()
+        self.assertEqual(len(read_events(self.store)), before)
+        self.assertNotIn("--numstat", calls)
+        self.assertNotIn("--unified=0", calls)
+        # Recording adds no forge call and no fetch, and changes no output.
+        self.assertEqual(run(), disabled)
+        self.assertIsNotNone(self.last("review", "post"))
+        failing = run(OUTCOME_GIT_FAIL="1")
+        self.assertIn("--numstat", log.read_text())
+        self.assertEqual(failing, disabled)
+        self.assertEqual(disabled[0], 0)
+        self.assertIsNone(self.last("review", "post"))
+
 
 class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     root_failure = {"reject_batch": True}
@@ -1026,54 +1069,6 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                         disposition="rejected", expected=1)
         self.assertIn("read-back mismatch", error["error"])
         self.assertIsNone(self.last("thread", "reply", 1))
-
-
-class OutcomeSideEffectTests(unittest.TestCase):
-    """An outcome's own git work never shows in the command (item 6)."""
-
-    def test_a_failing_diff_and_disabled_recording_change_nothing(
-        self,
-    ) -> None:
-        f = ForgeFixture()
-        self.addCleanup(f.close)
-        f.initialize()
-        f.candidate()
-        f.create_pr()
-        store = Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events"
-        log = wrap_git(f)
-        f.settings(reject_batch=True, fail_roots=["REV-1"])
-        f.review("changes_requested", [finding()], expected=1)
-        f.settings(fail_roots=[])
-        ident = f.status()["reviews"][0]["id"]
-        f.review("changes_requested", [finding()], resume=ident)
-        self.assertIn("--numstat", log.read_text())
-        arguments = f.history[-1]["command"][1:]
-
-        def run(**env: str) -> tuple[int, str, str]:
-            saved = dict(f.env)
-            f.env.update(env)
-            log.write_text("")
-            try:
-                result = f.run(
-                    [sys.executable, "-m", "agent_squad", *arguments,
-                     "--json"], cwd=f.worktree)
-            finally:
-                f.env = saved
-            return result.returncode, result.stdout, result.stderr
-
-        before = len(read_events(store))
-        disabled = run(AGENT_SQUAD_EVENTS="off")
-        calls = log.read_text()
-        self.assertEqual(len(read_events(store)), before)
-        self.assertNotIn("--numstat", calls)
-        self.assertNotIn("--unified=0", calls)
-        failing = run(OUTCOME_GIT_FAIL="1")
-        self.assertIn("--numstat", log.read_text())
-        self.assertEqual(failing, disabled)
-        self.assertEqual(disabled[0], 0)
-        event = read_events(store)[-1]
-        self.assertEqual((event["command"], event["exit_code"],
-                          event["outcome"]), ("post", 0, None))
 
 
 class ForgejoEventTests(unittest.TestCase):
