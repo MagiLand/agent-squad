@@ -493,43 +493,52 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(actual, expected)
         self.assertEqual(self.events(), [])
 
-    def test_the_output_is_written_out_before_the_outcome_work(
-            self) -> None:
-        # The outcome's git work only delays the exit: what the command
-        # printed reaches its reader first.
+    def test_recording_leaves_the_output_streams_alone(self) -> None:
+        # Writing or flushing either stream could wait for a slow reader,
+        # and a Ctrl-C during that wait would then end the run otherwise
+        # than with recording off.
+        recording = [False]
+        touched: list = []
+
         class Stream(io.StringIO):
-            flushed = ""
+            def write(self, text: str) -> int:
+                if recording[0]:
+                    touched.append(("write", text))
+                return super().write(text)
 
             def flush(self) -> None:
+                if recording[0]:
+                    touched.append(("flush",))
                 super().flush()
-                self.flushed = self.getvalue()
 
-        def run(value: object, seen: list) -> object:
-            def compute() -> dict:
-                seen.append((stdout.getvalue(), stdout.flushed,
-                             stderr.getvalue(), stderr.flushed))
-                return {"reason": "repeat"}
+        real = events.record
 
+        def watched(*args: object, **options: object) -> None:
+            recording[0] = True
+            try:
+                real(*args, **options)
+            finally:
+                recording[0] = False
+
+        def run(value: object) -> object:
             def execute(args: object) -> object:
-                events.outcome(compute)
+                events.outcome(lambda: {"reason": "repeat"})
                 if isinstance(value, BaseException):
                     raise value
                 return value
             return execute
 
         arguments = (*STOP, "repeat", "--body", "b.md")
-        for value, printed in (({"id": 1}, "stdout"),
-                               (ValueError("forge failed"), "stderr")):
-            with self.subTest(value=value):
-                stdout, stderr = Stream(), Stream()
-                seen: list = []
-                self.run_cli(*arguments, result=run(value, seen),
-                             streams=(stdout, stderr))
-                [(out, out_flushed, err, err_flushed)] = seen
-                self.assertTrue(out if printed == "stdout" else err)
-                self.assertEqual((out_flushed, err_flushed), (out, err))
-                self.assertEqual(self.events()[-1]["outcome"],
-                                 {"reason": "repeat"})
+        with patch.object(events, "record", watched):
+            for value in ({"id": 1}, ValueError("forge failed")):
+                with self.subTest(value=value):
+                    _, out, err = self.run_cli(
+                        *arguments, result=run(value),
+                        streams=(Stream(), Stream()))
+                    self.assertTrue(out or err)
+                    self.assertEqual(touched, [])
+                    self.assertEqual(self.events()[-1]["outcome"],
+                                     {"reason": "repeat"})
 
     def test_named_settings_take_only_the_documented_forms(self) -> None:
         for kind, arguments, model, effort in (

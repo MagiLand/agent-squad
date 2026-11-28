@@ -330,10 +330,14 @@ and then every argument up to the next one that looks like an option.
   `outcome: null` and leaves the exit code, standard output, and standard
   error unchanged. So does a Ctrl-C while it is computed, and a Ctrl-C
   while the event is written can lose the event instead: either way the
-  command has already finished. Standard output and standard error are
-  flushed before the outcome is computed, so computing it delays only the
-  exit. With `AGENT_SQUAD_EVENTS=off`, no outcome is computed: no extra
-  `git` process runs and the skill file is not read.
+  command has already finished. Recording never writes to or flushes
+  standard output or standard error, so waiting for a slow reader of the
+  output, and a Ctrl-C during that wait, come after recording, as they
+  would with recording off. Computing the outcome can therefore delay, by
+  the time its `git` commands take, output the command left buffered, such
+  as output to a pipe, and the traceback Python prints when a Ctrl-C ends
+  the command. With `AGENT_SQUAD_EVENTS=off`, no outcome is computed: no
+  extra `git` process runs and the skill file is not read.
 - `doctor` reports the store's path in an `event store` row: `pass` when it
   is writable, a warning when it is not (never a failure), or `pass` naming
   `AGENT_SQUAD_EVENTS=off` when recording is disabled. The check creates the

@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import sys
 import time
 from typing import TYPE_CHECKING
 import uuid
@@ -452,18 +451,13 @@ def record(
     """Append the run's event; any failure leaves the command unchanged.
 
     A Ctrl-C while recording also leaves it unchanged, since the command
-    has already finished.
+    has already finished. Recording never writes to or flushes standard
+    output or standard error: waiting there for a slow reader would bring
+    that wait, and a Ctrl-C during it, into the recording.
     """
     try:
         if disabled(environ):
             return
-        # The command's output reaches its reader before the outcome's
-        # git work, which only delays the exit.
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:
-                pass
         ended = datetime.now(timezone.utc)
         event = run_event(root, arguments, args, exit_code, started, ended)
         line = (json.dumps(event, separators=(",", ":")) + "\n").encode()
