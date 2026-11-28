@@ -73,9 +73,11 @@ class StoreTests(unittest.TestCase):
         self.store = self.root / "state/agent-squad/events"
 
     def run_cli(self, *arguments: str, environ: dict | None = None,
-                result: object = None) -> tuple[object, str, str]:
+                result: object = None,
+                streams: tuple[io.StringIO, io.StringIO] | None = None,
+                ) -> tuple[object, str, str]:
         """Run main in-process against this test's store."""
-        stdout, stderr = io.StringIO(), io.StringIO()
+        stdout, stderr = streams or (io.StringIO(), io.StringIO())
         execute = (
             patch("agent_squad.cli.execute", side_effect=result)
             if isinstance(result, BaseException) or callable(result)
@@ -455,19 +457,79 @@ class StoreTests(unittest.TestCase):
             return run
 
         arguments = (*STOP, "repeat", "--body", "b.md")
+        # A Ctrl-C while the outcome is computed comes after the command
+        # finished, so it changes nothing either.
         for error in (OSError("git failed"), ValueError("bad"),
-                      RuntimeError("no home")):
+                      RuntimeError("no home"), KeyboardInterrupt()):
             for value in ({"id": 1}, ValueError("forge failed")):
                 with self.subTest(error=error, value=value):
                     expected = self.run_cli(
                         *arguments, environ=disabled,
                         result=failing(error, value))
-                    actual = self.run_cli(
-                        *arguments, result=failing(error, value))
+                    try:
+                        actual = self.run_cli(
+                            *arguments, result=failing(error, value))
+                    except KeyboardInterrupt:
+                        self.fail("the outcome's Ctrl-C ended the run")
                     self.assertEqual(actual, expected)
                     self.assertIsNone(self.events()[-1]["outcome"])
         self.assertEqual(
-            [e["exit_code"] for e in self.events()], [0, 1] * 3)
+            [e["exit_code"] for e in self.events()], [0, 1] * 4)
+
+    def test_a_ctrl_c_while_recording_changes_no_output_or_exit_code(
+            self) -> None:
+        disabled = {**self.environ, "AGENT_SQUAD_EVENTS": "off"}
+        arguments = (*STOP, "repeat", "--body", "b.md")
+        for value in ({"id": 1}, ValueError("forge failed")):
+            with self.subTest(value=value):
+                expected = self.run_cli(
+                    *arguments, environ=disabled, result=value)
+                with patch.object(events, "open_store",
+                                  side_effect=KeyboardInterrupt):
+                    try:
+                        actual = self.run_cli(*arguments, result=value)
+                    except KeyboardInterrupt:
+                        self.fail("a Ctrl-C while recording ended the run")
+                self.assertEqual(actual, expected)
+        self.assertEqual(self.events(), [])
+
+    def test_the_output_is_written_out_before_the_outcome_work(
+            self) -> None:
+        # The outcome's git work only delays the exit: what the command
+        # printed reaches its reader first.
+        class Stream(io.StringIO):
+            flushed = ""
+
+            def flush(self) -> None:
+                super().flush()
+                self.flushed = self.getvalue()
+
+        def run(value: object, seen: list) -> object:
+            def compute() -> dict:
+                seen.append((stdout.getvalue(), stdout.flushed,
+                             stderr.getvalue(), stderr.flushed))
+                return {"reason": "repeat"}
+
+            def execute(args: object) -> object:
+                events.outcome(compute)
+                if isinstance(value, BaseException):
+                    raise value
+                return value
+            return execute
+
+        arguments = (*STOP, "repeat", "--body", "b.md")
+        for value, printed in (({"id": 1}, "stdout"),
+                               (ValueError("forge failed"), "stderr")):
+            with self.subTest(value=value):
+                stdout, stderr = Stream(), Stream()
+                seen: list = []
+                self.run_cli(*arguments, result=run(value, seen),
+                             streams=(stdout, stderr))
+                [(out, out_flushed, err, err_flushed)] = seen
+                self.assertTrue(out if printed == "stdout" else err)
+                self.assertEqual((out_flushed, err_flushed), (out, err))
+                self.assertEqual(self.events()[-1]["outcome"],
+                                 {"reason": "repeat"})
 
     def test_named_settings_take_only_the_documented_forms(self) -> None:
         for kind, arguments, model, effort in (

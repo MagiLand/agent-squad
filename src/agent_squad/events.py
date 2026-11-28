@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 from typing import TYPE_CHECKING
 import uuid
@@ -172,7 +173,9 @@ def computed_outcome(
         return None
     try:
         value = _outcome()
-    except Exception:
+    except (Exception, KeyboardInterrupt):
+        # A Ctrl-C here comes after the command finished: the run keeps
+        # its exit code and output, as it would without recording.
         return None
     if not isinstance(value, dict) or tuple(value) != fields or any(
         item is not None and type(item) not in (bool, int, str)
@@ -446,10 +449,21 @@ def record(
     started: float,
     environ: Mapping[str, str] = os.environ,
 ) -> None:
-    """Append the run's event; any failure leaves the command unchanged."""
+    """Append the run's event; any failure leaves the command unchanged.
+
+    A Ctrl-C while recording also leaves it unchanged, since the command
+    has already finished.
+    """
     try:
         if disabled(environ):
             return
+        # The command's output reaches its reader before the outcome's
+        # git work, which only delays the exit.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:
+                pass
         ended = datetime.now(timezone.utc)
         event = run_event(root, arguments, args, exit_code, started, ended)
         line = (json.dumps(event, separators=(",", ":")) + "\n").encode()
@@ -458,7 +472,7 @@ def record(
             os.write(descriptor, line)
         finally:
             os.close(descriptor)
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         pass
 
 

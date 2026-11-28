@@ -75,7 +75,7 @@ Each event has exactly these keys, in this order:
 | `pr` | the number given to `--pr`, or `null` |
 | `issue` | the number given to `--issue`, or `null`. Other numeric options, such as `--from-issue`, are not recorded |
 | `exit_code` | the process exit code (§10.1 of the specification) |
-| `duration_ms` | wall time in whole milliseconds from the start of the CLI's entry point to the end of the run; Python start-up and module imports are not included |
+| `duration_ms` | wall time in whole milliseconds from the start of the CLI's entry point to the end of the run; Python start-up, module imports, and computing the outcome, which follows the run, are not included |
 | `outcome` | an object describing what the run's write did ([Outcomes](#outcomes)); `null` for every other run |
 
 The command names are those of the specification's
@@ -320,9 +320,12 @@ and then every argument up to the next one that looks like an option.
   read-only `git` commands (`diff` and `merge-base`) on local objects. Any
   error while computing it, such as a failing `git diff`, records
   `outcome: null` and leaves the exit code, standard output, and standard
-  error unchanged. With
-  `AGENT_SQUAD_EVENTS=off`, no outcome is computed: no extra `git` process
-  runs and the skill file is not read.
+  error unchanged. So does a Ctrl-C while it is computed, and a Ctrl-C
+  while the event is written can lose the event instead: either way the
+  command has already finished. Standard output and standard error are
+  flushed before the outcome is computed, so computing it delays only the
+  exit. With `AGENT_SQUAD_EVENTS=off`, no outcome is computed: no extra
+  `git` process runs and the skill file is not read.
 - `doctor` reports the store's path in an `event store` row: `pass` when it
   is writable, a warning when it is not (never a failure), or `pass` naming
   `AGENT_SQUAD_EVENTS=off` when recording is disabled. The check creates the

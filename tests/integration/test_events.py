@@ -709,6 +709,45 @@ class OutcomeTests:
             changed_lines(f.repo, first, head)["example.py"], {1, 3})
         self.assertEqual(changed_line_count(f.repo, first, head), 5)
 
+    def test_a_ctrl_c_while_the_outcome_is_computed_changes_nothing(
+        self,
+    ) -> None:
+        f = self.f
+        # The outcome's line count runs a git that sends SIGINT to the CLI,
+        # as a Ctrl-C after the review was published would.
+        real = shutil.which("git", path=f.env["PATH"])
+        tools = f.root / "interrupting-git"
+        tools.mkdir()
+        sent = f.root / "interrupt-sent"
+        (tools / "git").write_text(
+            "#!/bin/sh\n"
+            'if [ -n "$GIT_NO_LAZY_FETCH" ]; then\n'
+            '  case " $* " in *" --numstat "*)\n'
+            f'    : > "{sent}"; kill -INT "$PPID"; exec sleep 5;;\n'
+            "  esac\n"
+            "fi\n"
+            f'exec "{real}" "$@"\n'
+        )
+        (tools / "git").chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, "-m", "agent_squad", "review", "post", "--as",
+             "reviewer", "--pr", "1", "--head", self.head, "--base",
+             f.base, "--verdict", "changes_requested", "--summary",
+             f.summary, "--verified-dispositions", f.verified, "--threads",
+             f.write("threads.json", json.dumps([finding()])), "--json"],
+            cwd=f.worktree, capture_output=True, text=True, timeout=90,
+            env={**f.env, "PATH": f"{tools}{os.pathsep}{f.env['PATH']}"},
+        )
+        self.assertTrue(sent.exists())
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIsNone(self.last("review", "post"))
+        [review] = f.status()["reviews"]
+        self.assertEqual(json.loads(result.stdout), {
+            "review_id": review["id"], "head": self.head,
+            "verdict": "changes_requested", "findings": ["REV-1"],
+            "resumed": False,
+        })
+
     def test_patch_text_does_not_change_the_measures(self) -> None:
         f = self.f
         # REV-7: a blank context line Git prints without its space, hunks
