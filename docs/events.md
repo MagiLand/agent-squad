@@ -6,16 +6,19 @@ across every repository it runs in: how often commands fail or are refused,
 how long they take, and how often a loop stops or a merge leaves cleanup
 incomplete. Humans read what those agents write, not the files.
 
-An event holds no free text. Every value is a number, a boolean, `null`, or
-a word from a fixed set the CLI defines. An event names the command, numbers
-taken from the `--pr` and `--issue` options, the exit code, a hash that
-identifies the repository without naming it, and, for five commands, an
-outcome: what the command's write did, such as a review's verdict and its
-number of findings. No title, body, path, branch, account name, finding ID,
-or commit ID is stored. The only argument values stored are the Reviewer's
-model and reasoning-effort level, and only in the form that
-[Reviewer configuration](#reviewer-configuration) allows. No content of a
-client repository leaves that repository through this file.
+An event holds no free text. An event names the command, numbers taken from
+the `--pr` and `--issue` options, the exit code, a hash that identifies the
+repository without naming it, and, for five commands, an outcome: what the
+command's write did, such as a review's verdict and its number of findings.
+Every value is a number, a boolean, `null`, or a word from a fixed set the
+CLI defines, except the event's random ID, its time, the CLI's version, the
+repository hash, the digest of the Reviewer's skill file, and the
+Reviewer's model and reasoning-effort level. Those two are the only argument
+values stored, and only in the short form that
+[Reviewer configuration](#reviewer-configuration) allows. No title, body,
+account name, finding ID, or commit ID is stored, and no path or branch of
+the repository. No content of a client repository leaves that repository
+through this file.
 
 This is schema version 2. Version 1, introduced by
 [#148](https://github.com/MagiLand/agent-squad/issues/148), recorded CLI runs
@@ -294,9 +297,13 @@ and then every argument up to the next one that looks like an option.
 - **Counting each write once.** Count each review once by `project`, `pr`,
   and `outcome.pass`: a `--resume` run repeats the pass of the run that
   published it. Count each decision once by skipping events whose
-  `outcome.reused` is `true`.
+  `outcome.reused` is `true`. A Task amendment that one run posted without
+  confirming it, which records `outcome: null`, and that a rerun then
+  reused is counted zero times this way.
 - **Passes.** A pass's `review post` or `stop post` event belongs to the
-  latest `reviewer launch` event for the same `project` and `pr` before it.
+  latest `reviewer launch` event with an outcome for the same `project` and
+  `pr` before it. A launch refused or failed before Herdr started the
+  Reviewer has `outcome: null` and starts no pass.
   Pass duration and loop time follow from the `time` of the `reviewer
   launch`, `review post`, and `handoff` events of the same PR.
 - **Reviewer rules.** To match a `reviewer_skill` value to a commit of this
