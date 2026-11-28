@@ -7,12 +7,16 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
+from tests.fixtures.fake_forgejo import Handler
 from tests.forge_support import (
     REVIEW, TASK, ForgeFixture, ForgejoFixture, finding,
 )
@@ -1268,6 +1272,80 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                 model = f.read_model()
                 model["prs"]["1"]["reviews"] = []
                 f.save_model(model)
+
+    def test_a_ctrl_c_during_a_read_back_keeps_a_confirmed_write(
+        self,
+    ) -> None:
+        f = self.f
+        # Ctrl-C after Forgejo's answer showed the write, while the run
+        # reads it back: the run ends with 130 and describes the write, as
+        # when the read-back fails.
+        trap: dict = {"path": None, "posted": False}
+        reached, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        original = Handler.handle_request
+
+        def handle_request(handler: Handler) -> None:
+            path = urlsplit(handler.path).path
+            if (trap["path"] and trap["posted"] and handler.command == "GET"
+                    and re.search(trap["path"], path)):
+                trap["posted"] = False
+                reached.set()
+                release.wait(30)
+                return  # The client has gone; answer nothing.
+            original(handler)
+            if (trap["path"] and handler.command == "POST"
+                    and re.search(trap["path"], path)):
+                trap["posted"] = True
+
+        def interrupted(pattern: str, *args: str) -> int:
+            trap.update(path=pattern, posted=False)
+            reached.clear()
+            release.clear()
+            process = subprocess.Popen(
+                [sys.executable, "-m", "agent_squad", *args, "--json"],
+                cwd=f.worktree, env=f.env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                self.assertTrue(reached.wait(60), "no read-back")
+                process.send_signal(signal.SIGINT)
+                return process.wait(60)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                release.set()
+                trap["path"] = None
+
+        with patch.object(Handler, "handle_request", handle_request):
+            code = interrupted(
+                r"/pulls/1/reviews(/\d+)?$", "review", "post", "--as",
+                "reviewer", "--pr", "1", "--head", self.head, "--base",
+                f.base, "--verdict", "changes_requested", "--summary",
+                f.summary, "--verified-dispositions", f.verified,
+                "--threads", f.write("threads.json", json.dumps([finding()])))
+            self.assertNotEqual(code, 0)
+            self.assertEqual(self.last("review", "post", 130), {
+                "verdict": "changes_requested", "blocking": 1,
+                "optional": 0, "pass": 1, "resumed": False, "diff_lines": 2,
+                "diff_lines_since_previous": None,
+                "findings_on_changed_lines": None,
+            })
+            # Resuming posts the review's thread root.
+            ident = f.status()["reviews"][0]["id"]
+            f.review("changes_requested", [finding()], resume=ident)
+            code = interrupted(
+                r"/pulls/1/reviews/\d+/comments$", "thread", "reply",
+                "--as", "implementer", "--pr", "1", "--finding", "REV-1",
+                "--disposition", "rejected", "--body",
+                f.write("reply.md", "Scripted reply prose."))
+            self.assertNotEqual(code, 0)
+            self.assertEqual(self.last("thread", "reply", 130), {
+                "disposition": "rejected", "verification": None,
+                "rejection": None,
+            })
+        self.assertEqual(len(f.status()["findings"][0]["replies"]), 1)
 
     def test_a_reply_the_read_back_does_not_show(self) -> None:
         f = self.f

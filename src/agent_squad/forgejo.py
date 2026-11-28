@@ -1339,19 +1339,25 @@ class Forgejo:
                 raise ForgeError(f"expected {event}, author, head and body")
             return review
 
+        def shown() -> bool:
+            """Whether the POST's own answer shows the submitted review."""
+            try:
+                return submitted(data) is not None
+            except ForgeError:
+                return False
+
         try:
             value = self.api(f"{endpoint}/{review_id}")
         except ForgeError as error:
-            # Unread: confirmed only by the POST's own answer showing the
-            # submitted review (REV-6).
-            try:
-                written = submitted(data) is not None
-            except ForgeError:
-                written = False
+            # Unread: confirmed only by the POST's own answer (REV-6).
             raise ForgeError(
                 f"review {review_id} published; read-back failed: {error}",
-                written=written,
+                written=shown(),
             ) from None
+        except KeyboardInterrupt as interrupt:
+            # Ctrl-C during the read-back: confirmed the same way.
+            interrupt.written = shown()
+            raise
         try:
             return submitted(value)
         except ForgeError as error:
@@ -1442,9 +1448,10 @@ class Forgejo:
                 comments, _ = parse_comments(
                     self._review_comments(number, review_id), review_id,
                 )
-            except ForgeError as error:
-                # Unread: posted only if the POST's own answer shows this
-                # account's reply text (REV-6).
+            except (ForgeError, KeyboardInterrupt) as error:
+                # Unread, or Ctrl-C during the read-back: posted only if
+                # the POST's own answer shows this account's reply text
+                # (REV-6).
                 user = written.get("user")
                 error.written = (
                     isinstance(user, dict)

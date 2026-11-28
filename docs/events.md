@@ -120,11 +120,12 @@ its write:
 A refused run (exit code `4`), a usage error, and a run that fails before its
 write have `outcome: null`, and so does every other command. A write counts
 as happened once the forge's answer to it shows the submitted review or the
-posted reply, even when reading it back then fails (exit code `1`), as
-Forgejo's review and reply read-backs can. A run whose write cannot be
-confirmed has `outcome: null`: one interrupted before the forge answered,
-and one whose answer or read-back shows something else, such as a review
-Forgejo kept as a draft.
+posted reply, even when reading it back then fails (exit code `1`) or is
+interrupted with Ctrl-C (exit code `130`), as Forgejo's review and reply
+read-backs can be. A run whose write cannot be confirmed has
+`outcome: null`: one interrupted before the forge answered, and one whose
+answer or read-back shows something else, such as a review Forgejo kept as
+a draft.
 
 Each outcome has exactly these keys, in this order:
 
