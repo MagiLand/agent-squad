@@ -1712,18 +1712,27 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
         # write. The event describes the write as when the forge fails the
         # read-back, and a reply the answer places in another conversation
         # stays unconfirmed (REV-11). Recording off, the run fails alike.
-        wrap_git(f)
-        mark = f.env["OUTCOME_GIT_MARK"]
-        f.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
-        f.settings(mark_after_write=mark)
-        error = f.review("changes_requested", [finding()], expected=1)
-        self.assertIn("injected failure", error["error"])
+        reviews = {}
+        for events_setting in ("off", "on"):
+            g = self.fresh()[0] if events_setting == "off" else f
+            wrap_git(g)
+            g.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
+            g.env["AGENT_SQUAD_EVENTS"] = events_setting
+            g.settings(mark_after_write=g.env["OUTCOME_GIT_MARK"])
+            reviews[events_setting] = g.review(
+                "changes_requested", [finding()], expected=1)
+            self.assertFalse(Path(g.env["OUTCOME_GIT_MARK"]).exists())
+            if events_setting == "off":
+                self.assertEqual(outcomes(g, "review", "post"), [])
+        self.assertIn("injected failure", reviews["on"]["error"])
+        self.assertEqual(reviews["on"], reviews["off"])
         self.assertEqual(self.last("review", "post", 1), {
             "verdict": "changes_requested", "blocking": 1, "optional": 0,
             "pass": 1, "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
         })
+        mark = f.env["OUTCOME_GIT_MARK"]
         ident = f.status()["reviews"][0]["id"]
         f.review("changes_requested", [finding()], resume=ident)
         errors = {}
@@ -1894,6 +1903,74 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                 else:
                     self.assertIsNone(outcome)
                     self.assertIsNone(interrupted)
+
+    def test_an_answer_naming_an_earlier_review_stays_unconfirmed(
+        self,
+    ) -> None:
+        f = self.f
+        f.review("needs_human")
+        first = f.status()["reviews"][0]["id"]
+        wrap_git(f)
+        mark = f.env["OUTCOME_GIT_MARK"]
+        f.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
+        # Forgejo stores a new review but answers the POST with the ID of
+        # the review the run read before publishing, and the read-back then
+        # fails, fails in its token check, or is interrupted: the answer
+        # shows no new review, so none of them confirms the write (REV-12).
+        # The run is the same as with recording off, and the unchanged
+        # answer confirms the write.
+        for answer in ({"id": first}, {}):
+            for way in ("refused", "token check"):
+                errors = {}
+                for events_setting in ("off", "on"):
+                    with self.subTest(answer=answer, way=way,
+                                      events=events_setting):
+                        before = len(read_events(self.store))
+                        f.env["AGENT_SQUAD_EVENTS"] = events_setting
+                        f.settings(
+                            review_answer_fields=answer,
+                            fail_read_after_write=way == "refused",
+                            mark_after_write=(
+                                mark if way == "token check" else None))
+                        error = f.review("needs_human", expected=1)["error"]
+                        if answer and way == "refused":
+                            self.assertIn(f"review {first} published", error)
+                        # Each run stores a review of its own.
+                        errors[events_setting] = re.sub(
+                            r"review \d+ published", "review <id> published",
+                            error)
+                        f.settings(fail_read_after_write=False,
+                                   fail_next_read=False)
+                        self.assertFalse(Path(mark).exists())
+                        if events_setting == "off":
+                            self.assertEqual(
+                                len(read_events(self.store)), before)
+                        elif answer:
+                            self.assertIsNone(self.last("review", "post", 1))
+                        else:
+                            self.assertEqual(
+                                self.last("review", "post", 1)["pass"],
+                                len(f.status()["reviews"]))
+                self.assertEqual(errors["on"], errors["off"])
+        f.env["AGENT_SQUAD_EVENTS"] = "on"
+        f.settings(review_answer_fields={"id": first})
+        self.assertNotEqual(self.interrupt_review("needs_human", []), 0)
+        self.assertIsNone(self.last("review", "post", 130))
+
+    def test_a_read_back_that_is_not_a_review(self) -> None:
+        f = self.f
+        # The read-back answers 200 with something other than a review, as
+        # a gateway answering for Forgejo would: that read failed, so the
+        # POST's answer, which shows the review, confirms the write.
+        for value in ({"message": "synthetic gateway answer"}, None, []):
+            with self.subTest(value=value):
+                f.settings(read_back_answer={"value": value})
+                error = f.review("needs_human", expected=1)
+                self.assertIn("read-back failed", error["error"])
+                outcome = self.last("review", "post", 1)
+                f.settings(read_back_answer=None)
+                self.assertEqual(
+                    outcome["pass"], len(f.status()["reviews"]))
 
     def test_a_reply_the_read_back_does_not_show(self) -> None:
         f = self.f

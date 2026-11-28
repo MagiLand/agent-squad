@@ -1212,19 +1212,30 @@ def post_review(
             + "\n\n".join(comment.body for comment in comments),
             comments, base,
         )
+
+        def confirmed(review: Review) -> bool:
+            """Whether the forge's answer shows the requested review: a new
+            one, not one the run read before publishing (REV-12)."""
+            return shows_review(
+                review, publication, forge.account,
+            ) and review.evidence.id not in {
+                r.evidence.id for r in snapshot.reviews
+            }
+
         try:
             review = forge.post_review(number, publication)
         except (Exception, KeyboardInterrupt) as error:
-            # Published, though its read-back failed or was interrupted.
-            if getattr(error, "written", False):
+            # Published, though its read-back failed or was interrupted: the
+            # adapter attaches the review its POST's answer showed.
+            answered = getattr(error, "published", None)
+            if answered is not None and confirmed(answered):
+                basis["id"] = answered.evidence.id
+                basis["published"] = answered
                 events.outcome(outcome)
             raise
         review_id = review.evidence.id
         basis["published"] = review
-        # A new review, not one the run read before publishing.
-        published = shows_review(
-            review, publication, forge.account,
-        ) and review_id not in {r.evidence.id for r in snapshot.reviews}
+        published = confirmed(review)
     else:
         # Forgejo refuses here over a pending draft: no outcome (REV-4).
         basis["submitted"] = forge.prepare_review(

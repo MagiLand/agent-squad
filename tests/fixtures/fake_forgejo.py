@@ -320,6 +320,11 @@ class Handler(BaseHTTPRequestHandler):
         # review comment fails, as a dropped connection would (#184 REV-5).
         if self.command == "GET" and settings.pop("fail_next_read", False):
             return 503, {"message": "injected read-back failure"}
+        # read_back_answer = {"value": v}: the first read after an accepted
+        # review answers 200 with v, which is not a review, as a gateway
+        # answering for the forge would (#184).
+        if self.command == "GET" and "next_read_answer" in settings:
+            return 200, settings.pop("next_read_answer")
         parsed = urlsplit(self.path)
         api_prefix = self.server.path_prefix + "/api/v1"
         if not parsed.path.startswith(api_prefix + "/"):
@@ -573,8 +578,14 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 if settings.get("fail_read_after_write"):
                     settings["fail_next_read"] = True
+                if settings.get("read_back_answer"):
+                    settings["next_read_answer"] = (
+                        settings["read_back_answer"]["value"])
                 mark_write(settings)
-                return 200, review_wire(row)
+                # review_answer_fields replaces fields of the stored review
+                # in the answer alone, such as its ID (#184).
+                return 200, {**review_wire(row),
+                             **settings.get("review_answer_fields", {})}
             rows = [
                 review_wire(r) for r in reviews
                 if r["state"] != "PENDING" or r["user"]["login"] == account

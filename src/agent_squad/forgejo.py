@@ -1351,9 +1351,8 @@ class Forgejo:
         ), "posted review")
         review_id = positive(data.get("id"), "review ID")
 
-        def submitted(value: object) -> Review:
-            """The review ``value`` shows, if it is the one requested."""
-            review = parse_review(value)
+        def submitted(review: Review | None) -> Review:
+            """``review``, if it is the one requested."""
             if (
                 review is None or review.evidence.id != review_id
                 or review.state != publication.state or review.dismissed
@@ -1365,28 +1364,31 @@ class Forgejo:
                 raise ForgeError(f"expected {event}, author, head and body")
             return review
 
-        def shown() -> bool:
-            """Whether the POST's own answer shows the submitted review."""
+        def shown() -> Review | None:
+            """The submitted review, if the POST's own answer shows it."""
             try:
-                return submitted(data) is not None
+                return submitted(parse_review(data))
             except ForgeError:
-                return False
+                return None
 
         try:
-            value = self.api(f"{endpoint}/{review_id}")
+            # An answer that is not a review fails the read like a refusal.
+            read = parse_review(self.api(f"{endpoint}/{review_id}"))
         except ForgeError as error:
-            # Unread: confirmed only by the POST's own answer (REV-6).
-            raise ForgeError(
-                f"review {review_id} published; read-back failed: {error}",
-                written=shown(),
-            ) from None
+            # Unread: confirmed only by the POST's own answer (REV-6), which
+            # the error carries for the command to check (#184).
+            failure = ForgeError(
+                f"review {review_id} published; read-back failed: {error}"
+            )
+            failure.published = shown()
+            raise failure from None
         except (Exception, KeyboardInterrupt) as error:
             # Ctrl-C during the read-back, or another error, such as a Git
             # failure in the token check before it: confirmed the same way.
-            error.written = shown()
+            error.published = shown()
             raise
         try:
-            return submitted(value)
+            return submitted(read)
         except ForgeError as error:
             # Read, and showing another review, such as a draft: the write
             # is unconfirmed (REV-6).

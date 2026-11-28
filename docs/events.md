@@ -124,8 +124,9 @@ A refused run (exit code `4`), a usage error, and a run that fails before its
 write have `outcome: null`, and so does every other command. A write counts
 as happened once the forge's answer to it shows the requested write, even
 when reading it back then fails for any reason (exit code `1`), such as a
-Git error in the token check before that read, or is interrupted with
-Ctrl-C (exit code `130`), as Forgejo's review and reply read-backs can be.
+Git error in the token check before that read or an answer to it that is
+neither a review nor a list of comments, or is interrupted with Ctrl-C
+(exit code `130`), as Forgejo's review and reply read-backs can be.
 The answer, or the read-back where the adapter reads one, shows the write
 when it names the acting account and the text the run sent, and:
 
@@ -180,10 +181,10 @@ before that line existed. `budget` comes from its header.
 - **Previous reviewed head.** The `head` of the latest tagged review before
   this one, from the reviews `review post` already reads. The read after
   publication decides, so a stranded draft that the run submitted before
-  publishing counts as an earlier review. When that read fails, the reviews
-  read before publication decide, with each draft the run submitted and the
-  published review as the forge answered them. On Forgejo, a review whose
-  read-back failed counts after all of them. For `--resume`, it is the
+  publishing counts as an earlier review. When that read fails or the run
+  ends before it, the reviews read before publication decide, with each
+  draft the run submitted and the published review as the forge answered
+  them. For `--resume`, it is the
   latest one before the resumed review. For `--resume`, `blocking`,
   `optional`, and `pass` also describe the resumed review.
 - **A review that does not count.** When the reviews that decide hold the

@@ -35,17 +35,11 @@ def requested_state(verdict: str) -> ReviewState:
 
 
 class ForgeError(AgentSquadError):
-    """A forge failure. ``written`` marks one raised after the forge's
-    answer showed the write, so it happened although the command failed
-    (docs/events.md)."""
+    """A forge failure."""
 
-    def __init__(
-        self, message: str, status: int | None = None, *,
-        written: bool = False,
-    ) -> None:
+    def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
-        self.written = written
 
 
 class MergeRefused(ForgeError):
@@ -577,14 +571,32 @@ class Forge(Protocol):
 
     def post_review(
         self, number: int, publication: ReviewPublication,
-    ) -> Review: ...
+    ) -> Review:
+        """Publish; return the review as the forge shows it.
+
+        An adapter that reads the review back may raise after the forge
+        accepted it. The error it raises then, of any type, carries in
+        ``published`` the review the forge's answer showed, or ``None``
+        when that answer did not show the review requested, so the event
+        can describe a write that happened (docs/events.md, #184).
+        """
+        ...
 
     def post_root(
         self, number: int, head: str, review_id: int,
         anchor: Anchor, body: str,
     ) -> Comment: ...
 
-    def reply(self, number: int, root: int, body: str) -> Comment: ...
+    def reply(self, number: int, root: int, body: str) -> Comment:
+        """Post a reply in the finding's thread; return it.
+
+        An adapter that reads the reply back may raise after the forge
+        accepted it. The error it raises then, of any type, carries
+        ``written``: whether the forge's answer showed the reply requested
+        (docs/events.md, #184).
+        """
+        ...
+
     def comment(self, number: int, body: str) -> Evidence: ...
     def resolve(self, node_id: str) -> dict[str, object]: ...
     def merge(self, number: int, head: str, method: str) -> MergeResult: ...
