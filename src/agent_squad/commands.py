@@ -97,11 +97,27 @@ def read_file(path: str) -> str:
 
 
 def is_ancestor(
-    root: Path, earlier: str, later: str, *, local: bool = False
+    root: Path, earlier: str, later: str, *, local: bool = False,
+    failures: list[str] | None = None,
 ) -> bool:
-    return run_git(
-        root, "merge-base", "--is-ancestor", earlier, later, local=local
-    ).returncode == 0
+    """Whether ``earlier`` is an ancestor of ``later``; a failure is a no.
+
+    ``failures``, when given, collects each failure that is not a "not an
+    ancestor" answer: an exit other than 0 and 1, or the error that Git
+    raises when it cannot start or times out. The answer and the error are
+    unchanged; an outcome only learns that a no was not an answer (#184).
+    """
+    try:
+        code = run_git(
+            root, "merge-base", "--is-ancestor", earlier, later, local=local
+        ).returncode
+    except AgentSquadError as error:
+        if failures is not None:
+            failures.append(str(error))
+        raise
+    if code not in (0, 1) and failures is not None:
+        failures.append(f"git merge-base exited {code}")
+    return code == 0
 
 
 def state_for(
@@ -110,7 +126,10 @@ def state_for(
     *,
     herdr_client: HerdrClient | None = None,
     include_reviewer: bool = False,
+    failures: list[str] | None = None,
 ) -> dict:
+    """The state ``derive`` gives; ``failures`` collects the ancestry
+    checks that failed instead of answering (``is_ancestor``)."""
     pr = snapshot.pr
     # Fetch the exact branches without updating any checked-out branch.
     git_output(
@@ -181,7 +200,7 @@ def state_for(
         repository.configuration,
         worktrees,
         base,
-        lambda a, b: is_ancestor(repository.root, a, b),
+        lambda a, b: is_ancestor(repository.root, a, b, failures=failures),
         base_tip=tip,
         dirty=dirty,
         reviewer_live=live,
@@ -888,16 +907,31 @@ def compose_review(
     return body
 
 
+class OutcomeFailure(Exception):
+    """Computing an outcome failed, so the event records ``outcome: null``.
+
+    Deliberately not an ``AgentSquadError``: ``derive`` reads that as
+    malformed evidence and goes on, which would change the outcome instead
+    of making it ``null`` (REV-10).
+    """
+
+
 def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
     """Like ``is_ancestor``, but a Git error is an error, not a no (REV-3).
 
-    For an outcome: it never fetches a missing object.
+    For an outcome: it never fetches a missing object. Only exit 1 means
+    "not an ancestor"; any other failure, including one to start Git,
+    raises ``OutcomeFailure``, which no handler in ``derive`` catches
+    (REV-10).
     """
-    code = run_git(
-        root, "merge-base", "--is-ancestor", earlier, later, local=True
-    ).returncode
+    try:
+        code = run_git(
+            root, "merge-base", "--is-ancestor", earlier, later, local=True
+        ).returncode
+    except AgentSquadError as error:
+        raise OutcomeFailure(str(error)) from None
     if code not in (0, 1):
-        raise AgentSquadError(f"git merge-base failed with exit {code}")
+        raise OutcomeFailure(f"git merge-base failed with exit {code}")
     return code == 0
 
 
@@ -915,14 +949,23 @@ def review_outcome(
     """Describe a published review; the diffs run only when recorded.
 
     ``basis`` gains the review's ``id`` and the ``current`` state read after
-    publication as the command proceeds. That state, when read, decides the
-    pass, the previous reviewed head, and the anchor of each root already
-    published (REV-2). Without it ``earlier()`` decides: the state read
-    before publication, with any draft the run submitted first.
+    publication as the command proceeds, with ``failed``, the ancestry
+    checks of that read that failed instead of answering. That state, when
+    read, decides the pass, the previous reviewed head, and the anchor of
+    each root already published (REV-2). Without it ``earlier()`` decides:
+    the state read before publication, with any draft the run submitted
+    first.
     """
     def compute() -> dict[str, object]:
         current = basis["current"]
-        state = current if current is not None else earlier()
+        if current is None:
+            state = earlier()
+        elif basis["failed"]:
+            # A Git error that the read took for "not an ancestor" can leave
+            # an earlier review out, which would change the pass (REV-10).
+            raise OutcomeFailure(basis["failed"][0])
+        else:
+            state = current
         reviews = state["reviews"]
         at = next(
             (index for index, review in enumerate(reviews)
@@ -1001,7 +1044,8 @@ def post_review(
         sections, inputs, [f"REV-{i + 1}" for i in range(len(inputs))]
     )
     snapshot = forge.snapshot(number)
-    state = state_for(repository, snapshot)
+    before: list[str] = []
+    state = state_for(repository, snapshot, failures=before)
     if snapshot.pr.head != head:
         raise AgentSquadError("review head is not the current PR head")
     if not is_ancestor(repository.root, base, head) or not is_ancestor(
@@ -1034,25 +1078,33 @@ def post_review(
         ids = [f"REV-{start + i}" for i in range(len(inputs))]
     complete_body = header + "\n\n" + compose_review(sections, inputs, ids)
     # What the outcome reads (docs/events.md): the review's ID, the drafts
-    # prepare_review submitted, and the state read after publication.
-    basis: dict = {"id": resume, "submitted": (), "current": None}
+    # prepare_review submitted, the state read after publication, and the
+    # ancestry checks of that read that failed.
+    basis: dict = {
+        "id": resume, "submitted": (), "current": None, "failed": [],
+    }
 
     def earlier() -> dict:
         """The state before publication, with the drafts this run submitted.
 
         Derived from the snapshot already read and the base already
         resolved: no forge read and no fetch, which ``state_for`` would
-        make (REV-2). Its ancestry checks read local objects only.
+        make (REV-2). Its ancestry checks read local objects only, and a
+        Git error in one makes the outcome ``null`` instead of a review
+        that does not count (REV-10).
         """
         submitted = {r.evidence.id: r for r in basis["submitted"]}
         if not submitted:
+            if before:
+                # That read took a Git error for "not an ancestor" (REV-10).
+                raise OutcomeFailure(before[0])
             return state
         return derive(
             replace(snapshot, reviews=tuple(
                 submitted.get(r.evidence.id, r) for r in snapshot.reviews
             )),
             repository.configuration, (), state["target"]["base"],
-            lambda a, b: is_ancestor(repository.root, a, b, local=True),
+            lambda a, b: strictly_ancestor(repository.root, a, b),
             base_tip=state["target"]["base_tip"],
         )
 
@@ -1121,7 +1173,8 @@ def post_review(
     events.outcome(outcome)
     # Read after publication: partial success is recoverable by this exact
     # review ID.
-    current = state_for(repository, forge.snapshot(number))
+    later = forge.snapshot(number)
+    current = state_for(repository, later, failures=basis["failed"])
     basis["current"] = current
     failed = []
     for fid, item in zip(ids, inputs):

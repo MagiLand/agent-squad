@@ -381,6 +381,8 @@ def wrap_git(f: ForgeFixture) -> Path:
     """Log every ``git`` invocation of the fixture; return the log.
 
     ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
+    ``OUTCOME_GIT_FAIL_ANCESTRY`` fails each ``merge-base`` that only the
+    recorder runs, the ``[local]`` ones, with exit 128 (REV-10).
     ``OUTCOME_GIT_DENY_FETCH`` refuses every fetch after the first one the
     log holds, so a test empties the log before the run it measures.
     ``OUTCOME_GIT_FAIL_ONCE`` names a command, such as ``worktree list``:
@@ -412,6 +414,11 @@ def wrap_git(f: ForgeFixture) -> Path:
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
         "esac\n"
+        'if [ "$1" = merge-base ] && [ -n "$mark" ] \\\n'
+        '    && [ -n "$OUTCOME_GIT_FAIL_ANCESTRY" ]; then\n'
+        '  echo "injected ancestry failure" >&2\n'
+        "  exit 128\n"
+        "fi\n"
         'if [ -n "$OUTCOME_GIT_FAIL_ONCE" ] && [ -z "$mark" ] \\\n'
         '    && [ -e "$OUTCOME_GIT_MARK" ]; then\n'
         '  case " $* " in *" $OUTCOME_GIT_FAIL_ONCE "*)\n'
@@ -451,6 +458,36 @@ def forge_calls(f: ForgeFixture, start: int) -> list:
         else [call["method"], call["path"]]
         for call in f.read_model()["calls"][start:]
     ]
+
+
+def outcomes(f: ForgeFixture, group: str, command: str) -> list:
+    """The outcomes of the events ``f`` recorded for one command."""
+    return [
+        event["outcome"] for event in read_events(
+            Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events")
+        if (event["group"], event["command"]) == (group, command)
+    ]
+
+
+def without_commits(value: object) -> str:
+    """``value`` as JSON with its commit IDs replaced, so runs in fixtures
+    with their own commits compare."""
+    return re.sub(r"\b[0-9a-f]{40}\b", "<commit>",
+                  json.dumps(value, sort_keys=True))
+
+
+def strand_draft(f: ForgeFixture, head: str, verdict: str = "needs_human",
+                 text: str = REVIEW) -> None:
+    """Give the fake GitHub a stranded tagged draft, review 50, which
+    ``review post`` submits before it publishes (REV-2)."""
+    model = f.read_model()
+    model["prs"]["1"]["reviews"].append({
+        "id": 50, "user": {"login": "reviewer"}, "commit_id": head,
+        "state": "PENDING", "submitted_at": None,
+        "body": f"AGENT_SQUAD/0.5.0 REVIEW pr=1 head={head}"
+                f" base={f.base} verdict={verdict}\n\n{text}",
+    })
+    f.save_model(model)
 
 
 class OutcomeTests:
@@ -974,9 +1011,13 @@ class OutcomeTests:
             compute = self.outcome(inputs, previous)
             with self.subTest(previous=previous):
                 if expected is None:
-                    # merge-base exits 128 for a missing object (REV-3).
-                    with self.assertRaises(AgentSquadError):
+                    # merge-base exits 128 for a missing object (REV-3),
+                    # an error no handler in derive takes for malformed
+                    # evidence (REV-10).
+                    with self.assertRaises(commands.OutcomeFailure) as raised:
                         compute()
+                    self.assertNotIsInstance(raised.exception,
+                                             AgentSquadError)
                     events.forget()
                     events.outcome(compute)
                     self.assertIsNone(
@@ -985,6 +1026,28 @@ class OutcomeTests:
                 else:
                     self.assertEqual(
                         compute()["diff_lines_since_previous"], expected)
+        # Git that cannot start or times out is no answer either.
+        with patch.object(commands, "run_git", side_effect=AgentSquadError(
+                "git merge-base failed: timed out")):
+            with self.assertRaises(commands.OutcomeFailure):
+                commands.strictly_ancestor(f.repo, f.base, self.head)
+        # The command's own check keeps its answers and its error, and
+        # tells an outcome only which checks did not answer.
+        failures: list[str] = []
+        self.assertTrue(commands.is_ancestor(
+            f.repo, f.base, self.head, failures=failures))
+        self.assertFalse(commands.is_ancestor(
+            f.repo, self.head, f.base, failures=failures))
+        self.assertEqual(failures, [])
+        self.assertFalse(commands.is_ancestor(
+            f.repo, absent, self.head, failures=failures))
+        self.assertEqual(failures, ["git merge-base exited 128"])
+        with patch.object(commands, "run_git", side_effect=AgentSquadError(
+                "git merge-base failed: timed out")):
+            with self.assertRaises(AgentSquadError):
+                commands.is_ancestor(f.repo, f.base, self.head,
+                                     failures=failures)
+        self.assertEqual(failures[1:], ["git merge-base failed: timed out"])
         # A head that is not an ancestor: null fields in a valid outcome.
         unrelated = f.git("commit-tree", "-m", "x", "-p", f.base,
                           f.git("rev-parse", f.base + "^{tree}"))
@@ -993,11 +1056,51 @@ class OutcomeTests:
             (outcome["pass"], outcome["diff_lines_since_previous"]),
             (2, None))
 
+    def test_an_ancestry_error_in_a_read_that_decides_the_pass(self) -> None:
+        # One of the command's own ancestry checks fails, which its read
+        # takes for "not an ancestor", leaving the first review out. The
+        # outcome is null, not a pass that review's absence changes, and the
+        # run is the same with recording off (REV-10). The check fails
+        # after the second review's publication; and, for a --resume whose
+        # read after publication fails, in the read before publication.
+        runs, posts = {}, {}
+        for mode in ("off", "on"):
+            for resume in (False, True):
+                f, _ = self.fresh()
+                f.review("changes_requested", [finding()])
+                ident = None
+                if resume:
+                    f.review("needs_human")
+                    ident = f.status()["reviews"][1]["id"]
+                    f.settings(snapshot_reads=0, fail_snapshot_read=2)
+                wrap_git(f)
+                mark = Path(f.env["OUTCOME_GIT_MARK"])
+                if resume:
+                    mark.write_text("")  # The run's first check fails.
+                else:
+                    f.settings(mark_after_write=str(mark))
+                f.env["OUTCOME_GIT_FAIL_ONCE"] = "merge-base --is-ancestor"
+                if mode == "off":
+                    f.env["AGENT_SQUAD_EVENTS"] = "off"
+                start = len(f.read_model()["calls"])
+                result = f.review("needs_human", resume=ident,
+                                  expected=1 if resume else 0)
+                self.assertFalse(mark.exists())
+                runs[mode, resume] = without_commits(
+                    (result, forge_calls(f, start)))
+                posts[mode, resume] = outcomes(f, "review", "post")
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                self.assertEqual(runs["on", resume], runs["off", resume])
+                self.assertEqual(posts["on", resume],
+                                 [*posts["off", resume], None])
+
     def outcome(self, inputs: list, previous: str):
         """A review outcome after one earlier review at ``previous``."""
         return commands.review_outcome(
             self.f.repo, self.f.base, self.head, "changes_requested", inputs,
-            ["REV-1"], False, {"id": None, "submitted": (), "current": None},
+            ["REV-1"], False,
+            {"id": None, "submitted": (), "current": None, "failed": []},
             lambda: {"reviews": [{"id": 1, "head": previous}],
                      "findings": []},
         )
@@ -1134,15 +1237,7 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
 
     def test_a_submitted_draft_counts_toward_the_pass(self) -> None:
         f = self.f
-        model = f.read_model()
-        # A stranded tagged draft that review post submits first (REV-2).
-        model["prs"]["1"]["reviews"].append({
-            "id": 50, "user": {"login": "reviewer"}, "commit_id": self.head,
-            "state": "PENDING", "submitted_at": None,
-            "body": f"AGENT_SQUAD/0.5.0 REVIEW pr=1 head={self.head}"
-                    f" base={f.base} verdict=needs_human\n\n{REVIEW}",
-        })
-        f.save_model(model)
+        strand_draft(f, self.head)
         f.review("approved")
         outcome = self.last("review", "post")
         self.assertEqual(len(f.status()["reviews"]), 2)
@@ -1157,22 +1252,18 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         # the read after publication fails. The same run with recording off,
         # with it on, and with it on while every fetch after the first is
         # refused: each makes the same forge calls and one fetch, and the
-        # outcome keeps the submitted draft's place.
-        runs, outcomes, git = {}, {}, {}
+        # outcome keeps the submitted draft's place. When the rebuilt
+        # state's own ancestry checks fail, the outcome is null, not a pass
+        # that leaves the reviews out (REV-10).
+        runs, posts, git = {}, {}, {}
         for name, env in (
             ("off", {"AGENT_SQUAD_EVENTS": "off"}), ("on", {}),
             ("refused", {"OUTCOME_GIT_DENY_FETCH": "1"}),
+            ("failing", {"OUTCOME_GIT_FAIL_ANCESTRY": "1"}),
         ):
             f, head = self.fresh()
-            model = f.read_model()
-            model["prs"]["1"]["reviews"].append({
-                "id": 50, "user": {"login": "reviewer"}, "commit_id": head,
-                "state": "PENDING", "submitted_at": None,
-                "body": f"AGENT_SQUAD/0.5.0 REVIEW pr=1 head={head}"
-                        f" base={f.base} verdict=needs_human\n\n{REVIEW}",
-            })
-            model["settings"].update(snapshot_reads=0, fail_snapshot_read=2)
-            f.save_model(model)
+            strand_draft(f, head)
+            f.settings(snapshot_reads=0, fail_snapshot_read=2)
             log = wrap_git(f)
             start = len(f.read_model()["calls"])
             f.env.update(env)
@@ -1184,21 +1275,19 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                 re.sub(r"\b[0-9a-f]{40}\b", "<commit>", line)
                 for line in log.read_text().splitlines()
             ]
-            posts = [
-                event["outcome"] for event in read_events(
-                    Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events")
-                if (event["group"], event["command"]) == ("review", "post")
-            ]
-            outcomes[name] = posts
+            posts[name] = outcomes(f, "review", "post")
             self.assertEqual(
                 [r["state"] for r in f.read_model()["prs"]["1"]["reviews"]],
                 ["COMMENTED", "APPROVED"])
         self.assertEqual(runs["on"], runs["off"])
         self.assertEqual(runs["refused"], runs["off"])
+        self.assertEqual(runs["failing"], runs["off"])
         self.assertEqual(len(runs["off"][2]), 1)
-        self.assertEqual(outcomes["off"], [])
-        self.assertEqual(outcomes["on"], outcomes["refused"])
-        self.assertEqual(outcomes["on"], [{
+        self.assertEqual(posts["off"], [])
+        self.assertEqual(posts["failing"], [None])
+        self.assertIn("merge-base", "\n".join(git["failing"]))
+        self.assertEqual(posts["on"], posts["refused"])
+        self.assertEqual(posts["on"], [{
             "verdict": "approved", "blocking": 0, "optional": 0, "pass": 2,
             "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,

@@ -36,6 +36,16 @@ def output(value):
     raise SystemExit(0)
 
 
+def answer(value):
+    """The answer to a write: the first answered write creates the file
+    ``mark_after_write`` names, so a test can fail a later step of the
+    same run (#184)."""
+    mark = settings.pop("mark_after_write", None)
+    if mark:
+        open(mark, "w").close()
+    return value
+
+
 def fail(message, status=422):
     save()
     print(f"gh: {message} (HTTP {status})", file=sys.stderr)
@@ -890,7 +900,7 @@ if kind == "issues":
                 fail(f"fixture issue and PR share number {number}", 409)
             comment = record(payload["body"])
             target.setdefault("conversation", []).append(comment)
-            output(comment)
+            output(answer(comment))
         output(paged(target.get("conversation", []), query))
     if parts[5:6] == ["dependencies"] and method == "GET":
         # Issue dependencies (#144), modelled as on the Forgejo fake: an
@@ -1077,7 +1087,7 @@ if parts[5] == "reviews":
             "comments"
         ):
             fail("injected interruption after durable body write", 503)
-        output(review)
+        output(answer(review))
     review_id = int(parts[6])
     review = next(r for r in pr["reviews"] if r["id"] == review_id)
     if parts[7:] == ["events"]:
@@ -1131,5 +1141,5 @@ if parts[5] == "comments":
             side=None,
         )
         pr["comments"].append(comment)
-        output(comment)
+        output(answer(comment))
 fail("unsupported fixture route: " + endpoint, 404)

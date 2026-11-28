@@ -211,7 +211,11 @@ before that line existed. `budget` comes from its header.
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head
   equals `head`, both are `0`. A Git error, as opposed to a "not an
-  ancestor" answer, makes the whole outcome `null`.
+  ancestor" answer, makes the whole outcome `null`. That includes the
+  ancestry checks of the reviews that decide, in the command's own reads
+  and in their rebuild, where a review that a failed check leaves out would
+  otherwise change `pass`. The command itself still reads such a failure
+  as "not an ancestor", as `status` does.
 
 ### Reviewer configuration
 
