@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from tests.forge_support import (
     REVIEW, TASK, ForgeFixture, ForgejoFixture, finding,
@@ -323,7 +324,8 @@ def wrap_git(f: ForgeFixture) -> Path:
     ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
     ``OUTCOME_GIT_DENY_FETCH`` refuses every fetch after the first one the
     log holds, so a test empties the log before the run it measures. A line
-    ends with `` [local]`` when the process ran with ``GIT_NO_LAZY_FETCH``.
+    ends with `` [local]`` when the process ran with ``GIT_NO_LAZY_FETCH``
+    and an empty ``GIT_ALLOW_PROTOCOL``.
     """
     log = f.root / "git.log"
     log.write_text("")
@@ -337,8 +339,13 @@ def wrap_git(f: ForgeFixture) -> Path:
         '  echo "injected fetch refusal" >&2\n'
         "  exit 1\n"
         "fi\n"
-        'printf "%s%s\\n" "$*" "${GIT_NO_LAZY_FETCH:+ [local]}" \\\n'
-        '    >> "$OUTCOME_GIT_LOG"\n'
+        "mark=\n"
+        'if [ -n "$GIT_NO_LAZY_FETCH" ] \\\n'
+        '    && [ "${GIT_ALLOW_PROTOCOL+set}$GIT_ALLOW_PROTOCOL" = set ]\n'
+        "then\n"
+        '  mark=" [local]"\n'
+        "fi\n"
+        'printf "%s%s\\n" "$*" "$mark" >> "$OUTCOME_GIT_LOG"\n'
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
         "esac\n"
@@ -1173,46 +1180,81 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
 class LocalMeasureTests(unittest.TestCase):
     """An outcome's measures read local objects only (item 6)."""
 
-    @unittest.skipUnless(
-        git_version() >= (2, 45), "GIT_NO_LAZY_FETCH needs Git 2.45 or later")
-    def test_a_measure_fetches_no_missing_object(self) -> None:
-        f = ForgeFixture()
+    def setUp(self) -> None:
+        f = self.f = ForgeFixture()
         self.addCleanup(f.close)
         f.initialize()
-        first = f.candidate()
-        second = f.push("value = 1\nsecond = 2\nthird = 30\n")
-        blob = f.git("rev-parse", f"{first}:example.py")
+        self.first = f.candidate()
+        self.second = f.push("value = 1\nsecond = 2\nthird = 30\n")
+        self.blob = f.git("rev-parse", f"{self.first}:example.py")
         # A partial clone without file contents: Git fetches a missing one
         # from the remote when a command needs it.
         for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
             f.git("config", key, "true", cwd=f.origin)
-        clone = f.root / "partial"
+        self.clone = f.root / "partial"
         f.git("clone", "--quiet", "--filter=blob:none", "--no-checkout",
-              f"file://{f.origin}", str(clone), cwd=f.root)
+              f"file://{f.origin}", str(self.clone), cwd=f.root)
+        self.assertFalse(self.present())
 
-        def present() -> bool:
-            return subprocess.run(
-                ["git", "cat-file", "-e", blob], cwd=clone,
-                env={**f.env, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True,
-            ).returncode == 0
+    def present(self) -> bool:
+        """Whether the clone holds the first commit's file content.
 
-        self.assertFalse(present())
+        The check itself fetches nothing, whatever the Git version.
+        """
+        return subprocess.run(
+            ["git", "cat-file", "-e", self.blob], cwd=self.clone,
+            env={**self.f.env, "GIT_NO_LAZY_FETCH": "1",
+                 "GIT_ALLOW_PROTOCOL": ""},
+            capture_output=True,
+        ).returncode == 0
+
+    def assert_measures_fetch_nothing(self) -> None:
+        clone, first, second = self.clone, self.first, self.second
         for measure in (changed_line_count, changed_lines):
             with self.subTest(measure=measure.__name__):
                 with self.assertRaises(AgentSquadError):
                     measure(clone, first, second)
-                self.assertFalse(present())
+                self.assertFalse(self.present())
         self.assertFalse(
             commands.is_ancestor(clone, second, first, local=True))
         self.assertTrue(commands.strictly_ancestor(clone, first, second))
-        self.assertFalse(present())
+        self.assertFalse(self.present())
+
+    @unittest.skipUnless(
+        git_version() >= (2, 45), "GIT_NO_LAZY_FETCH needs Git 2.45 or later")
+    def test_a_measure_fetches_no_missing_object(self) -> None:
+        clone, first, second = self.clone, self.first, self.second
+        self.assert_measures_fetch_nothing()
         # The command's own diff still fetches what it needs.
         self.assertEqual(
             commentable_lines(clone, first, second)["example.py"], {1, 2, 3})
-        self.assertTrue(present())
+        self.assertTrue(self.present())
         self.assertEqual(changed_line_count(clone, first, second), 2)
         self.assertEqual(changed_lines(clone, first, second),
                          {"example.py": {3}})
+
+    def test_a_git_that_ignores_no_lazy_fetch_still_fetches_nothing(
+        self,
+    ) -> None:
+        # A Git before 2.45 ignores GIT_NO_LAZY_FETCH. This wrapper drops it,
+        # so only the empty GIT_ALLOW_PROTOCOL keeps Git from the remote.
+        older = self.f.root / "older-git"
+        older.mkdir()
+        log = older / "log"
+        (older / "git").write_text(
+            "#!/bin/sh\n"
+            "unset GIT_NO_LAZY_FETCH\n"
+            f'printf "%s\\n" "$*" >> "{log}"\n'
+            f'exec "{shutil.which("git")}" "$@"\n'
+        )
+        (older / "git").chmod(0o755)
+        with patch.dict(
+            os.environ, PATH=f"{older}{os.pathsep}{os.environ['PATH']}"
+        ):
+            self.assert_measures_fetch_nothing()
+        ran = log.read_text().splitlines()
+        self.assertTrue(any("--numstat" in line for line in ran), ran)
+        self.assertTrue(any("--unified=0" in line for line in ran), ran)
 
 
 class ForgejoEventTests(unittest.TestCase):

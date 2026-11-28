@@ -337,9 +337,11 @@ def local_git_environment() -> dict[str, str]:
 
     In a partial clone Git fetches a missing object from the remote when a
     command needs it. ``GIT_NO_LAZY_FETCH`` (Git 2.45 and later) makes the
-    command fail instead; an earlier Git ignores it.
+    command fail instead. An earlier Git ignores it, so an empty
+    ``GIT_ALLOW_PROTOCOL`` also allows no transport: that fetch then stops
+    before it reaches the remote.
     """
-    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def run_git(

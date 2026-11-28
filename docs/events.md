@@ -172,10 +172,13 @@ Each outcome has exactly these keys, in this order:
   `diff.algorithm` and `diff.indentHeuristic` say. Settings that change what
   Git compares still apply, as they do to anchor validation: attributes and
   thresholds that make a file binary, rename limits, and ignored submodules.
-- **Local objects only.** The diffs and the ancestry check never fetch. In
-  a partial clone that lacks the file contents of the previous reviewed
-  head, Git 2.45 or later fails the diff instead of fetching them, and the
-  outcome is `null`.
+- **Local objects only.** The diffs and the ancestry check never fetch.
+  They run with `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`,
+  which allows no transport. In a partial clone that lacks the file
+  contents of the previous reviewed head, the diff therefore fails instead
+  of fetching them, and the outcome is `null`. A Git older than 2.45
+  ignores the first setting and starts its fetch, which the second stops
+  before it reaches the remote.
 - **Findings on changed lines.** A finding counts when at least one of its
   anchored lines is added or changed on the head side of
   `git diff <previous> <head>`. For a finding with `start_line`, that is any
