@@ -311,6 +311,27 @@ class EventStoreTests(unittest.TestCase):
                     self.assertIn(type(value), (int, bool, str, type(None)))
 
 
+# Logs each file open of the installed Reviewer skill, from every process
+# that imports it, to SKILL_OPENS_LOG.
+SKILL_OPENS_HOOK = '''
+import os
+import sys
+
+_LOG = os.environ.get("SKILL_OPENS_LOG")
+
+
+def _opened(event, args):
+    if event == "open" and _LOG and isinstance(args[0], (str, bytes)):
+        name = os.fsdecode(args[0])
+        if name.endswith("squad-reviewer/SKILL.md"):
+            with open(_LOG, "a") as stream:
+                stream.write(name + "\\n")
+
+
+sys.addaudithook(_opened)
+'''
+
+
 def plumbing_commit(
     f: ForgeFixture, parents: list[str], files: dict[bytes, bytes],
     message: str,
@@ -751,6 +772,16 @@ class OutcomeTests:
             "verdict": "changes_requested", "findings": ["REV-1"],
             "resumed": False,
         })
+
+    def test_a_comment_the_forge_refuses_records_no_outcome(self) -> None:
+        f = self.f
+        f.settings(fail_comment=True)
+        self.stop("scope", expected=1)
+        self.assertIsNone(self.last("stop", "post", 1))
+        f.decision(budget=4, expected=1)
+        self.assertIsNone(self.last("decision", "post", 1))
+        f.settings(fail_comment=False)
+        self.assertEqual(f.status()["decisions"], [])
 
     def test_patch_text_does_not_change_the_measures(self) -> None:
         f = self.f
@@ -1213,6 +1244,33 @@ class GitHubLaunchFormTests(unittest.TestCase):
                 f.cli("reviewer", "close", "--pr", "1")
         self.assertNotIn("Synthetic", "".join(
             path.read_text() for path in store.glob("events-*.jsonl")))
+
+    def test_recording_off_never_reads_the_skill_file(self) -> None:
+        f = ForgeFixture()
+        self.addCleanup(f.close)
+        f.initialize()
+        f.candidate()
+        f.create_pr()
+        # An audit hook in each CLI process logs every open of the skill.
+        hooks = f.root / "hooks"
+        hooks.mkdir()
+        (hooks / "sitecustomize.py").write_text(SKILL_OPENS_HOOK)
+        log = f.root / "skill-opens.log"
+        f.env.update(
+            PYTHONPATH=os.pathsep.join((str(hooks), f.env["PYTHONPATH"])),
+            SKILL_OPENS_LOG=str(log),
+        )
+        opens = {}
+        for name, recording in (("off", {"AGENT_SQUAD_EVENTS": "off"}),
+                                ("on", {})):
+            log.write_text("")
+            f.env.pop("AGENT_SQUAD_EVENTS", None)
+            f.env.update(recording)
+            f.cli("reviewer", "launch", "--pr", "1")
+            opens[name] = len(log.read_text().splitlines())
+            f.cli("reviewer", "close", "--pr", "1")
+        self.assertEqual(opens["off"], 0)
+        self.assertGreater(opens["on"], 0)
 
 
 class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):

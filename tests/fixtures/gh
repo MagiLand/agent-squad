@@ -883,6 +883,8 @@ if kind == "issues":
         if target is None:
             fail("issue not found", 404)
         if method == "POST":
+            if settings.get("fail_comment"):
+                fail("injected comment failure", 503)
             note = payload["body"].startswith("AGENT_SQUAD/0.5.0 NOTE ")
             if note and issue is not None and pull is not None:
                 fail(f"fixture issue and PR share number {number}", 409)

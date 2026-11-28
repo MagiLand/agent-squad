@@ -430,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
                 if target is None:
                     return 404, {"message": "issue not found"}
                 if self.command == "POST":
+                    if settings.get("fail_comment"):
+                        return 503, {"message": "injected comment failure"}
                     note = body["body"].startswith(
                         "AGENT_SQUAD/0.5.0 NOTE ")
                     if note and issue is not None and pr is not None:
