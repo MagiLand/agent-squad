@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -15,7 +16,9 @@ from tests.forge_support import (
     REVIEW, TASK, ForgeFixture, ForgejoFixture, finding,
 )
 from agent_squad import commands, events
-from agent_squad.anchors import changed_line_count, changed_lines
+from agent_squad.anchors import (
+    changed_line_count, changed_lines, commentable_lines,
+)
 from agent_squad.cli import parser
 from agent_squad.initialization import AgentSquadError
 from agent_squad.events import FIELDS, OUTCOME_FIELDS, subcommands
@@ -319,7 +322,8 @@ def wrap_git(f: ForgeFixture) -> Path:
 
     ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
     ``OUTCOME_GIT_DENY_FETCH`` refuses every fetch after the first one the
-    log holds, so a test empties the log before the run it measures.
+    log holds, so a test empties the log before the run it measures. A line
+    ends with `` [local]`` when the process ran with ``GIT_NO_LAZY_FETCH``.
     """
     log = f.root / "git.log"
     log.write_text("")
@@ -333,7 +337,8 @@ def wrap_git(f: ForgeFixture) -> Path:
         '  echo "injected fetch refusal" >&2\n'
         "  exit 1\n"
         "fi\n"
-        'printf "%s\\n" "$*" >> "$OUTCOME_GIT_LOG"\n'
+        'printf "%s%s\\n" "$*" "${GIT_NO_LAZY_FETCH:+ [local]}" \\\n'
+        '    >> "$OUTCOME_GIT_LOG"\n'
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
         "esac\n"
@@ -350,6 +355,14 @@ def remote_reads(log: Path) -> list[str]:
         line for line in log.read_text().splitlines()
         if {"fetch", "ls-remote", "pull", "push", "clone"} & set(line.split())
     ]
+
+
+def git_version() -> tuple[int, ...]:
+    """The installed Git's major and minor version."""
+    text = subprocess.run(
+        ["git", "version"], capture_output=True, text=True, check=True,
+    ).stdout
+    return tuple(int(number) for number in re.findall(r"\d+", text)[:2])
 
 
 def forge_calls(f: ForgeFixture, start: int) -> list:
@@ -686,6 +699,61 @@ class OutcomeTests:
         self.assertEqual(changed_lines(f.repo, first, head),
                          {"blank.txt": {1, 3}, "cr.txt": {2}})
 
+    def test_how_git_draws_a_difference_does_not_change_the_measures(
+        self,
+    ) -> None:
+        f = self.f
+        # Lines that diff algorithms align differently, and a block that
+        # the indent heuristic slides by one line.
+        blocks = [
+            "#include <stdio.h>", "",
+            "/**", " * Print the first value.", " */",
+            "void first(void) {", '    puts("first");', "}", "",
+            "/**", " * Print the last value.", " */",
+            "void last(void) {", '    puts("last");', "}",
+        ]
+        middle = [
+            "/**", " * Print the middle value.", " */",
+            "void middle(void) {", '    puts("middle");', "}", "",
+        ]
+
+        def push(moves: str, lines: list[str]) -> str:
+            (f.worktree / "moves.txt").write_text(moves)
+            (f.worktree / "blocks.c").write_text(
+                "".join(line + "\n" for line in lines))
+            f.git("add", "moves.txt", "blocks.c", cwd=f.worktree)
+            f.git("commit", "-m", "test: alignment cases", cwd=f.worktree)
+            f.git("push", "origin", "HEAD", cwd=f.worktree)
+            return f.git("rev-parse", "HEAD", cwd=f.worktree)
+
+        first = push("a\nb\nc\na\nb\nb\na\n", blocks)
+        f.review("changes_requested", [finding()])
+        head = push("c\nb\na\nb\na\nc\n", blocks[:9] + middle + blocks[9:])
+        # Git's defaults: moves.txt adds 2 lines and deletes 3, and
+        # blocks.c adds lines 10 to 16.
+        expected = {"moves.txt": {3, 6}, "blocks.c": set(range(10, 17))}
+        for settings in (
+            {}, {"diff.algorithm": "patience"},
+            {"diff.algorithm": "histogram"},
+            {"diff.algorithm": "minimal", "diff.indentHeuristic": "false"},
+            {"diff.algorithm": "histogram", "diff.indentHeuristic": "false"},
+        ):
+            for key, value in settings.items():
+                f.git("config", key, value)
+            with self.subTest(settings=settings):
+                self.assertEqual(changed_lines(f.repo, first, head), expected)
+                self.assertEqual(changed_line_count(f.repo, first, head), 12)
+        # Under the last settings Git itself would move both findings off
+        # the lines it calls added.
+        f.review("changes_requested", [
+            {**finding(title="Moved", line=3), "path": "moves.txt"},
+            {**finding(title="Block", line=10), "path": "blocks.c"},
+        ])
+        outcome = self.last("review", "post")
+        self.assertEqual(
+            (outcome["diff_lines_since_previous"],
+             outcome["findings_on_changed_lines"]), (12, 2))
+
     def test_a_blocked_reviewer_records_its_launch(self) -> None:
         f = self.f
         self.configure_reviewer("codex", ["-m", "gpt-6.2-sol"])
@@ -795,11 +863,25 @@ class OutcomeTests:
                 f.env = saved
             self.assertIn("injected snapshot read failure", error["error"])
             runs[name] = (error, forge_calls(f, start), remote_reads(log))
+            lines = log.read_text().splitlines()
+            local = [line for line in lines if line.endswith(" [local]")]
             if name == "off":
                 self.assertEqual(len(read_events(self.store)), events_before)
+                self.assertEqual(local, [])
             else:
                 self.assertEqual(self.last("review", "post", 1),
                                  {**expected, "resumed": True})
+                # The outcome's Git work, and only it, may fetch no missing
+                # object: its ancestry check and its three diffs.
+                self.assertEqual(
+                    [line.split()[0] for line in local if "diff" not in line],
+                    ["merge-base"])
+                self.assertEqual(
+                    sorted(line for line in lines
+                           if "--numstat" in line or "--unified=0" in line),
+                    sorted(line for line in local if "diff" in line))
+                self.assertEqual(
+                    len([line for line in local if "diff" in line]), 3)
         self.assertEqual(runs["on"], runs["off"])
         self.assertEqual(runs["refused"], runs["off"])
         self.assertEqual(len(runs["off"][2]), 1)
@@ -1069,6 +1151,51 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                         disposition="rejected", expected=1)
         self.assertIn("read-back mismatch", error["error"])
         self.assertIsNone(self.last("thread", "reply", 1))
+
+
+class LocalMeasureTests(unittest.TestCase):
+    """An outcome's measures read local objects only (item 6)."""
+
+    @unittest.skipUnless(
+        git_version() >= (2, 45), "GIT_NO_LAZY_FETCH needs Git 2.45 or later")
+    def test_a_measure_fetches_no_missing_object(self) -> None:
+        f = ForgeFixture()
+        self.addCleanup(f.close)
+        f.initialize()
+        first = f.candidate()
+        second = f.push("value = 1\nsecond = 2\nthird = 30\n")
+        blob = f.git("rev-parse", f"{first}:example.py")
+        # A partial clone without file contents: Git fetches a missing one
+        # from the remote when a command needs it.
+        for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+            f.git("config", key, "true", cwd=f.origin)
+        clone = f.root / "partial"
+        f.git("clone", "--quiet", "--filter=blob:none", "--no-checkout",
+              f"file://{f.origin}", str(clone), cwd=f.root)
+
+        def present() -> bool:
+            return subprocess.run(
+                ["git", "cat-file", "-e", blob], cwd=clone,
+                env={**f.env, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True,
+            ).returncode == 0
+
+        self.assertFalse(present())
+        for measure in (changed_line_count, changed_lines):
+            with self.subTest(measure=measure.__name__):
+                with self.assertRaises(AgentSquadError):
+                    measure(clone, first, second)
+                self.assertFalse(present())
+        self.assertFalse(
+            commands.is_ancestor(clone, second, first, local=True))
+        self.assertTrue(commands.strictly_ancestor(clone, first, second))
+        self.assertFalse(present())
+        # The command's own diff still fetches what it needs.
+        self.assertEqual(
+            commentable_lines(clone, first, second)["example.py"], {1, 2, 3})
+        self.assertTrue(present())
+        self.assertEqual(changed_line_count(clone, first, second), 2)
+        self.assertEqual(changed_lines(clone, first, second),
+                         {"example.py": {3}})
 
 
 class ForgejoEventTests(unittest.TestCase):

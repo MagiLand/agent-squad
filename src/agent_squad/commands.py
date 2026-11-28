@@ -96,11 +96,12 @@ def read_file(path: str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def is_ancestor(root: Path, earlier: str, later: str) -> bool:
-    return (
-        run_git(root, "merge-base", "--is-ancestor", earlier, later).returncode
-        == 0
-    )
+def is_ancestor(
+    root: Path, earlier: str, later: str, *, local: bool = False
+) -> bool:
+    return run_git(
+        root, "merge-base", "--is-ancestor", earlier, later, local=local
+    ).returncode == 0
 
 
 def state_for(
@@ -888,9 +889,12 @@ def compose_review(
 
 
 def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
-    """Like ``is_ancestor``, but a Git error is an error, not a no (REV-3)."""
+    """Like ``is_ancestor``, but a Git error is an error, not a no (REV-3).
+
+    For an outcome: it never fetches a missing object.
+    """
     code = run_git(
-        root, "merge-base", "--is-ancestor", earlier, later
+        root, "merge-base", "--is-ancestor", earlier, later, local=True
     ).returncode
     if code not in (0, 1):
         raise AgentSquadError(f"git merge-base failed with exit {code}")
@@ -1038,7 +1042,7 @@ def post_review(
 
         Derived from the snapshot already read and the base already
         resolved: no forge read and no fetch, which ``state_for`` would
-        make (REV-2).
+        make (REV-2). Its ancestry checks read local objects only.
         """
         submitted = {r.evidence.id: r for r in basis["submitted"]}
         if not submitted:
@@ -1048,7 +1052,7 @@ def post_review(
                 submitted.get(r.evidence.id, r) for r in snapshot.reviews
             )),
             repository.configuration, (), state["target"]["base"],
-            lambda a, b: is_ancestor(repository.root, a, b),
+            lambda a, b: is_ancestor(repository.root, a, b, local=True),
             base_tip=state["target"]["base_tip"],
         )
 

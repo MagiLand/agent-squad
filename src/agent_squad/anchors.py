@@ -7,7 +7,13 @@ import re
 import subprocess
 
 from .forge import Anchor
-from .initialization import AgentSquadError
+from .initialization import AgentSquadError, local_git_environment
+
+# How Git draws a difference, fixed for an outcome's measures so that the
+# same two commits give the same counts whatever diff.algorithm or
+# diff.indentHeuristic says (docs/events.md). The anchor check keeps the
+# repository's own settings for both.
+MEASURE_OPTIONS = ("--diff-algorithm=myers", "--indent-heuristic")
 
 
 def unquote_path(value: str) -> str:
@@ -84,16 +90,17 @@ def parse_diff(diff: str, added_only: bool = False) -> dict[str, set[int]]:
     return result
 
 
-def patch_output(root: Path, *arguments: str) -> str:
+def patch_output(root: Path, *arguments: str, local: bool = False) -> str:
     """Git's output, decoded without universal newlines (REV-7).
 
     Only LF separates the lines of a patch; a carriage return inside a
-    source line stays part of it. A Git failure raises.
+    source line stays part of it. A Git failure raises. With ``local`` Git
+    never fetches a missing object, so a measure makes no remote read.
     """
     try:
         result = subprocess.run(
             ["git", *arguments], cwd=root, shell=False, capture_output=True,
-            timeout=45,
+            timeout=45, env=local_git_environment() if local else None,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
@@ -106,8 +113,13 @@ def patch_output(root: Path, *arguments: str) -> str:
 
 
 def right_side_lines(
-    root: Path, base: str, head: str, context: int, added_only: bool = False
+    root: Path, base: str, head: str, context: int, measure: bool = False
 ) -> dict[str, set[int]]:
+    """The head-side lines of the patch from ``base`` to ``head``.
+
+    With ``measure``, for an outcome: only added lines, drawn with
+    ``MEASURE_OPTIONS``, from local objects only.
+    """
     # Settings that change a patch's shape are fixed here: a blank context
     # line keeps its space prefix, and hunks are joined only by --unified.
     return parse_diff(
@@ -125,13 +137,15 @@ def right_side_lines(
             "--no-color",
             "--src-prefix=a/",
             "--dst-prefix=b/",
+            *(MEASURE_OPTIONS if measure else ()),
             f"--unified={context}",
             "--find-renames",
             base,
             head,
             "--",
+            local=measure,
         ),
-        added_only,
+        measure,
     )
 
 
@@ -141,7 +155,7 @@ def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
 
 def changed_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
     """Lines added or changed on the head side, without any context."""
-    return right_side_lines(root, base, head, 0, added_only=True)
+    return right_side_lines(root, base, head, 0, measure=True)
 
 
 def changed_line_count(root: Path, base: str, head: str) -> int:
@@ -154,7 +168,8 @@ def changed_line_count(root: Path, base: str, head: str) -> int:
     """
     fields = iter(patch_output(
         root, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-        "--numstat", "-z", "--find-renames", base, head, "--",
+        *MEASURE_OPTIONS, "--numstat", "-z", "--find-renames", base, head,
+        "--", local=True,
     ).split("\0"))
     total = 0
     for record in fields:

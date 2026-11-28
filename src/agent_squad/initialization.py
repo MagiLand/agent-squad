@@ -332,7 +332,20 @@ def string_list(value: object, label: str) -> tuple[str, ...]:
     )
 
 
-def run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+def local_git_environment() -> dict[str, str]:
+    """The environment of a Git process that must not reach a remote.
+
+    In a partial clone Git fetches a missing object from the remote when a
+    command needs it. ``GIT_NO_LAZY_FETCH`` (Git 2.45 and later) makes the
+    command fail instead; an earlier Git ignores it.
+    """
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
+def run_git(
+    root: Path, *arguments: str, local: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """Run Git; with ``local`` it never fetches a missing object."""
     try:
         return subprocess.run(
             ["git", *arguments],
@@ -343,6 +356,7 @@ def run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
             encoding="utf-8",
             errors="replace",
             timeout=45,
+            env=local_git_environment() if local else None,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
