@@ -231,8 +231,13 @@ before that line existed. `budget` comes from its header.
   ancestor" answer, makes the whole outcome `null`. That includes the
   ancestry checks of the reviews that decide, in the command's own reads
   and in their rebuild, where a review that a failed check leaves out would
-  otherwise change `pass`. The command itself still reads such a failure
-  as "not an ancestor", as `status` does.
+  otherwise change `pass`. The checks of a `fixed` disposition's SHA decide
+  only whether that disposition stands, never which reviews count, so a Git
+  error in one, such as for a SHA that no local object holds, changes
+  nothing. Only Git that cannot start or times out there makes the outcome
+  `null`, since the read then leaves out the approval it was checking. The
+  rebuild answers those checks without Git. The command itself still reads
+  such a failure as "not an ancestor", as `status` does.
 
 ### Reviewer configuration
 

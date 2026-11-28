@@ -591,8 +591,17 @@ def derive(
     base_tip: str,
     dirty: bool = False,
     reviewer_live: bool = False,
+    disposition_ancestor: Callable[[str, str], bool] | None = None,
 ) -> dict:
-    """Reconstruct all §7.9 facts without reading or writing protocol files."""
+    """Reconstruct all §7.9 facts without reading or writing protocol files.
+
+    ``ancestor`` answers every Git ancestry check, except that
+    ``disposition_ancestor``, when given, answers those of a ``fixed``
+    disposition's SHA. Their answer decides only whether that disposition
+    stands, never which reviews count (#184).
+    """
+    if disposition_ancestor is None:
+        disposition_ancestor = ancestor
     pr = snapshot.pr
     diagnostics = []
     implementer = config.implementer.forge_account.casefold()
@@ -722,8 +731,9 @@ def derive(
                     )
                 )
                 if entry["value"] == "fixed" and (
-                    not ancestor(entry["sha"], pr.head)
-                    or ancestor(entry["sha"], finding["opening_head"])
+                    not disposition_ancestor(entry["sha"], pr.head)
+                    or disposition_ancestor(
+                        entry["sha"], finding["opening_head"])
                 ):
                     if until is None:
                         diagnostic(

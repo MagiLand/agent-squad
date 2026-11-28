@@ -331,6 +331,31 @@ def _opened(event, args):
 sys.addaudithook(_opened)
 '''
 
+# Git that cannot start, as run_git sees it: once the file that
+# OUTCOME_START_MARK names exists, the first process whose arguments name
+# merge-base and the argument OUTCOME_START_FAIL names removes it and fails
+# to start (#184).
+START_FAILURE_HOOK = '''
+import os
+import sys
+
+_MARK = os.environ.get("OUTCOME_START_MARK")
+_TARGET = os.environ.get("OUTCOME_START_FAIL")
+
+
+def _started(event, args):
+    if event != "subprocess.Popen" or not (_MARK and _TARGET):
+        return
+    arguments = [os.fsdecode(a) for a in args[1]]
+    if ("merge-base" in arguments and _TARGET in arguments
+            and os.path.exists(_MARK)):
+        os.remove(_MARK)
+        raise OSError("injected start failure")
+
+
+sys.addaudithook(_started)
+'''
+
 
 def plumbing_commit(
     f: ForgeFixture, parents: list[str], files: dict[bytes, bytes],
@@ -1052,6 +1077,18 @@ class OutcomeTests:
                 commands.is_ancestor(f.repo, f.base, self.head,
                                      failures=failures)
         self.assertEqual(failures[1:], ["git merge-base failed: timed out"])
+        # A fixed disposition's check lists only Git that cannot start or
+        # times out, since its other answers decide no review (REV-10).
+        listed: list[str] = []
+        self.assertFalse(commands.is_ancestor(
+            f.repo, absent, self.head, failures=listed, exits=False))
+        self.assertEqual(listed, [])
+        with patch.object(commands, "run_git", side_effect=AgentSquadError(
+                "git merge-base failed: timed out")):
+            with self.assertRaises(AgentSquadError):
+                commands.is_ancestor(f.repo, f.base, self.head,
+                                     failures=listed, exits=False)
+        self.assertEqual(listed, ["git merge-base failed: timed out"])
         # A head that is not an ancestor: null fields in a valid outcome.
         unrelated = f.git("commit-tree", "-m", "x", "-p", f.base,
                           f.git("rev-parse", f.base + "^{tree}"))
@@ -1138,6 +1175,63 @@ class OutcomeTests:
         self.assertEqual(posts["failing"], [*posts["off"], None])
         self.assertEqual(failed["off"], [])
         self.assertNotEqual(failed["failing"], [])
+
+    def test_an_ancestry_error_for_a_fixed_disposition(self) -> None:
+        # A fixed disposition names a SHA that no local object holds, so
+        # Git exits 128 in its ancestry checks. They decide only that the
+        # disposition does not stand, never which reviews count: the third
+        # review keeps its pass whether the read after publication decides
+        # or fails, and the run is the same as with recording off. Git that
+        # cannot start in one of them, which makes that read leave out the
+        # approval it was checking, still gives null (REV-10).
+        absent = "ab" * 20
+        runs, posts = {}, {}
+        for name in ("off", "on", "fails", "start"):
+            f, _ = self.fresh()
+            f.review("changes_requested", [finding()])
+            fix = f.push("value = 1\nsecond = 20\n")
+            f.reply("REV-1", "Fixed.", disposition="fixed", sha=fix)
+            f.reply("REV-1", "Checked.", verification="fixed")
+            f.review("approved")
+            model = f.read_model()
+            for comment in model["prs"]["1"]["comments"]:
+                comment["body"] = comment["body"].replace(
+                    f"DISPOSITION fixed {fix}", f"DISPOSITION fixed {absent}")
+            f.save_model(model)
+            self.assertIn("invalid_disposition",
+                          [d["kind"] for d in f.status()["diagnostics"]])
+            mark = f.root / "start-mark"
+            if name == "off":
+                f.env["AGENT_SQUAD_EVENTS"] = "off"
+            elif name == "fails":
+                f.settings(snapshot_reads=0, fail_snapshot_read=2)
+            elif name == "start":
+                hooks = f.root / "hooks"
+                hooks.mkdir()
+                (hooks / "sitecustomize.py").write_text(START_FAILURE_HOOK)
+                f.env.update(
+                    PYTHONPATH=os.pathsep.join(
+                        (str(hooks), f.env["PYTHONPATH"])),
+                    OUTCOME_START_MARK=str(mark), OUTCOME_START_FAIL=absent,
+                )
+                f.settings(mark_after_write=str(mark))
+            start = len(f.read_model()["calls"])
+            result = f.review("needs_human",
+                              expected=1 if name == "fails" else 0)
+            self.assertFalse(mark.exists())
+            runs[name] = without_commits((result, forge_calls(f, start)))
+            posts[name] = outcomes(f, "review", "post")
+        self.assertEqual(runs["on"], runs["off"])
+        self.assertEqual(runs["start"], runs["off"])
+        self.assertEqual(len(posts["off"]), 2)
+        self.assertEqual(posts["on"][:2], posts["off"])
+        self.assertEqual(posts["on"][2], {
+            "verdict": "needs_human", "blocking": 0, "optional": 0,
+            "pass": 3, "resumed": False, "diff_lines": 1,
+            "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
+        })
+        self.assertEqual(posts["fails"], posts["on"])
+        self.assertEqual(posts["start"], [*posts["off"], None])
 
     def outcome(self, inputs: list, previous: str):
         """A review outcome after one earlier review at ``previous``."""

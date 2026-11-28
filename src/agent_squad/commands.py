@@ -100,14 +100,15 @@ def read_file(path: str) -> str:
 
 def is_ancestor(
     root: Path, earlier: str, later: str, *, local: bool = False,
-    failures: list[str] | None = None,
+    failures: list[str] | None = None, exits: bool = True,
 ) -> bool:
     """Whether ``earlier`` is an ancestor of ``later``; a failure is a no.
 
     ``failures``, when given, collects each failure that is not a "not an
-    ancestor" answer: an exit other than 0 and 1, or the error that Git
-    raises when it cannot start or times out. The answer and the error are
-    unchanged; an outcome only learns that a no was not an answer (#184).
+    ancestor" answer: the error that Git raises when it cannot start or
+    times out, and, unless ``exits`` is false, an exit other than 0 and 1.
+    The answer and the error are unchanged; an outcome only learns that a
+    no was not an answer (#184).
     """
     try:
         code = run_git(
@@ -117,7 +118,7 @@ def is_ancestor(
         if failures is not None:
             failures.append(str(error))
         raise
-    if code not in (0, 1) and failures is not None:
+    if code not in (0, 1) and exits and failures is not None:
         failures.append(f"git merge-base exited {code}")
     return code == 0
 
@@ -131,7 +132,11 @@ def state_for(
     failures: list[str] | None = None,
 ) -> dict:
     """The state ``derive`` gives; ``failures`` collects the ancestry
-    checks that failed instead of answering (``is_ancestor``)."""
+    checks that failed instead of answering (``is_ancestor``) where that
+    can change which reviews count: every failure of a review's checks,
+    and only an error that Git raises in a ``fixed`` disposition's checks,
+    whose no decides nothing about a review but whose error makes
+    ``derive`` drop the approval it was checking (#184)."""
     pr = snapshot.pr
     # Fetch the exact branches without updating any checked-out branch.
     git_output(
@@ -206,6 +211,9 @@ def state_for(
         base_tip=tip,
         dirty=dirty,
         reviewer_live=live,
+        disposition_ancestor=lambda a, b: is_ancestor(
+            repository.root, a, b, failures=failures, exits=False,
+        ),
     )
     return {**state, "paths": workflow_paths(repository, pr=pr.number)}
 
@@ -1134,10 +1142,11 @@ def post_review(
 
         Derived from the snapshot already read and the base already
         resolved: no forge read and no fetch, which ``state_for`` would
-        make (REV-2). Its ancestry checks read local objects only, and a
-        Git error in one makes the outcome ``null`` instead of a review
-        that does not count (REV-10). The published review is checked as
-        the read after publication would check it.
+        make (REV-2). Its review checks read local objects only, and a Git
+        error in one makes the outcome ``null`` instead of a review that
+        does not count (REV-10). A ``fixed`` disposition's checks decide no
+        review, so they are answered without Git. The published review is
+        checked as the read after publication would check it.
         """
         submitted = {r.evidence.id: r for r in basis["submitted"]}
         published = basis["published"]
@@ -1155,6 +1164,7 @@ def post_review(
             repository.configuration, (), state["target"]["base"],
             lambda a, b: strictly_ancestor(repository.root, a, b),
             base_tip=state["target"]["base_tip"],
+            disposition_ancestor=lambda a, b: False,
         ), given
 
     outcome = review_outcome(
