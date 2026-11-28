@@ -735,23 +735,30 @@ class OutcomeTests:
 
         first = push("a\nb\nc\na\nb\nb\na\n", blocks)
         f.review("changes_requested", [finding()])
+        # The head also adds a submodule, which Git draws as one line.
+        f.git("update-index", "--add", "--cacheinfo", f"160000,{first},sub",
+              cwd=f.worktree)
         head = push("c\nb\na\nb\na\nc\n", blocks[:9] + middle + blocks[9:])
-        # Git's defaults: moves.txt adds 2 lines and deletes 3, and
-        # blocks.c adds lines 10 to 16.
-        expected = {"moves.txt": {3, 6}, "blocks.c": set(range(10, 17))}
+        # Git's defaults: moves.txt adds 2 lines and deletes 3, blocks.c
+        # adds lines 10 to 16, and sub adds its commit line.
+        expected = {
+            "moves.txt": {3, 6}, "blocks.c": set(range(10, 17)), "sub": {1},
+        }
         for settings in (
             {}, {"diff.algorithm": "patience"},
             {"diff.algorithm": "histogram"},
             {"diff.algorithm": "minimal", "diff.indentHeuristic": "false"},
-            {"diff.algorithm": "histogram", "diff.indentHeuristic": "false"},
+            {"diff.submodule": "log"},
+            {"diff.algorithm": "histogram", "diff.indentHeuristic": "false",
+             "diff.submodule": "diff"},
         ):
             for key, value in settings.items():
                 f.git("config", key, value)
             with self.subTest(settings=settings):
                 self.assertEqual(changed_lines(f.repo, first, head), expected)
-                self.assertEqual(changed_line_count(f.repo, first, head), 12)
+                self.assertEqual(changed_line_count(f.repo, first, head), 13)
         # Under the last settings Git itself would move both findings off
-        # the lines it calls added.
+        # the lines it calls added, and draw no line for sub.
         f.review("changes_requested", [
             {**finding(title="Moved", line=3), "path": "moves.txt"},
             {**finding(title="Block", line=10), "path": "blocks.c"},
@@ -759,7 +766,7 @@ class OutcomeTests:
         outcome = self.last("review", "post")
         self.assertEqual(
             (outcome["diff_lines_since_previous"],
-             outcome["findings_on_changed_lines"]), (12, 2))
+             outcome["findings_on_changed_lines"]), (13, 2))
 
     def test_a_blocked_reviewer_records_its_launch(self) -> None:
         f = self.f

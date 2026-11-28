@@ -168,10 +168,12 @@ Each outcome has exactly these keys, in this order:
   that anchor validation uses. A binary file counts `0`.
 - **Git settings.** The same two commits give the same measures whatever
   the repository or the user configures for how Git draws a difference.
-  Both diffs use the `myers` algorithm with the indent heuristic, whatever
-  `diff.algorithm` and `diff.indentHeuristic` say. Settings that change what
-  Git compares still apply, as they do to anchor validation: attributes and
-  thresholds that make a file binary, rename limits, and ignored submodules.
+  Both diffs use the `myers` algorithm with the indent heuristic, and show a
+  changed submodule as its commit line, whatever `diff.algorithm`,
+  `diff.indentHeuristic` and `diff.submodule` say. Settings that change
+  what Git compares still apply, as they do to anchor validation:
+  attributes and thresholds that make a file binary, rename limits, and
+  ignored submodules.
 - **Local objects only.** The diffs and the ancestry check never fetch.
   They run with `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`,
   which allows no transport. In a partial clone that lacks the file

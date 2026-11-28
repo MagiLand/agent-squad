@@ -10,10 +10,12 @@ from .forge import Anchor
 from .initialization import AgentSquadError, local_git_environment
 
 # How Git draws a difference, fixed for an outcome's measures so that the
-# same two commits give the same counts whatever diff.algorithm or
-# diff.indentHeuristic says (docs/events.md). The anchor check keeps the
-# repository's own settings for both.
-MEASURE_OPTIONS = ("--diff-algorithm=myers", "--indent-heuristic")
+# same two commits give the same counts whatever diff.algorithm,
+# diff.indentHeuristic or diff.submodule says (docs/events.md). The anchor
+# check keeps the repository's own settings for all three.
+MEASURE_OPTIONS = (
+    "--diff-algorithm=myers", "--indent-heuristic", "--submodule=short",
+)
 
 
 def unquote_path(value: str) -> str:
