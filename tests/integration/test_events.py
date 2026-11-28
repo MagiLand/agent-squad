@@ -381,8 +381,10 @@ def wrap_git(f: ForgeFixture) -> Path:
     """Log every ``git`` invocation of the fixture; return the log.
 
     ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
-    ``OUTCOME_GIT_FAIL_ANCESTRY`` fails each ``merge-base`` that only the
-    recorder runs, the ``[local]`` ones, with exit 128 (REV-10).
+    ``OUTCOME_GIT_FAIL_ANCESTRY`` names an argument, such as
+    ``--is-ancestor`` or a commit: each ``merge-base`` that only the
+    recorder runs, a ``[local]`` one, exits 128 when its arguments include
+    it (REV-10).
     ``OUTCOME_GIT_DENY_FETCH`` refuses every fetch after the first one the
     log holds, so a test empties the log before the run it measures.
     ``OUTCOME_GIT_FAIL_ONCE`` names a command, such as ``worktree list``:
@@ -416,8 +418,10 @@ def wrap_git(f: ForgeFixture) -> Path:
         "esac\n"
         'if [ "$1" = merge-base ] && [ -n "$mark" ] \\\n'
         '    && [ -n "$OUTCOME_GIT_FAIL_ANCESTRY" ]; then\n'
-        '  echo "injected ancestry failure" >&2\n'
-        "  exit 128\n"
+        '  case " $* " in *" $OUTCOME_GIT_FAIL_ANCESTRY "*)\n'
+        '    echo "injected ancestry failure" >&2\n'
+        "    exit 128;;\n"
+        "  esac\n"
         "fi\n"
         'if [ -n "$OUTCOME_GIT_FAIL_ONCE" ] && [ -z "$mark" ] \\\n'
         '    && [ -e "$OUTCOME_GIT_MARK" ]; then\n'
@@ -1095,6 +1099,46 @@ class OutcomeTests:
                 self.assertEqual(posts["on", resume],
                                  [*posts["off", resume], None])
 
+    def test_an_ancestry_error_for_an_earlier_review_in_the_rebuild(
+        self,
+    ) -> None:
+        # The read after publication fails, so the reviews read before
+        # publication, with the one published, decide the pass. A Git error
+        # in the first review's ancestry check alone gives null, not pass 1
+        # for a state that leaves that review out (REV-10). The published
+        # review's own checks name the second head, so the injection leaves
+        # them alone, unlike a run in which every check fails. The run is
+        # the same as with recording off.
+        runs, posts, failed = {}, {}, {}
+        for name in ("off", "on", "failing"):
+            f, first = self.fresh()
+            f.review("changes_requested", [finding()])
+            f.push("value = 1\nsecond = 2\nthird = 30\n")
+            f.settings(snapshot_reads=0, fail_snapshot_read=2)
+            log = wrap_git(f)
+            if name == "off":
+                f.env["AGENT_SQUAD_EVENTS"] = "off"
+            elif name == "failing":
+                f.env["OUTCOME_GIT_FAIL_ANCESTRY"] = first
+            start = len(f.read_model()["calls"])
+            error = f.review("needs_human", expected=1)
+            self.assertIn("injected snapshot read failure", error["error"])
+            runs[name] = without_commits((error, forge_calls(f, start)))
+            posts[name] = outcomes(f, "review", "post")
+            failed[name] = [
+                line for line in log.read_text().splitlines()
+                if line.startswith("merge-base ") and first in line.split()
+                and line.endswith(" [local]")
+            ]
+        self.assertEqual(runs["on"], runs["off"])
+        self.assertEqual(runs["failing"], runs["off"])
+        self.assertEqual(len(posts["off"]), 1)
+        self.assertEqual(posts["on"][:1], posts["off"])
+        self.assertEqual(posts["on"][1]["pass"], 2)
+        self.assertEqual(posts["failing"], [*posts["off"], None])
+        self.assertEqual(failed["off"], [])
+        self.assertNotEqual(failed["failing"], [])
+
     def outcome(self, inputs: list, previous: str):
         """A review outcome after one earlier review at ``previous``."""
         return commands.review_outcome(
@@ -1372,7 +1416,7 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         for name, env in (
             ("off", {"AGENT_SQUAD_EVENTS": "off"}), ("on", {}),
             ("refused", {"OUTCOME_GIT_DENY_FETCH": "1"}),
-            ("failing", {"OUTCOME_GIT_FAIL_ANCESTRY": "1"}),
+            ("failing", {"OUTCOME_GIT_FAIL_ANCESTRY": "--is-ancestor"}),
         ):
             f, head = self.fresh()
             strand_draft(f, head)
