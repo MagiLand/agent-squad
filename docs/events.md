@@ -166,18 +166,27 @@ Each outcome has exactly these keys, in this order:
 - **Line counts.** `diff_lines` and `diff_lines_since_previous` sum the
   added and deleted lines of `git diff --numstat` with the rename detection
   that anchor validation uses. A binary file counts `0`.
+- **Git settings.** The same two commits give the same measures whatever
+  the repository or the user configures for how Git draws a difference.
+  Both diffs use the `myers` algorithm with the indent heuristic, whatever
+  `diff.algorithm` and `diff.indentHeuristic` say. Settings that change what
+  Git compares still apply, as they do to anchor validation: attributes and
+  thresholds that make a file binary, rename limits, and ignored submodules.
+- **Local objects only.** The diffs and the ancestry check never fetch. In
+  a partial clone that lacks the file contents of the previous reviewed
+  head, Git 2.45 or later fails the diff instead of fetching them, and the
+  outcome is `null`.
 - **Findings on changed lines.** A finding counts when at least one of its
   anchored lines is added or changed on the head side of
   `git diff <previous> <head>`. For a finding with `start_line`, that is any
   line from `start_line` to `line`. A finding whose thread root is already
   published, as on `--resume`, is counted at that root's anchor, from the
   read after publication or, when that read fails, the read before it.
-  Context lines never count. Both diffs run with Git's default
+  Context lines never count. The diff runs with Git's default
   `diff.suppressBlankEmpty` and `diff.interHunkContext`, whatever the
   repository sets, and only a line feed ends a patch line, so a carriage
-  return inside a source line does not split it. This
-  separates findings in fix code from findings in code an earlier pass could
-  have reviewed.
+  return inside a source line does not split it. This separates findings in
+  fix code from findings in code an earlier pass could have reviewed.
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head
@@ -286,9 +295,10 @@ up to the next one that starts with `-`.
   code nor the output of the command; the event is lost.
 - An outcome never changes a command. Computing it makes no forge or Herdr
   call beyond the command's own, and no fetch from a remote: it runs only
-  local, read-only `git` commands. Any error while computing it, such as a
-  failing `git diff`, records `outcome: null` and leaves the exit code,
-  standard output, and standard error unchanged. With
+  read-only `git` commands (`diff` and `merge-base`) on local objects. Any
+  error while computing it, such as a failing `git diff`, records
+  `outcome: null` and leaves the exit code, standard output, and standard
+  error unchanged. With
   `AGENT_SQUAD_EVENTS=off`, no outcome is computed: no extra `git` process
   runs and the skill file is not read.
 - `doctor` reports the store's path in an `event store` row: `pass` when it

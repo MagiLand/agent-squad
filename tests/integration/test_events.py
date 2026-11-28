@@ -968,7 +968,7 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         # with it on, and with it on while every fetch after the first is
         # refused: each makes the same forge calls and one fetch, and the
         # outcome keeps the submitted draft's place.
-        runs, outcomes = {}, {}
+        runs, outcomes, git = {}, {}, {}
         for name, env in (
             ("off", {"AGENT_SQUAD_EVENTS": "off"}), ("on", {}),
             ("refused", {"OUTCOME_GIT_DENY_FETCH": "1"}),
@@ -989,6 +989,11 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
             error = f.review("approved", expected=1)
             self.assertIn("injected snapshot read failure", error["error"])
             runs[name] = (error, forge_calls(f, start), remote_reads(log))
+            # Each fixture has its own commits: compare without their IDs.
+            git[name] = [
+                re.sub(r"\b[0-9a-f]{40}\b", "<commit>", line)
+                for line in log.read_text().splitlines()
+            ]
             posts = [
                 event["outcome"] for event in read_events(
                     Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events")
@@ -1008,6 +1013,18 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
             "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
         }])
+        # Every Git process that only a recording run started may fetch no
+        # missing object, the ancestry checks of the rebuilt state included.
+        self.assertEqual(git["on"], git["refused"])
+        added = list(git["on"])
+        for line in git["off"]:
+            added.remove(line)
+        self.assertTrue(any("merge-base" in line for line in added))
+        self.assertTrue(any("--numstat" in line for line in added))
+        self.assertEqual(
+            [line for line in added if not line.endswith(" [local]")], [])
+        self.assertEqual(
+            [line for line in git["off"] if line.endswith(" [local]")], [])
 
 
 class GitHubLaunchFormTests(unittest.TestCase):
