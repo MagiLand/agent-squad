@@ -240,16 +240,26 @@ def resource_objects(snapshot: dict, key: str) -> list[dict]:
     return values
 
 
-def verify_agent(agent: dict, worktree: ReviewWorktree, resource: dict) -> str:
-    """Bind startup/delivery responses to the owned terminal and target."""
-    observed = agent_state(agent)
+def names_reviewer(
+    agent: object, worktree: ReviewWorktree, resource: dict,
+) -> bool:
+    """Whether a Herdr agent object names the owned terminal and target:
+    the requested name, agent, directory, workspace, pane, and terminal."""
     expected = {
         "name": worktree.name,
         "agent": resource["kind"],
         "cwd": str(worktree.path),
         **{k: resource[k] for k in ("workspace_id", "pane_id", "terminal_id")},
     }
-    if any(agent.get(k) != v for k, v in expected.items()):
+    return isinstance(agent, dict) and all(
+        agent.get(k) == v for k, v in expected.items()
+    )
+
+
+def verify_agent(agent: dict, worktree: ReviewWorktree, resource: dict) -> str:
+    """Bind startup/delivery responses to the owned terminal and target."""
+    observed = agent_state(agent)
+    if not names_reviewer(agent, worktree, resource):
         raise RetainedError("Herdr returned an unexpected Reviewer identity")
     return observed
 
@@ -670,9 +680,11 @@ def launch(
             if error.code == "agent_not_ready":
                 events.outcome(started_outcome)
             raise
-        # Only a start whose answer names the requested Reviewer (#184).
+        # Only a start whose answer names the requested Reviewer, in any
+        # state, even one this version does not know (#184).
+        if names_reviewer(started.get("agent"), worktree, resource):
+            events.outcome(started_outcome)
         startup = verify_agent(started.get("agent"), worktree, resource)
-        events.outcome(started_outcome)
         if startup == "blocked":
             raise RetainedError(
                 "Reviewer is blocked; answer in its pane, then adopt"

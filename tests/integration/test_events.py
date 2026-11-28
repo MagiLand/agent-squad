@@ -1032,6 +1032,36 @@ class OutcomeTests:
         f.cli("reviewer", "launch", "--pr", "1", expected=1)
         self.assertIsNone(self.last("reviewer", "launch", 1))
 
+    def test_a_start_answer_naming_another_reviewer_records_no_launch(
+        self,
+    ) -> None:
+        f = self.f
+        # Herdr's answer to the start names another Reviewer than the one
+        # requested, which launch refuses with exit 3: no outcome. With the
+        # answer unchanged, one; and also when it names the requested
+        # Reviewer in a state this version does not know, which launch
+        # refuses with exit 1 after Herdr started that Reviewer.
+        for fields, code in (
+            ({"name": "another"}, 3), ({"agent": "another"}, 3),
+            ({"cwd": "/elsewhere"}, 3), ({"workspace_id": "w-another"}, 3),
+            ({"pane_id": "p-another"}, 3), ({"terminal_id": "t-another"}, 3),
+            ({"agent_status": "starting"}, 1), ({}, 0),
+        ):
+            with self.subTest(fields=fields):
+                f.herdr_settings(start_answer_fields=fields)
+                result = f.cli("reviewer", "launch", "--pr", "1",
+                               expected=code)
+                outcome = self.last("reviewer", "launch", code)
+                if code == 3:
+                    self.assertIn("unexpected Reviewer identity",
+                                  result["error"])
+                    self.assertIsNone(outcome)
+                else:
+                    self.assertIsNotNone(outcome)
+                if code == 1:
+                    self.assertIn("invalid agent state", result["error"])
+                f.cli("reviewer", "close", "--pr", "1")
+
     def test_a_git_error_is_no_ancestry_answer(self) -> None:
         f = self.f
         inputs = commands.load_threads([finding()])
@@ -1537,30 +1567,6 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                 passes = outcomes(f, "review", "post")
                 self.assertIsNone(passes[0])
                 self.assertEqual(passes[1]["pass"], 2)
-
-    def test_a_start_answer_naming_another_reviewer_records_no_launch(
-        self,
-    ) -> None:
-        f = self.f
-        # Herdr's answer to the start names another Reviewer than the one
-        # requested, which launch refuses with exit 3: no outcome. With the
-        # answer unchanged, one. Herdr answers alike on either forge.
-        for fields in ({"name": "another"}, {"agent": "another"},
-                       {"cwd": "/elsewhere"}, {"workspace_id": "w-another"},
-                       {"pane_id": "p-another"}, {"terminal_id": "t-another"},
-                       {}):
-            with self.subTest(fields=fields):
-                f.herdr_settings(start_answer_fields=fields)
-                result = f.cli("reviewer", "launch", "--pr", "1",
-                               expected=3 if fields else 0)
-                outcome = self.last("reviewer", "launch", 3 if fields else 0)
-                if fields:
-                    self.assertIn("unexpected Reviewer identity",
-                                  result["error"])
-                    self.assertIsNone(outcome)
-                else:
-                    self.assertIsNotNone(outcome)
-                f.cli("reviewer", "close", "--pr", "1")
 
     def test_a_submitted_draft_and_a_failed_read_after_publication(
         self,

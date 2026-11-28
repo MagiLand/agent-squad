@@ -118,7 +118,8 @@ its write:
 - `stop post`: when the `STOPPED` comment was posted.
 - `reviewer launch`: when Herdr started the Reviewer. This includes a run that
   leaves a blocked Reviewer, or one Herdr reports not ready, for
-  `reviewer adopt` (exit code `3`).
+  `reviewer adopt` (exit code `3`), and one whose start answer names the
+  requested Reviewer in a state this version does not know (exit code `1`).
 
 A refused run (exit code `4`), a usage error, and a run that fails before its
 write have `outcome: null`, and so does every other command. A write counts
@@ -347,7 +348,12 @@ and then every argument up to the next one that looks like an option.
 - **Passes.** A pass's `review post` or `stop post` event belongs to the
   latest `reviewer launch` event with an outcome for the same `project` and
   `pr` before it. A launch refused or failed before Herdr started the
-  Reviewer has `outcome: null` and starts no pass.
+  Reviewer has `outcome: null` and starts no pass. A launch whose start
+  answer names another name, agent, directory, workspace, pane, or terminal
+  than those requested has `outcome: null` too (exit code `3`), although
+  Herdr may have started a Reviewer. If a `reviewer adopt` takes that
+  Reviewer over, this rule counts its review under the earlier launch; to
+  keep that pass separate, start it at the `reviewer adopt` event instead.
   Pass duration and loop time follow from the `time` of the `reviewer
   launch`, `review post`, and `handoff` events of the same PR.
 - **Reviewer rules.** To match a `reviewer_skill` value to a commit of this
