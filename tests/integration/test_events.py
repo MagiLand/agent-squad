@@ -311,6 +311,53 @@ def digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:16]
 
 
+def wrap_git(f: ForgeFixture) -> Path:
+    """Log every ``git`` invocation of the fixture; return the log.
+
+    ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
+    ``OUTCOME_GIT_DENY_FETCH`` refuses every fetch after the first one the
+    log holds, so a test empties the log before the run it measures.
+    """
+    log = f.root / "git.log"
+    log.write_text("")
+    real = shutil.which("git", path=f.env["PATH"])
+    wrapper = f.bin / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = fetch ] && [ -n "$OUTCOME_GIT_DENY_FETCH" ] \\\n'
+        '    && grep -q "^fetch " "$OUTCOME_GIT_LOG"; then\n'
+        '  printf "refused %s\\n" "$*" >> "$OUTCOME_GIT_LOG"\n'
+        '  echo "injected fetch refusal" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'printf "%s\\n" "$*" >> "$OUTCOME_GIT_LOG"\n'
+        'case " $* " in *" --numstat "*)\n'
+        '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
+        "esac\n"
+        f'exec "{real}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    f.env["OUTCOME_GIT_LOG"] = str(log)
+    return log
+
+
+def remote_reads(log: Path) -> list[str]:
+    """The logged ``git`` invocations that reach a remote."""
+    return [
+        line for line in log.read_text().splitlines()
+        if {"fetch", "ls-remote", "pull", "push", "clone"} & set(line.split())
+    ]
+
+
+def forge_calls(f: ForgeFixture, start: int) -> list:
+    """What each fake-forge call after the first ``start`` asked for."""
+    return [
+        call["arguments"] if "arguments" in call
+        else [call["method"], call["path"]]
+        for call in f.read_model()["calls"][start:]
+    ]
+
+
 class OutcomeTests:
     """Each command's outcome, on the fake forge ``fixture`` names."""
 
@@ -318,12 +365,17 @@ class OutcomeTests:
     # Settings that make a review's thread roots fail to post.
     root_failure: dict = {}
 
+    def fresh(self) -> tuple[ForgeFixture, str]:
+        """Another fixture of this forge with a pull request; and its head."""
+        f = self.fixture()
+        self.addCleanup(f.close)
+        f.initialize()
+        head = f.candidate()
+        f.create_pr()
+        return f, head
+
     def setUp(self) -> None:
-        self.f = self.fixture()
-        self.addCleanup(self.f.close)
-        self.f.initialize()
-        self.head = self.f.candidate()
-        self.f.create_pr()
+        self.f, self.head = self.fresh()
         self.store = Path(self.f.env["XDG_STATE_HOME"]) / "agent-squad/events"
 
     def last(self, group: str, command: str | None,
@@ -689,6 +741,68 @@ class OutcomeTests:
                      "findings": []},
         )
 
+    def test_a_read_after_publication_that_fails(self) -> None:
+        f = self.f
+        f.review("changes_requested", [finding()])
+        self.push_lines("value = 1", "second = 2", "third = 30")
+        log = wrap_git(f)
+
+        def fail_second_snapshot() -> int:
+            # The second read of the pull request in a review post run is
+            # the one after publication, on both fakes.
+            f.settings(snapshot_reads=0, fail_snapshot_read=2)
+            log.write_text("")
+            return len(f.read_model()["calls"])
+
+        # A new review: the reviews read before publication decide.
+        fail_second_snapshot()
+        error = f.review("changes_requested",
+                         [finding(title="Kept", line=2)], expected=1)
+        self.assertIn("injected snapshot read failure", error["error"])
+        expected = {
+            "verdict": "changes_requested", "blocking": 1, "optional": 0,
+            "pass": 2, "resumed": False, "diff_lines": 2,
+            "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
+        }
+        self.assertEqual(self.last("review", "post", 1), expected)
+        f.settings(fail_snapshot_read=None)
+        ident = f.status()["reviews"][1]["id"]
+        # Its root exists on unchanged line 2 once a clean resume has run.
+        f.review("changes_requested", [finding(title="Kept", line=2)],
+                 resume=ident)
+        self.assertEqual(f.status()["findings"][1]["anchor"]["line"], 2)
+        # Resumed with changed line 3 while that read fails again: the
+        # published root's anchor counts (REV-2), with recording off, with
+        # it on, and with it on while every later fetch is refused. Each
+        # run makes the same forge calls and the same fetches (item 6).
+        runs = {}
+        for name, env in (
+            ("off", {"AGENT_SQUAD_EVENTS": "off"}), ("on", {}),
+            ("refused", {"OUTCOME_GIT_DENY_FETCH": "1"}),
+        ):
+            start = fail_second_snapshot()
+            events_before = len(read_events(self.store))
+            saved = dict(f.env)
+            f.env.update(env)
+            try:
+                error = f.review(
+                    "changes_requested", [finding(title="Kept", line=3)],
+                    resume=ident, expected=1)
+            finally:
+                f.env = saved
+            self.assertIn("injected snapshot read failure", error["error"])
+            runs[name] = (error, forge_calls(f, start), remote_reads(log))
+            if name == "off":
+                self.assertEqual(len(read_events(self.store)), events_before)
+            else:
+                self.assertEqual(self.last("review", "post", 1),
+                                 {**expected, "resumed": True})
+        self.assertEqual(runs["on"], runs["off"])
+        self.assertEqual(runs["refused"], runs["off"])
+        self.assertEqual(len(runs["off"][2]), 1)
+        f.settings(fail_snapshot_read=None)
+        self.assertEqual(f.status()["findings"][1]["anchor"]["line"], 2)
+
 
 class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     root_failure = {"reject_batch": True}
@@ -711,40 +825,54 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
             (outcome["pass"], outcome["diff_lines_since_previous"],
              outcome["findings_on_changed_lines"]), (2, 0, 0))
 
-    def test_a_failed_read_after_publication(self) -> None:
-        f = self.f
-        # The read after publication fails (REV-2): the outcome keeps the
-        # draft this run submitted, and the roots read before publication.
-        model = f.read_model()
-        model["prs"]["1"]["reviews"].append({
-            "id": 50, "user": {"login": "reviewer"}, "commit_id": self.head,
-            "state": "PENDING", "submitted_at": None,
-            "body": f"AGENT_SQUAD/0.5.0 REVIEW pr=1 head={self.head}"
-                    f" base={f.base} verdict=needs_human\n\n{REVIEW}",
-        })
-        model["settings"].update(snapshot_reads=0, fail_snapshot_read=2)
-        f.save_model(model)
-        error = f.review("approved", expected=1)
-        self.assertIn("injected snapshot read failure", error["error"])
-        outcome = self.last("review", "post", 1)
-        self.assertEqual(
-            (outcome["verdict"], outcome["pass"],
-             outcome["diff_lines_since_previous"],
-             outcome["findings_on_changed_lines"]), ("approved", 2, 0, 0))
-        f.settings(fail_snapshot_read=None)
-        self.assertEqual(len(f.status()["reviews"]), 2)
-        self.push_lines("value = 1", "second = 2", "third = 30")
-        f.review("changes_requested", [finding(title="Kept", line=2)])
-        ident = f.status()["reviews"][2]["id"]
-        f.settings(snapshot_reads=0, fail_snapshot_read=2)
-        # Resumed with line 3: the published root on unchanged line 2 counts.
-        f.review("changes_requested", [finding(title="Kept", line=3)],
-                 resume=ident, expected=1)
-        self.assertEqual(self.last("review", "post", 1), {
-            "verdict": "changes_requested", "blocking": 1, "optional": 0,
-            "pass": 3, "resumed": True, "diff_lines": 2,
-            "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
-        })
+    def test_a_submitted_draft_and_a_failed_read_after_publication(
+        self,
+    ) -> None:
+        # REV-2: review post submits a stranded tagged draft, publishes, and
+        # the read after publication fails. The same run with recording off,
+        # with it on, and with it on while every fetch after the first is
+        # refused: each makes the same forge calls and one fetch, and the
+        # outcome keeps the submitted draft's place.
+        runs, outcomes = {}, {}
+        for name, env in (
+            ("off", {"AGENT_SQUAD_EVENTS": "off"}), ("on", {}),
+            ("refused", {"OUTCOME_GIT_DENY_FETCH": "1"}),
+        ):
+            f, head = self.fresh()
+            model = f.read_model()
+            model["prs"]["1"]["reviews"].append({
+                "id": 50, "user": {"login": "reviewer"}, "commit_id": head,
+                "state": "PENDING", "submitted_at": None,
+                "body": f"AGENT_SQUAD/0.5.0 REVIEW pr=1 head={head}"
+                        f" base={f.base} verdict=needs_human\n\n{REVIEW}",
+            })
+            model["settings"].update(snapshot_reads=0, fail_snapshot_read=2)
+            f.save_model(model)
+            log = wrap_git(f)
+            start = len(f.read_model()["calls"])
+            f.env.update(env)
+            error = f.review("approved", expected=1)
+            self.assertIn("injected snapshot read failure", error["error"])
+            runs[name] = (error, forge_calls(f, start), remote_reads(log))
+            posts = [
+                event["outcome"] for event in read_events(
+                    Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events")
+                if (event["group"], event["command"]) == ("review", "post")
+            ]
+            outcomes[name] = posts
+            self.assertEqual(
+                [r["state"] for r in f.read_model()["prs"]["1"]["reviews"]],
+                ["COMMENTED", "APPROVED"])
+        self.assertEqual(runs["on"], runs["off"])
+        self.assertEqual(runs["refused"], runs["off"])
+        self.assertEqual(len(runs["off"][2]), 1)
+        self.assertEqual(outcomes["off"], [])
+        self.assertEqual(outcomes["on"], outcomes["refused"])
+        self.assertEqual(outcomes["on"], [{
+            "verdict": "approved", "blocking": 0, "optional": 0, "pass": 2,
+            "resumed": False, "diff_lines": 2,
+            "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
+        }])
 
 
 class GitHubLaunchFormTests(unittest.TestCase):
@@ -883,19 +1011,7 @@ class OutcomeSideEffectTests(unittest.TestCase):
         f.candidate()
         f.create_pr()
         store = Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events"
-        log = f.root / "git.log"
-        real = shutil.which("git", path=f.env["PATH"])
-        wrapper = f.bin / "git"
-        wrapper.write_text(
-            "#!/bin/sh\n"
-            'printf "%s\\n" "$*" >> "$OUTCOME_GIT_LOG"\n'
-            'case " $* " in *" --numstat "*)\n'
-            '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
-            "esac\n"
-            f'exec "{real}" "$@"\n'
-        )
-        wrapper.chmod(0o755)
-        f.env["OUTCOME_GIT_LOG"] = str(log)
+        log = wrap_git(f)
         f.settings(reject_batch=True, fail_roots=["REV-1"])
         f.review("changes_requested", [finding()], expected=1)
         f.settings(fail_roots=[])

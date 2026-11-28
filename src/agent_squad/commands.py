@@ -1034,12 +1034,23 @@ def post_review(
     basis: dict = {"id": resume, "submitted": (), "current": None}
 
     def earlier() -> dict:
+        """The state before publication, with the drafts this run submitted.
+
+        Derived from the snapshot already read and the base already
+        resolved: no forge read and no fetch, which ``state_for`` would
+        make (REV-2).
+        """
         submitted = {r.evidence.id: r for r in basis["submitted"]}
         if not submitted:
             return state
-        return state_for(repository, replace(snapshot, reviews=tuple(
-            submitted.get(r.evidence.id, r) for r in snapshot.reviews
-        )))
+        return derive(
+            replace(snapshot, reviews=tuple(
+                submitted.get(r.evidence.id, r) for r in snapshot.reviews
+            )),
+            repository.configuration, (), state["target"]["base"],
+            lambda a, b: is_ancestor(repository.root, a, b),
+            base_tip=state["target"]["base_tip"],
+        )
 
     outcome = review_outcome(
         repository.root, base, head, verdict, inputs, ids,

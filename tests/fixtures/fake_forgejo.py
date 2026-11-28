@@ -321,6 +321,15 @@ class Handler(BaseHTTPRequestHandler):
         ]
         query = parse_qs(parsed.query)
         account = (auth or "").removeprefix("token fake-token-")
+        # settings["fail_snapshot_read"] = n fails the n-th read of a pull
+        # request itself, which begins each snapshot, counted from
+        # settings["snapshot_reads"] (#184 REV-8).
+        if (self.command == "GET" and len(parts) == 5
+                and parts[0] == "repos" and parts[3] == "pulls"):
+            settings["snapshot_reads"] = settings.get("snapshot_reads", 0) + 1
+            if settings["snapshot_reads"] == settings.get(
+                    "fail_snapshot_read"):
+                return 503, {"message": "injected snapshot read failure"}
         if parts == ["version"]:
             return 200, {"version": settings.get("version", "16.0.3")}
         if (
