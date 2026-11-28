@@ -1103,7 +1103,7 @@ def post_review(
         )
         try:
             review = forge.post_review(number, publication)
-        except (ForgeError, KeyboardInterrupt) as error:
+        except (Exception, KeyboardInterrupt) as error:
             # Published, though its read-back failed or was interrupted.
             if getattr(error, "written", False):
                 events.outcome(outcome)
@@ -1269,7 +1269,7 @@ def reply_thread(
 
     try:
         reply = forge.reply(number, finding["root"]["id"], body)
-    except (ForgeError, KeyboardInterrupt) as error:
+    except (Exception, KeyboardInterrupt) as error:
         # Posted, though its read-back failed or was interrupted.
         if getattr(error, "written", False):
             events.outcome(outcome)

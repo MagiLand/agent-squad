@@ -348,6 +348,32 @@ def hunk_anchor(hunk: str, extra: int) -> tuple[int | None, int | None]:
     return end, start if extra else None
 
 
+def answer_shows(
+    value: object, account: str, body: str, place: tuple[int, str, int],
+) -> bool:
+    """Whether a comment POST's answer shows ``account`` posting ``body``.
+
+    ``place`` is the review ID, path, and position that group a
+    conversation (§11.4); the answer must name all three, read as
+    ``parse_comments`` reads a stored comment (REV-11).
+    """
+    try:
+        data = object_value(value, "comment")
+        evidence = parse_evidence(data)
+        shown = (
+            positive(data.get("pull_request_review_id"), "review ID"),
+            text_value(data.get("path"), "comment.path"),
+            V.require_int(data.get("position"), "comment.position"),
+        )
+    except ForgeError:
+        return False
+    return (
+        evidence.author.casefold() == account.casefold()
+        and evidence.body == body.replace("\r\n", "\n")
+        and shown == place
+    )
+
+
 def parse_comments(
     values: object,
     review_id: int,
@@ -1354,9 +1380,10 @@ class Forgejo:
                 f"review {review_id} published; read-back failed: {error}",
                 written=shown(),
             ) from None
-        except KeyboardInterrupt as interrupt:
-            # Ctrl-C during the read-back: confirmed the same way.
-            interrupt.written = shown()
+        except (Exception, KeyboardInterrupt) as error:
+            # Ctrl-C during the read-back, or another error, such as a Git
+            # failure in the token check before it: confirmed the same way.
+            error.written = shown()
             raise
         try:
             return submitted(value)
@@ -1448,16 +1475,15 @@ class Forgejo:
                 comments, _ = parse_comments(
                     self._review_comments(number, review_id), review_id,
                 )
-            except (ForgeError, KeyboardInterrupt) as error:
-                # Unread, or Ctrl-C during the read-back: posted only if
-                # the POST's own answer shows this account's reply text
-                # (REV-6).
-                user = written.get("user")
-                error.written = (
-                    isinstance(user, dict)
-                    and isinstance(user.get("login"), str)
-                    and user["login"].casefold() == self.account.casefold()
-                    and written.get("body") == body.replace("\r\n", "\n")
+            except (Exception, KeyboardInterrupt) as error:
+                # Unread for any reason, such as a Git failure in the token
+                # check, or Ctrl-C during the read-back: posted only if
+                # the POST's own answer shows this account's reply text in
+                # the root's conversation, which its review, path, and
+                # position name (REV-6, REV-11).
+                error.written = answer_shows(
+                    written, self.account, body,
+                    (review_id, found["path"], found["position"]),
                 )
                 raise
             reply = next(

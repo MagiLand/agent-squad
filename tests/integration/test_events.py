@@ -382,9 +382,13 @@ def wrap_git(f: ForgeFixture) -> Path:
 
     ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
     ``OUTCOME_GIT_DENY_FETCH`` refuses every fetch after the first one the
-    log holds, so a test empties the log before the run it measures. A line
-    ends with `` [local]`` when the process ran with ``GIT_NO_LAZY_FETCH``
-    and an empty ``GIT_ALLOW_PROTOCOL``.
+    log holds, so a test empties the log before the run it measures.
+    ``OUTCOME_GIT_FAIL_ONCE`` names a command, such as ``worktree list``:
+    once the file ``OUTCOME_GIT_MARK`` names exists, the next process of
+    that command that is not ``[local]`` removes it and exits 128. A fake
+    forge creates that file at a write when its ``mark_after_write`` names
+    it. A line ends with `` [local]`` when the process ran with
+    ``GIT_NO_LAZY_FETCH`` and an empty ``GIT_ALLOW_PROTOCOL``.
     """
     log = f.root / "git.log"
     log.write_text("")
@@ -408,10 +412,19 @@ def wrap_git(f: ForgeFixture) -> Path:
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
         "esac\n"
+        'if [ -n "$OUTCOME_GIT_FAIL_ONCE" ] && [ -z "$mark" ] \\\n'
+        '    && [ -e "$OUTCOME_GIT_MARK" ]; then\n'
+        '  case " $* " in *" $OUTCOME_GIT_FAIL_ONCE "*)\n'
+        '    rm -f "$OUTCOME_GIT_MARK"\n'
+        '    echo "fatal: injected failure" >&2\n'
+        "    exit 128;;\n"
+        "  esac\n"
+        "fi\n"
         f'exec "{real}" "$@"\n'
     )
     wrapper.chmod(0o755)
     f.env["OUTCOME_GIT_LOG"] = str(log)
+    f.env["OUTCOME_GIT_MARK"] = str(f.root / "git-mark")
     return log
 
 
@@ -1351,6 +1364,51 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
         self.assertEqual(
             len(f.status()["findings"][0]["replies"]), 1)
 
+    def test_a_read_back_whose_token_check_fails(self) -> None:
+        f = self.f
+        # Before each request the adapter checks the token file, which runs
+        # `git worktree list`, and Git fails there right after the write: a
+        # Git error, not a forge error, though the POST's answer showed the
+        # write. The event describes the write as when the forge fails the
+        # read-back, and a reply the answer places in another conversation
+        # stays unconfirmed (REV-11). Recording off, the run fails alike.
+        wrap_git(f)
+        mark = f.env["OUTCOME_GIT_MARK"]
+        f.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
+        f.settings(mark_after_write=mark)
+        error = f.review("changes_requested", [finding()], expected=1)
+        self.assertIn("injected failure", error["error"])
+        self.assertEqual(self.last("review", "post", 1), {
+            "verdict": "changes_requested", "blocking": 1, "optional": 0,
+            "pass": 1, "resumed": False, "diff_lines": 2,
+            "diff_lines_since_previous": None,
+            "findings_on_changed_lines": None,
+        })
+        ident = f.status()["reviews"][0]["id"]
+        f.review("changes_requested", [finding()], resume=ident)
+        errors = {}
+        for moved, events_setting in ((None, "off"), (None, "on"),
+                                      ("position", "on")):
+            with self.subTest(moved=moved, events=events_setting):
+                before = len(read_events(self.store))
+                f.env["AGENT_SQUAD_EVENTS"] = events_setting
+                f.settings(mark_after_write=mark, reply_elsewhere=moved)
+                error = f.reply("REV-1", "Scripted reply prose.",
+                                disposition="rejected", expected=1)
+                self.assertFalse(Path(mark).exists())
+                errors[moved, events_setting] = error
+                if events_setting == "off":
+                    self.assertEqual(len(read_events(self.store)), before)
+                elif moved is None:
+                    self.assertEqual(self.last("thread", "reply", 1), {
+                        "disposition": "rejected", "verification": None,
+                        "rejection": None,
+                    })
+                else:
+                    self.assertIsNone(self.last("thread", "reply", 1))
+        self.assertIn("injected failure", errors[None, "on"]["error"])
+        self.assertEqual(errors[None, "on"], errors[None, "off"])
+
     def test_a_draft_is_not_a_published_review(self) -> None:
         f = self.f
         # Forgejo stores the review as a draft (REV-6), whether the read
@@ -1470,6 +1528,32 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
         # Both replies were stored.
         f.settings(answer_other_body=False)
         self.assertEqual(len(f.status()["findings"][0]["replies"]), 2)
+
+    def test_a_reply_answered_in_another_conversation(self) -> None:
+        f = self.f
+        f.review("changes_requested", [finding()])
+        # Forgejo stores the reply, and answers, with another review, path,
+        # or position than the root's: neither a failed nor an interrupted
+        # read-back confirms it (REV-11). In place, the answer does.
+        for moved in ("review", "path", "position", None):
+            with self.subTest(moved=moved):
+                f.settings(reply_elsewhere=moved, fail_read_after_write=True)
+                error = f.reply("REV-1", "Scripted reply prose.",
+                                disposition="rejected", expected=1)
+                self.assertIn("injected read-back failure", error["error"])
+                outcome = self.last("thread", "reply", 1)
+                f.settings(fail_read_after_write=False, fail_next_read=False)
+                self.assertNotEqual(self.interrupt_reply(), 0)
+                interrupted = self.last("thread", "reply", 130)
+                if moved is None:
+                    self.assertEqual(outcome, {
+                        "disposition": "rejected", "verification": None,
+                        "rejection": None,
+                    })
+                    self.assertEqual(interrupted, outcome)
+                else:
+                    self.assertIsNone(outcome)
+                    self.assertIsNone(interrupted)
 
     def test_a_reply_the_read_back_does_not_show(self) -> None:
         f = self.f

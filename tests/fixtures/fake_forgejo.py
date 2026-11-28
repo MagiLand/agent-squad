@@ -27,6 +27,15 @@ def recording(name: str) -> object:
     return json.loads((RECORDINGS / name).read_text())["response"]["body"]
 
 
+def mark_write(settings: dict) -> None:
+    """The first accepted review or review comment creates the file
+    ``mark_after_write`` names, so a test can fail a later step of the same
+    run, such as the read-back's token check (#184)."""
+    mark = settings.pop("mark_after_write", None)
+    if mark:
+        Path(mark).write_text("")
+
+
 def review_wire(row: dict) -> dict:
     template = recording("022-e2-body-first.json")
     template.update(deepcopy(row))
@@ -564,6 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 if settings.get("fail_read_after_write"):
                     settings["fail_next_read"] = True
+                mark_write(settings)
                 return 200, review_wire(row)
             rows = [
                 review_wire(r) for r in reviews
@@ -596,9 +606,19 @@ class Handler(BaseHTTPRequestHandler):
                 if fid in settings.get("fail_roots", []):
                     return 422, {"message": "injected root failure"}
                 start = body["new_position"]
+                # reply_elsewhere: a reply is stored in, and answered for,
+                # another review, path, or position than the requested
+                # conversation's (#184 REV-11).
+                moved = (None if body["body"].startswith("[")
+                         else settings.get("reply_elsewhere"))
+                if moved == "position":
+                    start += 20
                 row = self.record(model, account, body["body"])
                 row.update(
-                    pull_request_review_id=review_id, path=body["path"],
+                    pull_request_review_id=(
+                        review_id + 100 if moved == "review" else review_id
+                    ),
+                    path="another.py" if moved == "path" else body["path"],
                     position=start,
                     line=start + body.get("extra_lines_count", 0),
                     start_line=(
@@ -611,6 +631,7 @@ class Handler(BaseHTTPRequestHandler):
                     pr.setdefault("comments", []).append(row)
                 if settings.get("fail_read_after_write"):
                     settings["fail_next_read"] = True
+                mark_write(settings)
                 answer = comment_wire(row, pr, settings)
                 if settings.get("answer_other_body"):
                     # The answer shows text other than the stored comment's,
