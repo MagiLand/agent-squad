@@ -591,7 +591,37 @@ if endpoint == "graphql":
                 f" number of {number}.",
             }])
         pr = refresh(prs_model()[number])
-        repository = {"pullRequest": gql_pull(number, pr)}
+        # settings["lag_snapshot_read"] = {"read": n, "new": ..., "pending":
+        # ...} answers the n-th SquadSnapshot query (counted as for
+        # fail_snapshot_read) with the reviews as the query before it saw
+        # them: without the reviews added since, when "new" is true, and
+        # with each review then pending still pending, when "pending" is
+        # true, as a read that lags behind the writes would (#184).
+        # settings["lagged"] records which reviews that read left out and
+        # which it showed as pending, for a test to check the lag.
+        lag = settings.get("lag_snapshot_read")
+        shown = pr
+        if lag:
+            seen = settings.setdefault("seen_reviews", {})
+            reads = settings["snapshot_reads"]
+            before = seen.get(str(reads - 1))
+            if lag["read"] == reads and before is not None:
+                lagged = settings["lagged"] = {"hidden": [], "pending": []}
+                reviews = []
+                for r in pr.get("reviews", []):
+                    if str(r["id"]) not in before and lag.get("new"):
+                        lagged["hidden"].append(r["id"])
+                        continue
+                    if (lag.get("pending") and r["state"] != "PENDING"
+                            and before.get(str(r["id"])) == "PENDING"):
+                        lagged["pending"].append(r["id"])
+                        r = {**r, "state": "PENDING", "submitted_at": None}
+                    reviews.append(r)
+                shown = {**pr, "reviews": reviews}
+            seen[str(reads)] = {
+                str(r["id"]): r["state"] for r in pr.get("reviews", [])
+            }
+        repository = {"pullRequest": gql_pull(number, shown)}
         # @include(if:$conversation): the list is absent when not asked for.
         if not variables["conversation"]:
             del repository["pullRequest"]["comments"]

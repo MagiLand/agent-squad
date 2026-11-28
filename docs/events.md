@@ -179,20 +179,25 @@ before that line existed. `budget` comes from its header.
 ### Review measures
 
 - **Previous reviewed head.** The `head` of the latest tagged review before
-  this one, from the reviews `review post` already reads. The read after
-  publication decides, so a stranded draft that the run submitted before
-  publishing counts as an earlier review. When that read fails or the run
-  ends before it, the reviews read before publication decide, with each
-  draft the run submitted and the published review as the forge answered
-  them. For `--resume`, it is the
-  latest one before the resumed review. For `--resume`, `blocking`,
-  `optional`, and `pass` also describe the resumed review.
-- **A review that does not count.** When the reviews that decide hold the
-  review but do not accept it as a tagged review, as `status` would not, it
-  has no pass and the outcome is `null`. Two examples are a review GitHub
-  stored as a draft, and an approval with an unsettled blocking finding
-  from a draft the run submitted first. A review that the read after
-  publication does not return yet counts after every review it lists.
+  this one, among the reviews that decide, which `review post` already
+  reads. They are those of the read after publication, or, when that read
+  fails or the run ends before it, those read before publication. Each
+  review the run wrote, a stranded draft it submitted before publishing and
+  the review it published, is among them as the forge answered the write:
+  in place of the draft that the read before publication lists, or added
+  where the read does not list it yet. So a stranded draft that the run
+  submitted counts as an earlier review. For `--resume`, it is the latest
+  one before the resumed review. For `--resume`, `blocking`, `optional`, and
+  `pass` also describe the resumed review.
+- **A review that does not count.** When the reviews that decide do not
+  accept the review as a tagged review, as `status` would not, it has no
+  pass and the outcome is `null`, as for an approval with an unsettled
+  blocking finding from a draft the run submitted first. The outcome is
+  also `null` when the read after publication shows a review the run wrote,
+  the review or a draft it submitted, as a draft although the forge
+  answered it as submitted, as for a review GitHub stored as a draft: that
+  read cannot tell a read that lags behind the write from a write the forge
+  did not keep.
 - **Line counts.** `diff_lines` and `diff_lines_since_previous` sum the
   added and deleted lines of `git diff --numstat` with the rename detection
   that anchor validation uses. A binary file counts `0`.

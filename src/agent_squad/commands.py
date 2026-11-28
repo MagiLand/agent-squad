@@ -61,6 +61,7 @@ from .forge import (
     Review,
     ReviewComment,
     ReviewPublication,
+    ReviewState,
     Snapshot,
     array,
     label_scope,
@@ -987,29 +988,18 @@ def review_outcome(
     ids: list[str],
     resumed: bool,
     basis: dict,
-    earlier: Callable[[], dict],
+    decided: Callable[[], dict],
 ) -> events.Outcome:
     """Describe a published review; the diffs run only when recorded.
 
-    ``basis`` gains the review's ``id`` and the ``current`` state read after
-    publication as the command proceeds, with ``read``, the IDs of the
-    reviews that read returned, and ``failed``, its ancestry checks that
-    failed instead of answering. That state, when read, decides the pass,
-    the previous reviewed head, and the anchor of each root already
-    published (REV-2). Without it ``earlier()`` decides: the state read
-    before publication, with any draft the run submitted first and the
-    review it published, and the IDs of the reviews it was derived from.
+    ``basis`` gains the review's ``id`` as the command proceeds. The state
+    that ``decided()`` gives, which holds the review as the forge answered
+    its publication or as ``--resume`` found it, decides the pass, the
+    previous reviewed head, and the anchor of each root already published
+    (REV-2).
     """
     def compute() -> dict[str, object]:
-        current = basis["current"]
-        if current is None:
-            state, given = earlier()
-        elif basis["failed"]:
-            # A Git error that the read took for "not an ancestor" can leave
-            # an earlier review out, which would change the pass (REV-10).
-            raise OutcomeFailure(basis["failed"][0])
-        else:
-            state, given = current, basis["read"]
+        state = decided()
         reviews = state["reviews"]
         at = next(
             (index for index, review in enumerate(reviews)
@@ -1017,11 +1007,10 @@ def review_outcome(
             None,
         )
         if at is None:
-            if resumed or basis["id"] in given:
-                # A review the state holds and does not count as a tagged
-                # review, such as a draft, has no pass: status skips it too.
-                raise OutcomeFailure("the review is not a tagged review")
-            at = len(reviews)  # A new review the state does not yet list.
+            # A review the state does not count as a tagged review, such as
+            # an approval that a submitted draft made invalid, has no pass:
+            # status skips it too.
+            raise OutcomeFailure("the review is not a tagged review")
         roots = {
             f["finding"]: f["anchor"] for f in state["findings"]
             if f["finding"] in ids and f["root"] is not None
@@ -1128,48 +1117,71 @@ def post_review(
         ids = [f"REV-{start + i}" for i in range(len(inputs))]
     complete_body = header + "\n\n" + compose_review(sections, inputs, ids)
     # What the outcome reads (docs/events.md): the review's ID, the drafts
-    # prepare_review submitted, the review as the forge answered its
-    # publication, and the state read after publication.
+    # prepare_review submitted and the review as the forge answered them,
+    # and the read after publication with the state derived from it and
+    # the ancestry checks in it that failed instead of answering.
     basis: dict = {
-        "id": resume, "submitted": (), "published": None, "current": None,
-        "read": frozenset(), "failed": [],
+        "id": resume, "submitted": (), "published": None, "later": None,
+        "current": None, "failed": [],
     }
 
-    def earlier() -> tuple[dict, frozenset[int]]:
-        """The state before publication, with the drafts this run submitted
-        and the review it published, as the forge answered them; and the
-        IDs of the reviews that state was derived from.
+    def decided() -> dict:
+        """The state that decides the outcome (docs/events.md).
 
-        Derived from the snapshot already read and the base already
+        The read after publication decides, or the read before it when
+        that read failed or was never made. Each review this run wrote, a
+        draft it submitted and the review it published, is in that read as
+        the forge answered the write: in place of the draft that the read
+        before publication lists, or added where the read does not list it
+        yet, and the state is derived again. A read after publication that
+        shows one as a draft although the forge answered it as submitted
+        makes the outcome ``null``: it cannot tell a read that lags behind
+        the write from a write the forge did not keep.
+
+        Derived again from a snapshot already read and a base already
         resolved: no forge read and no fetch, which ``state_for`` would
         make (REV-2). Its review checks read local objects only, and a Git
         error in one makes the outcome ``null`` instead of a review that
         does not count (REV-10). A ``fixed`` disposition's checks decide no
-        review, so they are answered without Git. The published review is
-        checked as the read after publication would check it.
+        review, so they are answered without Git.
         """
-        submitted = {r.evidence.id: r for r in basis["submitted"]}
-        published = basis["published"]
-        reviews = [submitted.get(r.evidence.id, r) for r in snapshot.reviews]
-        if published is not None:
-            reviews.append(published)
-        given = frozenset(r.evidence.id for r in reviews)
-        if not submitted and published is None:
-            if before:
+        if basis["current"] is None:
+            read, derived, failures = snapshot, state, before
+        else:
+            read, derived, failures = (
+                basis["later"], basis["current"], basis["failed"])
+        reviews = list(read.reviews)
+        written = [*basis["submitted"]]
+        if basis["published"] is not None:
+            written.append(basis["published"])
+        for review in written:
+            at = next((index for index, listed in enumerate(reviews)
+                       if listed.evidence.id == review.evidence.id), None)
+            if at is None:
+                reviews.append(review)
+            elif read is snapshot:
+                reviews[at] = review  # Read before the run submitted it.
+            elif (reviews[at].state == ReviewState.PENDING
+                  and review.state != ReviewState.PENDING):
+                raise OutcomeFailure(
+                    f"the read after publication shows review"
+                    f" {review.evidence.id} as a draft")
+        if reviews == list(read.reviews):
+            if failures:
                 # That read took a Git error for "not an ancestor" (REV-10).
-                raise OutcomeFailure(before[0])
-            return state, given
+                raise OutcomeFailure(failures[0])
+            return derived
         return derive(
-            replace(snapshot, reviews=tuple(reviews)),
-            repository.configuration, (), state["target"]["base"],
+            replace(read, reviews=tuple(reviews)),
+            repository.configuration, (), derived["target"]["base"],
             lambda a, b: strictly_ancestor(repository.root, a, b),
-            base_tip=state["target"]["base_tip"],
+            base_tip=derived["target"]["base_tip"],
             disposition_ancestor=lambda a, b: False,
-        ), given
+        )
 
     outcome = review_outcome(
         repository.root, base, head, verdict, inputs, ids,
-        existing is not None, basis, earlier,
+        existing is not None, basis, decided,
     )
     if existing is None:
         if verdict == "approved" and (
@@ -1252,7 +1264,7 @@ def post_review(
     # Read after publication: partial success is recoverable by this exact
     # review ID.
     later = forge.snapshot(number)
-    basis["read"] = frozenset(r.evidence.id for r in later.reviews)
+    basis["later"] = later
     current = state_for(repository, later, failures=basis["failed"])
     basis["current"] = current
     failed = []

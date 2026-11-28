@@ -1233,15 +1233,50 @@ class OutcomeTests:
         self.assertEqual(posts["fails"], posts["on"])
         self.assertEqual(posts["start"], [*posts["off"], None])
 
+    def test_a_read_after_publication_that_does_not_list_the_review_yet(
+        self,
+    ) -> None:
+        # The read after publication lags behind the publication and does
+        # not list the new review: the review counts as the forge answered
+        # it, after the reviews that read lists, as when that read is
+        # current. The run is the same as with recording off.
+        runs, posts = {}, {}
+        for name in ("off", "lags", "current"):
+            f, _ = self.fresh()
+            f.review("changes_requested", [finding()])
+            f.push("value = 1\nsecond = 2\nthird = 30\n")
+            if name == "off":
+                f.env["AGENT_SQUAD_EVENTS"] = "off"
+            if name != "current":
+                f.settings(snapshot_reads=0,
+                           lag_snapshot_read={"read": 2, "new": True})
+            start = len(f.read_model()["calls"])
+            result = f.review("needs_human")
+            runs[name] = without_commits((result, forge_calls(f, start)))
+            posts[name] = outcomes(f, "review", "post")
+            if name != "current":
+                # That read left the new review out.
+                self.assertEqual(len(
+                    f.read_model()["settings"]["lagged"]["hidden"]), 1)
+            f.settings(lag_snapshot_read=None)
+            self.assertEqual(len(f.status()["reviews"]), 2)
+        self.assertEqual(runs["lags"], runs["off"])
+        self.assertEqual(len(posts["off"]), 1)
+        self.assertEqual(posts["lags"], posts["current"])
+        self.assertEqual(posts["lags"][1], {
+            "verdict": "needs_human", "blocking": 0, "optional": 0,
+            "pass": 2, "resumed": False, "diff_lines": 2,
+            "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
+        })
+
     def outcome(self, inputs: list, previous: str):
         """A review outcome after one earlier review at ``previous``."""
         return commands.review_outcome(
             self.f.repo, self.f.base, self.head, "changes_requested", inputs,
-            ["REV-1"], False,
-            {"id": None, "submitted": (), "published": None, "current": None,
-             "read": frozenset(), "failed": []},
-            lambda: ({"reviews": [{"id": 1, "head": previous}],
-                      "findings": []}, frozenset({1})),
+            ["REV-1"], False, {"id": 2},
+            lambda: {"reviews": [{"id": 1, "head": previous},
+                                 {"id": 2, "head": self.head}],
+                     "findings": []},
         )
 
     def test_a_read_after_publication_that_fails(self) -> None:
@@ -1435,14 +1470,39 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                         self.assertIsNotNone(outcome)
 
     def test_a_submitted_draft_counts_toward_the_pass(self) -> None:
-        f = self.f
-        strand_draft(f, self.head)
-        f.review("approved")
-        outcome = self.last("review", "post")
-        self.assertEqual(len(f.status()["reviews"]), 2)
-        self.assertEqual(
-            (outcome["pass"], outcome["diff_lines_since_previous"],
-             outcome["findings_on_changed_lines"]), (2, 0, 0))
+        # review post submits a stranded tagged draft, then publishes. The
+        # draft counts as an earlier review, also when the read after
+        # publication does not list the new review yet. A read that still
+        # shows the draft as a draft, although GitHub answered it as
+        # submitted, cannot tell a read that lags from a submission GitHub
+        # did not keep: null.
+        for lag, expected in (
+            (None, (2, 0, 0)), ({"new": True}, (2, 0, 0)),
+            ({"pending": True}, None),
+            ({"new": True, "pending": True}, None),
+        ):
+            with self.subTest(lag=lag):
+                f, head = self.fresh()
+                strand_draft(f, head)
+                f.settings(snapshot_reads=0, lag_snapshot_read=(
+                    {"read": 2, **lag} if lag else None))
+                f.review("approved")
+                if lag:
+                    # That read lagged as requested.
+                    lagged = f.read_model()["settings"]["lagged"]
+                    self.assertEqual(
+                        (len(lagged["hidden"]), lagged["pending"]),
+                        (1 if lag.get("new") else 0,
+                         [50] if lag.get("pending") else []))
+                outcome = outcomes(f, "review", "post")[-1]
+                f.settings(lag_snapshot_read=None)
+                self.assertEqual(len(f.status()["reviews"]), 2)
+                if expected is None:
+                    self.assertIsNone(outcome)
+                else:
+                    self.assertEqual(
+                        (outcome["pass"], outcome["diff_lines_since_previous"],
+                         outcome["findings_on_changed_lines"]), expected)
 
     def test_a_review_a_submitted_draft_makes_invalid_has_no_pass(
         self,
@@ -1450,20 +1510,26 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         # The stranded draft that review post submits first lists a blocking
         # finding, so the approval it then publishes has unsettled blocking
         # findings: status counts the draft and not the approval. Whether
-        # the read after publication decides or, when it fails, the reviews
-        # read before it with the draft and the approval as GitHub answered
-        # them, the approval has no pass. The next review is pass 2.
+        # the read after publication decides, fails, or does not list the
+        # approval yet, the reviews that decide hold the draft and the
+        # approval as GitHub answered them, and the approval has no pass.
+        # The next review is pass 2.
         blocked = REVIEW.replace("## Findings\n\nnone\n",
                                  "## Findings\n\nREV-1 [blocking] Draft\n")
         self.assertNotEqual(blocked, REVIEW)
-        for fails in (False, True):
-            with self.subTest(read_after_publication_fails=fails):
+        for read, settings in (
+            ("current", {}), ("fails", {"fail_snapshot_read": 2}),
+            ("lags", {"lag_snapshot_read": {"read": 2, "new": True}}),
+        ):
+            with self.subTest(read_after_publication=read):
                 f, head = self.fresh()
                 strand_draft(f, head, "changes_requested", blocked)
-                f.settings(snapshot_reads=0,
-                           fail_snapshot_read=2 if fails else None)
-                f.review("approved", expected=1 if fails else 0)
-                f.settings(fail_snapshot_read=None)
+                f.settings(snapshot_reads=0, **settings)
+                f.review("approved", expected=1 if read == "fails" else 0)
+                if read == "lags":
+                    self.assertEqual(len(
+                        f.read_model()["settings"]["lagged"]["hidden"]), 1)
+                f.settings(fail_snapshot_read=None, lag_snapshot_read=None)
                 self.assertEqual(
                     [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
                     [(50, "changes_requested")])

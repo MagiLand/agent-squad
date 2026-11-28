@@ -590,6 +590,22 @@ class Handler(BaseHTTPRequestHandler):
                 review_wire(r) for r in reviews
                 if r["state"] != "PENDING" or r["user"]["login"] == account
             ]
+            # settings["lag_snapshot_read"] = {"read": n} leaves the reviews
+            # added since the snapshot read before it out of the review list
+            # of the n-th snapshot read, counted as for fail_snapshot_read,
+            # as a read that lags behind the write would (#184). It records
+            # in settings["lagged"] which reviews it left out.
+            lag = settings.get("lag_snapshot_read")
+            if lag:
+                seen = settings.setdefault("seen_reviews", {})
+                reads = settings.get("snapshot_reads", 0)
+                before = seen.get(str(reads - 1))
+                seen[str(reads)] = [row["id"] for row in rows]
+                if lag["read"] == reads and before is not None:
+                    settings["lagged"] = {"hidden": [
+                        row["id"] for row in rows if row["id"] not in before
+                    ], "pending": []}
+                    rows = [row for row in rows if row["id"] in before]
             if settings.get("request_review_rows"):
                 rows.insert(
                     0, recording("015-setup-requested-reviews.json")[0],
