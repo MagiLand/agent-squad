@@ -194,11 +194,13 @@ def named_settings(
     its value is never read as a setting, and ``--`` ends the options
     (REV-1, REV-9). Only the documented forms name a setting. One named
     more than once, or with a value that fails ``SETTING_VALUE``, is None.
-    Both are None when the harness would start no session (a help or
-    version option, an ``INTERCEPTED`` argument, or an option that needs a
-    value and gets none) and when any argument before ``--`` is not
-    understood: an option the table lacks, another spelling, or a
-    positional argument. A profile or settings file is never read.
+    Both are None for these arguments, after which the harness starts no
+    session: a help or version option, an ``INTERCEPTED`` argument, or an
+    option that needs a value and gets none. The harness's other refusals,
+    such as a value outside an option's choices, are not detected. Both
+    are also None when any argument before ``--`` is not understood: an
+    option the table lacks, another spelling, or a positional argument. A
+    profile or settings file is never read.
     """
     nothing: dict[str, str | None] = {"model": None, "effort": None}
     table = HARNESS_OPTIONS.get(kind)

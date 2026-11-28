@@ -255,12 +255,16 @@ argument looks like an option when it starts with `-` and is not `-` alone.
   `null`.
 - **`--` ends the options.** What follows it is positional, such as a
   prompt, and is never read.
-- **Both values are `null` when the harness would start no session.** That
-  is the case for a help or version option before `--`, for an option that
-  needs a value at the end of the arguments, and, for Claude Code, for
-  `--handle-uri` anywhere, even after `--`: Claude Code looks for it before
-  it reads its options, and then handles the URI that follows instead of
-  starting a session.
+- **Both values are `null` for arguments after which the harness starts
+  no session:** a help or version option before `--`, an option that needs
+  a value at the end of the arguments, and, for Claude Code, `--handle-uri`
+  anywhere, even after `--`. Claude Code looks for `--handle-uri` before it
+  reads its options, and then handles the URI that follows instead of
+  starting a session. The harnesses' other refusals are not detected, so
+  the values named beside them are still recorded. Examples are a value
+  outside an option's choices, such as Claude Code's
+  `--output-format bogus` or Codex's `-s bogus`, and, for Claude Code, a
+  command name such as `mcp` as the first argument after `--`.
 - **Both values are `null` when any argument before `--` is not
   understood.** After such an argument, nothing can say which later
   arguments are options and which are values. That is the case for:
