@@ -57,6 +57,66 @@ SETTING_OPTIONS = {
     "codex": {"model": ("--model", "-m"), "effort": ()},
 }
 CONFIG_KEYS = {"model": "model", "effort": "model_reasoning_effort"}
+CONFIG_OPTIONS = ("-c", "--config")
+# The harness versions whose --help the option lists below were read from.
+HARNESS_VERSIONS = {"claude": "2.1.332", "codex": "0.172.0"}
+# Per Reviewer kind: every option its harness's --help lists for the
+# top-level command, by the arguments it takes, so that the value of one
+# option is never read as another option (REV-9). docs/events.md repeats
+# the lists. The one unsafe mistake here is an option that takes a value
+# listed under "flag".
+HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
+    "claude": {
+        "flag": (
+            "--allow-dangerously-skip-permissions", "--ax-screen-reader",
+            "--bg", "--background", "--bare", "--brief", "--chrome", "-c",
+            "--continue", "--dangerously-skip-permissions", "--desktop",
+            "--disable-slash-commands",
+            "--exclude-dynamic-system-prompt-sections", "--fork-session",
+            "--forward-subagent-text", "-h", "--help", "--ide",
+            "--include-hook-events", "--include-partial-messages",
+            "--no-chrome", "--no-session-persistence", "-p", "--print",
+            "--replay-user-messages", "--restricted", "--safe-mode",
+            "--strict-mcp-config", "--tmux", "--verbose", "-v", "--version",
+        ),
+        "value": (
+            "--agent", "--agents", "--append-system-prompt", "--autocompact",
+            "--debug-file", "--effort", "--environment", "--fallback-model",
+            "--input-format", "--json-schema", "--max-budget-usd", "--model",
+            "-n", "--name", "--output-format", "--permission-mode",
+            "--permission-prompts", "--plugin-dir", "--plugin-url",
+            "--remote-control-session-name-prefix", "--session-id",
+            "--setting-sources", "--settings", "--system-prompt",
+            "--system-prompt-snapshot",
+        ),
+        "optional": (
+            "--cloud", "-d", "--debug", "--from-pr", "--prompt-suggestions",
+            "--remote-control", "-r", "--resume", "--teleport", "-w",
+            "--worktree",
+        ),
+        "variadic": (
+            "--add-dir", "--allowedTools", "--allowed-tools", "--betas",
+            "--disallowedTools", "--disallowed-tools", "--file",
+            "--mcp-config", "--tools",
+        ),
+    },
+    "codex": {
+        "flag": (
+            "--strict-config", "--oss", "--approve-for-me",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--dangerously-bypass-hook-trust", "--worktree", "--search",
+            "--no-alt-screen", "--no-daemon", "-h", "--help", "-V",
+            "--version",
+        ),
+        "value": (
+            "-c", "--config", "--enable", "--disable", "--remote",
+            "--remote-auth-token-env", "-m", "--model", "--local-provider",
+            "-p", "--profile", "-s", "--sandbox", "-C", "--cd", "--add-dir",
+            "-a", "--ask-for-approval",
+        ),
+        "variadic": ("-i", "--image"),
+    },
+}
 DISABLE_VARIABLE = "AGENT_SQUAD_EVENTS"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 FILE_FLAGS = (
@@ -114,39 +174,89 @@ def computed_outcome(
     return value
 
 
-def named_setting(
-    kind: str, start_args: tuple[str, ...], setting: str
-) -> str | None:
-    """Read a model or effort level from the Reviewer's start arguments.
+def named_settings(
+    kind: str, start_args: tuple[str, ...]
+) -> dict[str, str | None]:
+    """Read the model and the effort level from the Reviewer's arguments.
 
-    Only the documented forms count, and only before ``--``: what follows
-    it is positional, such as a prompt (REV-1). A setting named in none of
-    them, or more than once, or whose value fails ``SETTING_VALUE``, is
-    None; a profile or settings file is never read.
+    The arguments are read once, left to right, as the harness reads them:
+    an option of ``HARNESS_OPTIONS`` takes the arguments its row says, so
+    its value is never read as a setting, and ``--`` ends the options
+    (REV-1, REV-9). Only the documented forms name a setting. One named
+    more than once, or with a value that fails ``SETTING_VALUE``, is None.
+    Both are None when any argument before ``--`` is not understood: an
+    option the table lacks, another spelling, a positional argument, or
+    ``--`` where a value was due. A profile or settings file is never read.
     """
-    options = SETTING_OPTIONS.get(kind, {}).get(setting, ())
-    config = CONFIG_KEYS[setting] + "=" if kind == "codex" else None
-    values: list[str | None] = []
-    # The separator ends the options, even where a value was due.
-    tokens = iter(start_args[:list(start_args).index("--")]
-                  if "--" in start_args else start_args)
-    for token in tokens:
-        if config is not None and token in ("-c", "--config"):
-            item = next(tokens, None)
-            if item is not None and item.startswith(config):
-                value = item[len(config):]
-                if len(value) >= 2 and value[0] == value[-1] and (
-                    value[0] in "'\""
+    nothing: dict[str, str | None] = {"model": None, "effort": None}
+    table = HARNESS_OPTIONS.get(kind)
+    if table is None:
+        return nothing
+    takes = {name: arity for arity, names in table.items() for name in names}
+    names = {
+        option: setting
+        for setting, options in SETTING_OPTIONS[kind].items()
+        for option in options
+    }
+    found: dict[str, list[str | None]] = {"model": [], "effort": []}
+    tokens = list(start_args)
+
+    def dashed(index: int) -> bool:
+        """Whether the harness reads this argument as an option."""
+        return len(tokens[index]) > 1 and tokens[index].startswith("-")
+
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "--":
+            break
+        name, joined, attached = token.partition("=")
+        if not (joined and name.startswith("--")):
+            name, attached = token, None
+        arity = takes.get(name)
+        if arity is None or (arity == "flag" and attached is not None):
+            return nothing
+        value = attached
+        if attached is not None:
+            pass  # A joined value is the option's whole value.
+        elif arity in ("value", "variadic"):
+            # The harness takes the next argument whatever it looks like.
+            if index < len(tokens):
+                if tokens[index] == "--":
+                    return nothing  # Harnesses disagree on this one.
+                value = tokens[index]
+                index += 1
+            while arity == "variadic" and index < len(tokens) and (
+                not dashed(index)
+            ):
+                index += 1
+        elif arity == "optional" and index < len(tokens) and (
+            not dashed(index)
+        ):
+            index += 1
+        if name in names:
+            found[names[name]].append(value)
+        elif kind == "codex" and name in CONFIG_OPTIONS and value is not None:
+            key, _, text = value.partition("=")
+            for setting, wanted in CONFIG_KEYS.items():
+                if key.strip() != wanted:
+                    continue
+                if attached is not None or key != wanted:
+                    found[setting].append(None)  # Another spelling.
+                    continue
+                if len(text) >= 2 and text[0] == text[-1] and (
+                    text[0] in "'\""
                 ):
-                    value = value[1:-1]
-                values.append(value)
-        elif token in options:
-            values.append(next(tokens, None))
-        elif token.startswith("--") and token.split("=", 1)[0] in options:
-            values.append(token.split("=", 1)[1])
-    if len(values) != 1 or values[0] is None:
-        return None
-    return values[0] if SETTING_VALUE.fullmatch(values[0]) else None
+                    text = text[1:-1]
+                found[setting].append(text)
+    return {
+        setting: (
+            values[0] if len(values) == 1 and values[0] is not None
+            and SETTING_VALUE.fullmatch(values[0]) else None
+        )
+        for setting, values in found.items()
+    }
 
 
 def skill_digest(path: Path) -> str | None:
@@ -182,10 +292,11 @@ def launch_outcome(kind: str, start_args: tuple[str, ...]) -> Outcome:
             skill = skill_digest(
                 home / ".agents/skills/squad-reviewer/SKILL.md"
             )
+        settings = named_settings(kind, start_args)
         return {
             "reviewer_kind": kind,
-            "model": named_setting(kind, start_args, "model"),
-            "effort": named_setting(kind, start_args, "effort"),
+            "model": settings["model"],
+            "effort": settings["effort"],
             "reviewer_skill": skill,
         }
     return compute

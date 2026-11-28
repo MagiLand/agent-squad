@@ -188,8 +188,9 @@ class StoreTests(unittest.TestCase):
                          choices["disposition"])
         self.assertEqual(choices["kind"], list(conventions.GENERAL_KINDS))
         # The documented forms and pattern are the ones the parser applies.
-        configuration = documented_section("Outcomes").split(
-            "### Reviewer configuration\n", 1)[1]
+        configuration, reading = documented_section("Outcomes").split(
+            "### Reviewer configuration\n", 1)[1].split(
+            "### Reviewer arguments\n", 1)
         forms = {
             match[1]: (match[2], match[3])
             for match in re.finditer(
@@ -203,10 +204,24 @@ class StoreTests(unittest.TestCase):
                     for form in re.findall(r"`([^`]+)`", text):
                         arguments = tuple(form.replace("=X", "=v1").replace(
                             " X", " v1").split(" "))
-                        self.assertEqual(events.named_setting(
-                            kind, arguments, setting), "v1")
+                        self.assertEqual(events.named_settings(
+                            kind, arguments)[setting], "v1")
         self.assertIn(
             f"`^{events.SETTING_VALUE.pattern}$`", configuration)
+        # The documented options of each harness are the ones the parser
+        # knows, under the same number of arguments.
+        takes = {"no value": "flag", "one value": "value",
+                 "an optional value": "optional",
+                 "one or more values": "variadic"}
+        documented_options: dict[str, dict[str, tuple[str, ...]]] = {}
+        for match in re.finditer(
+                r"^\| `([a-z]+)` \| ([a-z ]+) \| (.*) \|$", reading,
+                re.MULTILINE):
+            documented_options.setdefault(match[1], {})[takes[match[2]]] = (
+                tuple(re.findall(r"`([^`]+)`", match[3])))
+        self.assertEqual(documented_options, events.HARNESS_OPTIONS)
+        for version in events.HARNESS_VERSIONS.values():
+            self.assertIn(version, reading)
 
     def test_location_follows_the_xdg_state_directory(self) -> None:
         home = self.root / "home"
@@ -483,13 +498,22 @@ class StoreTests(unittest.TestCase):
             ("codex", ("-p", "fast"), None, None),
             ("codex", ("--profile", "fast"), None, None),
             ("claude", ("--settings", "s.json"), None, None),
-            ("codex", ("--config=model=o3", "-m=o3", "-mo3", "-c",
-                       "model =o3"), None, None),
-            ("claude", ("--model-x=o3", "--modelo3"), None, None),
+            ("codex", ("--config=model=o3",), None, None),
+            ("codex", ("-m=o3",), None, None),
+            ("codex", ("-mo3",), None, None),
+            ("codex", ("-c", "model =o3"), None, None),
+            ("codex", ("-cmodel=o3",), None, None),
+            ("claude", ("--model-x=o3",), None, None),
+            ("claude", ("--modelo3",), None, None),
             # Named more than once, even with the same value.
             ("codex", ("-m", "o3", "--model", "o3"), None, None),
             ("codex", ("-c", "model=o3", "-c", "model=o3"), None, None),
             ("claude", ("--effort", "high", "--effort=high"), "x", None),
+            # Another spelling beside a documented form is a second naming.
+            ("codex", ("-m", "o3", "--config=model=o4"), None, None),
+            ("codex", ("-m", "o3", "-c", " model = o4"), None, None),
+            ("codex", ("-c", "model_reasoning_effort=high", "-m", "o3",
+                       "--config=model_reasoning_effort=low"), "o3", None),
             # A missing value.
             ("claude", ("--model",), None, None),
             ("codex", ("-c",), None, None),
@@ -501,20 +525,144 @@ class StoreTests(unittest.TestCase):
             ("claude", ("--model", "opus", "--effort", "high", "--",
                         "--model=other", "--effort", "low"), "opus", "high"),
             ("codex", ("-m", "o3", "--", "-m", "o4"), "o3", None),
-            # The separator ends the options even where a value was due.
+            # The separator where a value was due: nothing is recorded,
+            # because the harnesses read it differently.
             ("claude", ("--model", "--", "opus"), None, None),
             ("codex", ("-c", "--", "model=o3"), None, None),
             ("codex", ("--config", "--", "model_reasoning_effort=high"),
              None, None),
+            ("claude", ("--effort", "high", "--model", "--", "opus"),
+             None, None),
+            ("claude", ("--effort", "high", "--append-system-prompt", "--",
+                        "--model=opus"), None, None),
         ):
             if model == "x":  # Only the effort is repeated here.
                 arguments = (*arguments, "--model", "x")
             with self.subTest(kind=kind, arguments=arguments):
                 self.assertEqual(
-                    (events.named_setting(kind, arguments, "model"),
-                     events.named_setting(kind, arguments, "effort")),
-                    (model, effort),
+                    events.named_settings(kind, arguments),
+                    {"model": model, "effort": effort},
                 )
+
+    def test_an_option_value_is_never_read_as_a_setting(self) -> None:
+        # REV-9: the value another option takes may look like a setting.
+        for kind, arguments, model, effort in (
+            ("claude", ("--append-system-prompt",
+                        "--model=Synthetic-prompt_42"), None, None),
+            ("claude", ("--system-prompt", "--effort=Synthetic-prompt_43"),
+             None, None),
+            ("claude", ("--settings", "--model=Synthetic-settings_44"),
+             None, None),
+            ("claude", ("--model", "sonnet", "--append-system-prompt",
+                        "--model=Synthetic-prompt_42", "--effort=medium"),
+             "sonnet", "medium"),
+            ("claude", ("--append-system-prompt", "--model", "Prompt_1",
+                        "--model", "opus"), None, None),
+            # The arguments are read once: a setting's own value is not
+            # read again as the other setting.
+            ("claude", ("--model", "--effort=high"), None, None),
+            ("claude", ("--effort", "--model", "opus"), None, None),
+            ("claude", ("--model", "--effort", "high"), None, None),
+            ("codex", ("-m", "-c", "model_reasoning_effort=high"),
+             None, None),
+            ("codex", ("-p", "--model=Profile_1"), None, None),
+            ("codex", ("-p", "-m", "o3"), None, None),
+            ("codex", ("-c", "--model=o3"), None, None),
+            ("codex", ("-c", "-m", "o3"), None, None),
+            ("codex", ("--config", "-c", "model=o3"), None, None),
+        ):
+            with self.subTest(kind=kind, arguments=arguments):
+                self.assertEqual(
+                    events.named_settings(kind, arguments),
+                    {"model": model, "effort": effort},
+                )
+        # Every option of each harness, by the arguments it takes. The
+        # model that follows is recorded only where the harness reads it.
+        real = {"model": "real", "effort": None}
+        none = {"model": None, "effort": None}
+        for kind, table in events.HARNESS_OPTIONS.items():
+            listed = {
+                option for options in events.SETTING_OPTIONS[kind].values()
+                for option in options
+            } | set(events.CONFIG_OPTIONS if kind == "codex" else ())
+            for arity, options in table.items():
+                for option in options:
+                    if option in listed:
+                        continue  # The forms above cover a setting's own.
+                    cases = {
+                        "flag": (
+                            ((option, "--model", "real"), real),
+                            ((option, "--model=real"), real),
+                            ((option, "word", "--model", "real"), none),
+                        ),
+                        "value": (
+                            ((option, "--model=Leak_1", "--model", "real"),
+                             real),
+                            ((option, "--model", "Leak_1"), none),
+                            ((option, "word", "--model", "real"), real),
+                            ((option, "--model=Leak_1"), none),
+                            ((option,), none),
+                        ),
+                        "optional": (
+                            ((option, "--model", "real"), real),
+                            ((option, "word", "--model", "real"), real),
+                            ((option, "word", "word", "--model", "real"),
+                             none),
+                            ((option, "-5", "--model", "real"), none),
+                        ),
+                        "variadic": (
+                            ((option, "--model=Leak_1", "word", "word",
+                              "--model", "real"), real),
+                            ((option, "--model", "Leak_1"), none),
+                            ((option, "word", "--model=real"), real),
+                        ),
+                    }[arity]
+                    for arguments, expected in cases:
+                        with self.subTest(kind=kind, arguments=arguments):
+                            self.assertEqual(
+                                events.named_settings(kind, arguments),
+                                expected)
+                    if option.startswith("--"):
+                        joined = (option + "=--model=Leak_1", "--model",
+                                  "real")
+                        with self.subTest(kind=kind, arguments=joined):
+                            self.assertEqual(
+                                events.named_settings(kind, joined),
+                                none if arity == "flag" else real)
+        # A joined value is the whole value: what follows is positional.
+        self.assertEqual(events.named_settings(
+            "claude", ("--add-dir=/a", "/b", "--model", "real")), none)
+
+    def test_an_argument_not_understood_records_no_setting(self) -> None:
+        for kind, arguments in (
+            # An option the table lacks, wherever it stands.
+            ("claude", ("--unlisted", "--model", "opus")),
+            ("claude", ("--model", "opus", "--unlisted")),
+            ("claude", ("--model", "opus", "--unlisted", "--effort", "low")),
+            ("codex", ("-m", "o3", "--full-auto")),
+            ("codex", ("--unlisted=1", "-m", "o3")),
+            # A hidden option: the help of the harness does not list it.
+            ("claude", ("--system-prompt-file", "--model=opus")),
+            # A positional argument, such as a prompt or a subcommand.
+            ("claude", ("--model", "opus", "Review this.")),
+            ("claude", ("mcp", "--model", "opus")),
+            ("codex", ("exec", "-m", "o3")),
+            ("codex", ("-m", "o3", "-")),
+            # Another spelling of a known option.
+            ("claude", ("-pc", "--model", "opus")),
+            ("claude", ("-nname", "--model", "opus")),
+            ("claude", ("--verbose=1", "--model", "opus")),
+            ("claude", ("--tmux=classic", "--model", "opus")),
+            ("codex", ("-m", "o3", "-pfast")),
+            ("codex", ("-m", "o3", "-p=fast")),
+            ("codex", ("-m", "o3", "--search=1")),
+            # An empty argument.
+            ("claude", ("--model", "opus", "")),
+        ):
+            with self.subTest(kind=kind, arguments=arguments):
+                self.assertEqual(
+                    events.named_settings(kind, arguments),
+                    {"model": None, "effort": None})
 
     def test_a_named_setting_must_match_the_value_pattern(self) -> None:
         for value, expected in (
@@ -526,8 +674,8 @@ class StoreTests(unittest.TestCase):
         ):
             with self.subTest(value=value):
                 self.assertEqual(
-                    events.named_setting("claude", ("--model", value),
-                                         "model"), expected)
+                    events.named_settings("claude", ("--model", value)),
+                    {"model": expected, "effort": None})
         # Quotes are removed once, and only from a -c or --config value.
         for item, expected in (
             ('model="o3"', "o3"), ("model='o3'", "o3"),
@@ -535,12 +683,13 @@ class StoreTests(unittest.TestCase):
             ('model="', None), ('model=""', None), ("model=o3", "o3"),
         ):
             with self.subTest(item=item):
-                self.assertEqual(events.named_setting(
-                    "codex", ("-c", item), "model"), expected)
-        self.assertIsNone(events.named_setting(
-            "claude", ("--model", '"o3"'), "model"))
-        self.assertIsNone(events.named_setting("other", ("--model", "o3"),
-                                               "model"))
+                self.assertEqual(events.named_settings(
+                    "codex", ("-c", item))["model"], expected)
+        self.assertIsNone(events.named_settings(
+            "claude", ("--model", '"o3"'))["model"])
+        self.assertEqual(
+            events.named_settings("other", ("--model", "o3")),
+            {"model": None, "effort": None})
 
     def test_the_skill_fingerprint_reads_only_a_regular_file(self) -> None:
         path = self.root / "SKILL.md"

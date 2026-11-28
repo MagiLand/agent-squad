@@ -187,9 +187,7 @@ Each outcome has exactly these keys, in this order:
 ### Reviewer configuration
 
 `model` and `effort` are read from `reviewer.start_args` only, never from a
-harness configuration file, profile, or environment variable, and only from
-the arguments before a `--` separator: what follows it is positional, such
-as a prompt, even where an option before it still lacked its value. No other
+harness configuration file, profile, or environment variable. No other
 element of `reviewer.start_args` is ever recorded, because it can hold a
 credential.
 
@@ -204,12 +202,58 @@ credential.
 - **When the value is `null`:**
   - the arguments name the setting in none of these forms, including another
     spelling such as `--config=model=X`;
-  - they name it more than once, even with the same value;
+  - they name it more than once, even with the same value, or once in one
+    of these forms and again in another spelling of `-c` or `--config`;
   - they select a Codex profile (`-p`, `--profile`) or Claude settings
     (`--settings`) and name the setting nowhere else;
   - after quote removal, the value does not match
     `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}$` in full, which keeps a path, a
-    space, or any longer text out of the store.
+    space, or any longer text out of the store;
+  - any argument is not understood
+    ([Reviewer arguments](#reviewer-arguments)), which makes both values
+    `null`.
+
+### Reviewer arguments
+
+A form counts only where the harness itself would read it as that option.
+In `--append-system-prompt --model=X`, the harness takes `--model=X` as the
+prompt text, so it is never recorded as a model. The arguments are
+therefore read once, from left to right, as the harness reads them:
+
+- **An option takes the arguments its row below says.** What an option
+  takes is never read as a setting, whatever it looks like. A value joined
+  to a long option with `=`, as in `--settings=X`, is that option's whole
+  value.
+- **`--` ends the options.** What follows it is positional, such as a
+  prompt, and is never read.
+- **Both values are `null` when any argument before `--` is not
+  understood.** After such an argument, nothing can say which later
+  arguments are options and which are values. That is the case for:
+  - an option the table lacks, such as one the harness's `--help` does not
+    list or one a later version adds;
+  - another spelling of an option: a value joined to a short option (`-mX`,
+    `-m=X`), grouped short options (`-pc`), or a value joined to an option
+    that takes none;
+  - a positional argument, such as a prompt or a subcommand;
+  - `--` where an option's value was due, which the harnesses read
+    differently.
+
+So name the model and the effort level with the forms above, beside options
+from this table only. The table lists every option that the `--help` of
+Claude Code 2.1.332 and of Codex CLI 0.172.0 prints for the top-level
+command. "An optional value" means the next argument, unless it starts with
+`-`. "One or more values" means the next argument, and then every argument
+up to the next one that starts with `-`.
+
+| `reviewer.kind` | Takes | Options |
+| --- | --- | --- |
+| `claude` | no value | `--allow-dangerously-skip-permissions`, `--ax-screen-reader`, `--bg`, `--background`, `--bare`, `--brief`, `--chrome`, `-c`, `--continue`, `--dangerously-skip-permissions`, `--desktop`, `--disable-slash-commands`, `--exclude-dynamic-system-prompt-sections`, `--fork-session`, `--forward-subagent-text`, `-h`, `--help`, `--ide`, `--include-hook-events`, `--include-partial-messages`, `--no-chrome`, `--no-session-persistence`, `-p`, `--print`, `--replay-user-messages`, `--restricted`, `--safe-mode`, `--strict-mcp-config`, `--tmux`, `--verbose`, `-v`, `--version` |
+| `claude` | one value | `--agent`, `--agents`, `--append-system-prompt`, `--autocompact`, `--debug-file`, `--effort`, `--environment`, `--fallback-model`, `--input-format`, `--json-schema`, `--max-budget-usd`, `--model`, `-n`, `--name`, `--output-format`, `--permission-mode`, `--permission-prompts`, `--plugin-dir`, `--plugin-url`, `--remote-control-session-name-prefix`, `--session-id`, `--setting-sources`, `--settings`, `--system-prompt`, `--system-prompt-snapshot` |
+| `claude` | an optional value | `--cloud`, `-d`, `--debug`, `--from-pr`, `--prompt-suggestions`, `--remote-control`, `-r`, `--resume`, `--teleport`, `-w`, `--worktree` |
+| `claude` | one or more values | `--add-dir`, `--allowedTools`, `--allowed-tools`, `--betas`, `--disallowedTools`, `--disallowed-tools`, `--file`, `--mcp-config`, `--tools` |
+| `codex` | no value | `--strict-config`, `--oss`, `--approve-for-me`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-bypass-hook-trust`, `--worktree`, `--search`, `--no-alt-screen`, `--no-daemon`, `-h`, `--help`, `-V`, `--version` |
+| `codex` | one value | `-c`, `--config`, `--enable`, `--disable`, `--remote`, `--remote-auth-token-env`, `-m`, `--model`, `--local-provider`, `-p`, `--profile`, `-s`, `--sandbox`, `-C`, `--cd`, `--add-dir`, `-a`, `--ask-for-approval` |
+| `codex` | one or more values | `-i`, `--image` |
 
 ## Reading the events
 
@@ -241,7 +285,8 @@ credential.
 - A store that cannot be written, for any reason, changes neither the exit
   code nor the output of the command; the event is lost.
 - An outcome never changes a command. Computing it makes no forge or Herdr
-  call beyond the command's own. Any error while computing it, such as a
+  call beyond the command's own, and no fetch from a remote: it runs only
+  local, read-only `git` commands. Any error while computing it, such as a
   failing `git diff`, records `outcome: null` and leaves the exit code,
   standard output, and standard error unchanged. With
   `AGENT_SQUAD_EVENTS=off`, no outcome is computed: no extra `git` process

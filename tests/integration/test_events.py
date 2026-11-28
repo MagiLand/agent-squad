@@ -225,6 +225,7 @@ class EventStoreTests(unittest.TestCase):
             "word": "MarkerWordQ7", "role": "MarkerRoleQ7",
             "finding": "REV-424242", "directory": "MarkerDirectoryQ7",
             "secret": "MarkerSecretQ7", "profile": "MarkerProfileQ7",
+            "shaped": "MarkerShapedQ7",
         }
         body = self.f.write(markers["path"] + ".md", "Marker body.\n")
         self.run_cli("init", "--implementer-account", markers["account"],
@@ -239,6 +240,8 @@ class EventStoreTests(unittest.TestCase):
             "-c", f'api_key="{markers["secret"]}"',
             "-c", f"model_provider={markers['secret']}",
             "-p", markers["profile"], "-m", "gpt-6.2-sol",
+            # The value of another option, shaped like a model form.
+            "--enable", f"--model={markers['shaped']}",
             "-c", "model_reasoning_effort=high",
         ])
         path.write_text(json.dumps(config))
@@ -803,6 +806,13 @@ class OutcomeTests:
         f.settings(fail_snapshot_read=None)
         self.assertEqual(f.status()["findings"][1]["anchor"]["line"], 2)
 
+    def test_an_unconfirmed_write_records_no_outcome(self) -> None:
+        f = self.f
+        # The forge stores the review, but the run never gets its answer.
+        f.settings(interrupt_after_body=True)
+        f.review("approved", expected=1)
+        self.assertIsNone(self.last("review", "post", 1))
+
 
 class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     root_failure = {"reject_batch": True}
@@ -901,9 +911,32 @@ class GitHubLaunchFormTests(unittest.TestCase):
             # A value outside the pattern and a repeated form.
             ("claude", ["--model", "/etc/x", "--effort", "a",
                         "--effort", "a"], None, None),
-            # A profile or settings file alone, and absent arguments.
+            # A profile or settings file alone.
             ("codex", ["-p", "fast"], None, None),
             ("claude", ["--settings", "s.json"], None, None),
+            # The value of another option, shaped like a setting, is never
+            # recorded, and a setting named beside it still is (REV-9).
+            ("claude", ["--append-system-prompt",
+                        "--model=Synthetic-prompt_42"], None, None),
+            ("claude", ["--system-prompt", "--effort=Synthetic-prompt_43"],
+             None, None),
+            ("claude", ["--settings", "--model=Synthetic-settings_44"],
+             None, None),
+            ("claude", ["--model", "sonnet", "--append-system-prompt",
+                        "--model=Synthetic-prompt_42", "--effort=medium"],
+             "sonnet", "medium"),
+            ("claude", ["--add-dir", "--model=Synthetic-dir_45", "/tmp/a",
+                        "--effort", "low"], None, "low"),
+            ("claude", ["--model", "--effort=Synthetic-level_46"],
+             None, None),
+            ("codex", ["-p", "--model=Synthetic-profile_47", "-m", "c6"],
+             "c6", None),
+            ("codex", ["--enable", "-m", "-c",
+                       "model_reasoning_effort=high"], None, "high"),
+            # An argument that is not understood: nothing is recorded.
+            ("claude", ["--model", "opus", "--unlisted-option"], None, None),
+            ("codex", ["-m", "c7", "Synthetic-prompt_48"], None, None),
+            # Absent arguments.
             ("claude", [], None, None),
         ):
             with self.subTest(kind=kind, start_args=start_args):
@@ -922,6 +955,8 @@ class GitHubLaunchFormTests(unittest.TestCase):
                         packaged_skill("squad-reviewer")),
                 })
                 f.cli("reviewer", "close", "--pr", "1")
+        self.assertNotIn("Synthetic", "".join(
+            path.read_text() for path in store.glob("events-*.jsonl")))
 
 
 class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
@@ -964,12 +999,6 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
         f.settings(fail_read_after_write=False, fail_next_read=False)
         self.assertEqual(
             len(f.status()["findings"][0]["replies"]), 1)
-
-    def test_an_unconfirmed_write_records_no_outcome(self) -> None:
-        f = self.f
-        f.settings(interrupt_after_body=True)
-        f.review("approved", expected=1)
-        self.assertIsNone(self.last("review", "post", 1))
 
     def test_a_draft_is_not_a_published_review(self) -> None:
         f = self.f
