@@ -306,6 +306,39 @@ class EventStoreTests(unittest.TestCase):
                     self.assertIn(type(value), (int, bool, str, type(None)))
 
 
+def plumbing_commit(
+    f: ForgeFixture, parents: list[str], files: dict[bytes, bytes],
+    message: str,
+) -> str:
+    """A commit of the first parent's tree with ``files`` written in it.
+
+    Plumbing keeps a file name that is not UTF-8, which some file systems
+    refuse to check out.
+    """
+    index = f.root / "plumbing-index"
+
+    def git(*args: str, data: bytes | None = None) -> str:
+        result = subprocess.run(
+            ["git", *args], cwd=f.repo, input=data, capture_output=True,
+            env={**f.env, "GIT_INDEX_FILE": str(index)}, timeout=90,
+            shell=False,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr.decode(errors="replace"))
+        return result.stdout.decode().strip()
+
+    git("read-tree", parents[0])
+    for path, content in files.items():
+        blob = git("hash-object", "-w", "--stdin", data=content)
+        git("update-index", "-z", "--index-info",
+            data=b"100644 " + blob.encode() + b"\t" + path + b"\0")
+    tree = git("write-tree")
+    index.unlink()
+    return git("commit-tree", tree,
+               *(arg for parent in parents for arg in ("-p", parent)),
+               "-m", message)
+
+
 def read_events(store: Path) -> list[dict]:
     return [
         json.loads(line)
@@ -677,34 +710,52 @@ class OutcomeTests:
 
     def test_patch_text_does_not_change_the_measures(self) -> None:
         f = self.f
-        # REV-7: a blank context line Git prints without its space, and a
-        # removed source line holding a literal carriage return.
+        # REV-7: a blank context line Git prints without its space, hunks
+        # Git joins across one line of context, a removed line holding a
+        # literal carriage return, and a file name that is not UTF-8. They
+        # reach the PR by merges of its base branch, so they lie between
+        # the reviewed heads but outside each review's own diff, which
+        # anchor validation reads with the repository's settings.
         f.git("config", "diff.suppressBlankEmpty", "true")
         f.git("config", "diff.interHunkContext", "1")
-        (f.worktree / "blank.txt").write_text("one\n\nthree\n")
-        (f.worktree / "cr.txt").write_bytes(b"x\ry\nkeep\nz\n")
-        f.git("add", "blank.txt", "cr.txt", cwd=f.worktree)
-        f.git("commit", "-m", "test: add patch cases", cwd=f.worktree)
-        f.git("push", "origin", "HEAD", cwd=f.worktree)
-        first = f.git("rev-parse", "HEAD", cwd=f.worktree)
-        f.review("changes_requested", [finding()])
-        (f.worktree / "blank.txt").write_text("ONE\n\nTHREE\n")
-        (f.worktree / "cr.txt").write_bytes(b"keep\nZ\n")
-        f.git("commit", "-am", "test: change around the cases",
-              cwd=f.worktree)
-        f.git("push", "origin", "HEAD", cwd=f.worktree)
-        head = f.git("rev-parse", "HEAD", cwd=f.worktree)
+        branch = "refs/heads/issue-1"
+        padding = "p1\np2\np3\np4\n"
+        cases = {
+            b"blank.txt": f"one\n\nthree\n{padding}last\n".encode(),
+            b"cr.txt": b"x\ry\nkeep\nz\n",
+        }
+        main = plumbing_commit(f, [f.base], cases, "main: add the cases")
+        f.git("push", "origin", f"{main}:refs/heads/main")
+        first = plumbing_commit(f, [self.head, main], cases, "merge main")
+        f.git("push", "origin", f"{first}:{branch}")
+        f.review("changes_requested", [finding()], head=first, base=main)
+        cases = {
+            b"blank.txt": f"ONE\n\nTHREE\n{padding}last\n".encode(),
+            b"cr.txt": b"keep\nz\n",
+            b"caf\xe9.txt": b"one\ntwo\n",
+        }
+        main = plumbing_commit(f, [main], cases, "main: change the cases")
+        f.git("push", "origin", f"{main}:refs/heads/main")
+        head = plumbing_commit(f, [first, main], {
+            **cases,
+            b"blank.txt": f"ONE\n\nTHREE\n{padding}LAST\n".encode(),
+            b"cr.txt": b"keep\nZ\n",
+        }, "merge main, and change the last lines")
+        f.git("push", "origin", f"{head}:{branch}")
         f.review("changes_requested", [
-            {**finding(title="Blank", line=3), "path": "blank.txt"},
+            finding(title="Unchanged"),
+            {**finding(title="Blank", line=8), "path": "blank.txt"},
             {**finding(title="Return", line=2), "path": "cr.txt"},
-        ])
+        ], head=head, base=main)
         outcome = self.last("review", "post")
-        # blank.txt: 2 added, 2 deleted; cr.txt: 1 added, 2 deleted.
+        # blank.txt: 3 added, 3 deleted; cr.txt: 1 added, 2 deleted; the
+        # file with a Latin-1 name: 2 added.
         self.assertEqual(
-            (outcome["diff_lines_since_previous"],
-             outcome["findings_on_changed_lines"]), (7, 2))
-        self.assertEqual(changed_lines(f.repo, first, head),
-                         {"blank.txt": {1, 3}, "cr.txt": {2}})
+            (outcome["pass"], outcome["diff_lines_since_previous"],
+             outcome["findings_on_changed_lines"]), (2, 11, 2))
+        self.assertEqual(changed_lines(f.repo, first, head), {
+            "blank.txt": {1, 3, 8}, "cr.txt": {2}, "caf\udce9.txt": {1, 2},
+        })
 
     def test_how_git_draws_a_difference_does_not_change_the_measures(
         self,

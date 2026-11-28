@@ -7,7 +7,7 @@ import re
 import subprocess
 
 from .forge import Anchor
-from .initialization import AgentSquadError, local_git_environment
+from .initialization import AgentSquadError, git_output, local_git_environment
 
 # How Git draws a difference, fixed for an outcome's measures so that the
 # same two commits give the same counts whatever diff.algorithm,
@@ -18,8 +18,12 @@ MEASURE_OPTIONS = (
 )
 
 
-def unquote_path(value: str) -> str:
-    """Decode Git's quoted UTF-8 paths, including octal byte escapes."""
+def unquote_path(value: str, errors: str = "strict") -> str:
+    """Decode Git's quoted UTF-8 paths, including octal byte escapes.
+
+    ``errors`` is the decoding's: ``surrogateescape`` keeps the bytes of a
+    path that is not UTF-8 as escapes that no path read as UTF-8 equals.
+    """
     if not value.startswith('"'):
         return value
     raw = bytearray()
@@ -49,14 +53,15 @@ def unquote_path(value: str) -> str:
                     }[char]
                 )
         index += 1
-    return raw.decode("utf-8")
+    return raw.decode("utf-8", errors)
 
 
-def parse_diff(diff: str, added_only: bool = False) -> dict[str, set[int]]:
+def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
     """Map each head-side path to its right-side lines.
 
-    With ``added_only``, only ``+`` lines count: context lines, including
-    any that ``diff.interHunkContext`` adds between hunks, do not.
+    With ``measure``, for an outcome, only ``+`` lines count, and a path
+    that is not UTF-8 is kept with its bytes escaped instead of failing:
+    anchor validation refuses such a path, so no finding is on it.
     """
     result: dict[str, set[int]] = {}
     path = None
@@ -69,7 +74,7 @@ def parse_diff(diff: str, added_only: bool = False) -> dict[str, set[int]]:
         elif remaining:
             if line.startswith((" ", "+")):
                 if path is not None and (
-                    not added_only or line.startswith("+")
+                    not measure or line.startswith("+")
                 ):
                     result[path].add(line_number)
                 line_number += 1
@@ -79,7 +84,9 @@ def parse_diff(diff: str, added_only: bool = False) -> dict[str, set[int]]:
             else:
                 raise AgentSquadError("invalid unified diff hunk")
         elif line.startswith("+++ "):
-            value = unquote_path(line[4:])
+            value = unquote_path(
+                line[4:], "surrogateescape" if measure else "strict"
+            )
             path = None if value == "/dev/null" else value.removeprefix("b/")
             if path is not None:
                 result.setdefault(path, set())
@@ -114,16 +121,35 @@ def patch_output(root: Path, *arguments: str, local: bool = False) -> str:
     return result.stdout.decode("utf-8", "replace").rstrip("\n")
 
 
-def right_side_lines(
-    root: Path, base: str, head: str, context: int, measure: bool = False
-) -> dict[str, set[int]]:
-    """The head-side lines of the patch from ``base`` to ``head``.
+def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
+    return parse_diff(
+        git_output(
+            root,
+            "-c",
+            "core.quotePath=true",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--unified=3",
+            "--find-renames",
+            base,
+            head,
+            "--",
+        )
+    )
 
-    With ``measure``, for an outcome: only added lines, drawn with
-    ``MEASURE_OPTIONS``, from local objects only.
+
+def changed_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
+    """Lines added or changed on the head side, for an outcome's measures.
+
+    The patch has no context, is drawn with ``MEASURE_OPTIONS`` from local
+    objects only, and keeps its shape whatever the repository sets: a
+    blank context line keeps its space prefix, and hunks are joined only
+    by ``--unified``. Anchor validation keeps the repository's settings.
     """
-    # Settings that change a patch's shape are fixed here: a blank context
-    # line keeps its space prefix, and hunks are joined only by --unified.
     return parse_diff(
         patch_output(
             root,
@@ -139,25 +165,16 @@ def right_side_lines(
             "--no-color",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            *(MEASURE_OPTIONS if measure else ()),
-            f"--unified={context}",
+            *MEASURE_OPTIONS,
+            "--unified=0",
             "--find-renames",
             base,
             head,
             "--",
-            local=measure,
+            local=True,
         ),
-        measure,
+        measure=True,
     )
-
-
-def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
-    return right_side_lines(root, base, head, 3)
-
-
-def changed_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
-    """Lines added or changed on the head side, without any context."""
-    return right_side_lines(root, base, head, 0, measure=True)
 
 
 def changed_line_count(root: Path, base: str, head: str) -> int:

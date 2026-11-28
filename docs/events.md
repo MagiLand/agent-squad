@@ -190,8 +190,11 @@ Each outcome has exactly these keys, in this order:
   Context lines never count. The diff runs with Git's default
   `diff.suppressBlankEmpty` and `diff.interHunkContext`, whatever the
   repository sets, and only a line feed ends a patch line, so a carriage
-  return inside a source line does not split it. This separates findings in
-  fix code from findings in code an earlier pass could have reviewed.
+  return inside a source line does not split it. A file whose name is not
+  valid UTF-8 still counts toward the line counts, and no finding is counted
+  on it. Anchor validation keeps the repository's diff settings. This
+  separates findings in fix code from findings in code an earlier pass could
+  have reviewed.
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head
