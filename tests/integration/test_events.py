@@ -1200,10 +1200,12 @@ class OutcomeTests:
         # not list the published review yet, which is added to it. A Git
         # error in the first review's ancestry check of that rebuild alone
         # gives null, not pass 1 for a state that leaves that review out
-        # (REV-10). The published review's own checks name the second head,
-        # so the injection leaves them alone, unlike a run in which every
-        # check fails, and it leaves the command's own checks alone. The
-        # run is the same as with recording off.
+        # (REV-10). The injection fails only that check, of the base against
+        # the first head: the published review's checks, the outcome's check
+        # of the previous reviewed head, and the command's own checks still
+        # answer, so a rebuild that skips the check or takes its error for
+        # an answer records a pass. The run is the same as with recording
+        # off.
         runs, posts, failed = {}, {}, {}
         reads = ("fails", "lags")
         for read in reads:
@@ -1218,7 +1220,7 @@ class OutcomeTests:
                 if mode == "off":
                     f.env["AGENT_SQUAD_EVENTS"] = "off"
                 elif mode == "failing":
-                    f.env["OUTCOME_GIT_FAIL_ANCESTRY"] = first
+                    f.env["OUTCOME_GIT_FAIL_ANCESTRY"] = f"{f.base} {first}"
                 start = len(f.read_model()["calls"])
                 result = f.review("needs_human",
                                   expected=1 if read == "fails" else 0)
@@ -1567,6 +1569,40 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                         self.assertIsNone(outcome)
                     else:
                         self.assertIsNotNone(outcome)
+
+    def test_an_answer_naming_an_earlier_review_and_a_failed_read_after(
+        self,
+    ) -> None:
+        # GitHub stores a new review but answers with the ID of a review the
+        # run read before publishing, the tagged one or another account's,
+        # and the read after publication fails. The answer then decides with
+        # the reviews read before publication, which list both, so it shows
+        # no new review: null, not a pass for the review it names (REV-12).
+        # The unchanged answer records the pass.
+        f = self.f
+        f.review("changes_requested", [finding()])
+        model = f.read_model()
+        model["prs"]["1"]["reviews"].append({
+            "id": 60, "user": {"login": "developer"}, "commit_id": self.head,
+            "state": "COMMENTED", "submitted_at": "2026-01-01T00:00:10Z",
+            "body": "Looks fine to me.",
+        })
+        f.save_model(model)
+        tagged = f.status()["reviews"][0]["id"]
+        for fields in ({"id": tagged}, {"id": 60}, {}):
+            with self.subTest(fields=fields):
+                f.settings(answer_fields=fields, snapshot_reads=0,
+                           fail_snapshot_read=2)
+                result = f.review("needs_human", expected=1)
+                self.assertIn("injected snapshot read failure",
+                              result["error"])
+                f.settings(answer_fields={}, fail_snapshot_read=None)
+                outcome = self.last("review", "post", 1)
+                if fields:
+                    self.assertIsNone(outcome)
+                else:
+                    self.assertEqual(outcome["pass"],
+                                     len(f.status()["reviews"]))
 
     def test_a_submitted_draft_counts_toward_the_pass(self) -> None:
         # review post submits a stranded tagged draft, then publishes. The
@@ -2146,9 +2182,14 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                                 len(f.status()["reviews"]))
                 self.assertEqual(errors["on"], errors["off"])
         f.env["AGENT_SQUAD_EVENTS"] = "on"
-        f.settings(review_answer_fields={"id": first})
-        self.assertNotEqual(self.interrupt_review("needs_human", []), 0)
-        self.assertIsNone(self.last("review", "post", 130))
+        for answer in ({"id": first}, {"id": 90}):
+            with self.subTest(answer=answer, way="interrupted"):
+                before = len(read_events(self.store))
+                f.settings(review_answer_fields=answer)
+                self.assertNotEqual(
+                    self.interrupt_review("needs_human", []), 0)
+                self.assertEqual(len(read_events(self.store)), before + 1)
+                self.assertIsNone(self.last("review", "post", 130))
 
     def test_a_read_back_that_is_not_a_review(self) -> None:
         f = self.f
