@@ -121,6 +121,12 @@ HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
         "variadic": ("-i", "--image"),
     },
 }
+# The values a flag takes joined with "=", which --help documents: Claude
+# Code's --tmux=classic (REV-17). A flag with any other joined value is
+# not understood.
+FLAG_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
+    "claude": {"--tmux": ("classic",)}, "codex": {},
+}
 # Arguments a harness acts on wherever they stand, before it reads its
 # options: with --handle-uri, Claude Code handles a URI instead of starting
 # a session.
@@ -234,6 +240,7 @@ def named_settings(
         arity = takes.get(name)
         if arity in (None, "exit") or (
             arity == "flag" and attached is not None
+            and attached not in FLAG_VALUES[kind].get(name, ())
         ):
             return nothing
         value = attached

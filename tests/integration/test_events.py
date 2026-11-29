@@ -1882,6 +1882,13 @@ class GitHubLaunchFormTests(unittest.TestCase):
              None, None),
             ("codex", ["--enable", "-m", "-c",
                        "model_reasoning_effort=high"], None, None),
+            # Claude Code's --help documents --tmux=classic for a worktree
+            # launch (REV-17); a flag's other joined values are not
+            # understood.
+            ("claude", ["--model", "opus-c", "--worktree", "--tmux=classic"],
+             "opus-c", None),
+            ("claude", ["--model", "opus-d", "--worktree", "--tmux=other"],
+             None, None),
             # An argument that is not understood: nothing is recorded.
             ("claude", ["--model", "opus", "--unlisted-option"], None, None),
             ("codex", ["-m", "c7", "Synthetic-prompt_48"], None, None),

@@ -561,6 +561,10 @@ class StoreTests(unittest.TestCase):
             # Other options and their values are skipped, never recorded.
             ("codex", ("--add-dir", "/secret", "-c", "api_key=SECRET",
                        "-m", "o3"), "o3", None),
+            # Claude Code's --help documents --tmux=classic (REV-17).
+            ("claude", ("--model", "opus", "--worktree", "--tmux=classic",
+                        "--effort", "high"), "opus", "high"),
+            ("claude", ("--tmux=classic", "--model=opus"), "opus", None),
             # The kind decides the forms.
             ("claude", ("-m", "o3", "-c", "model=o3", "--config",
                         "model_reasoning_effort=high"), None, None),
@@ -748,7 +752,10 @@ class StoreTests(unittest.TestCase):
             ("claude", ("-pc", "--model", "opus")),
             ("claude", ("-nname", "--model", "opus")),
             ("claude", ("--verbose=1", "--model", "opus")),
-            ("claude", ("--tmux=classic", "--model", "opus")),
+            # A joined value that --help does not document for a flag.
+            ("claude", ("--tmux=other", "--model", "opus")),
+            ("claude", ("--tmux=", "--model", "opus")),
+            ("codex", ("--search=classic", "-m", "o3")),
             ("codex", ("-m", "o3", "-pfast")),
             ("codex", ("-m", "o3", "-p=fast")),
             ("codex", ("-m", "o3", "--search=1")),

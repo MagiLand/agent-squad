@@ -351,7 +351,8 @@ argument looks like an option when it starts with `-` and is not `-` alone.
     list or one a later version adds;
   - another spelling of an option: a value joined to a short option (`-mX`,
     `-m=X`), grouped short options (`-pc`), or a value joined to an option
-    that takes none;
+    that takes none, other than Claude Code's `--tmux=classic`, which its
+    `--help` documents;
   - a positional argument, such as a prompt or a subcommand.
 
 So name the model and the effort level with the forms above, beside options
