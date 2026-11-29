@@ -1136,10 +1136,10 @@ def post_review(
         the forge answered the write, in place of the draft that the read
         before publication lists, or added where the read does not list it
         yet, and the state is derived again. The outcome is ``null`` when
-        the read after publication shows one as a draft although the forge
-        answered it as submitted, since that read cannot tell a read that
-        lags behind the write from a write the forge did not keep, and when
-        an answer that decides shows a draft.
+        the read after publication shows one as a draft, whatever the forge
+        answered, since that read cannot tell a read that lags behind the
+        write from a write the forge did not keep, and when an answer that
+        decides shows a draft.
 
         Derived again from a snapshot already read and a base already
         resolved: no forge read and no fetch, which ``state_for`` would
@@ -1164,8 +1164,7 @@ def post_review(
             at = next((index for index, listed in enumerate(reviews)
                        if listed.evidence.id == review.evidence.id), None)
             if at is not None and read is not snapshot:
-                if (reviews[at].state == ReviewState.PENDING
-                        and review.state != ReviewState.PENDING):
+                if reviews[at].state == ReviewState.PENDING:
                     raise OutcomeFailure(
                         f"the read after publication shows review"
                         f" {review.evidence.id} as a draft")

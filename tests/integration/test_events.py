@@ -1608,9 +1608,13 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         # the draft. The read after publication shows the submission, which
         # decides: the draft counts. When that read fails, the answer
         # decides, and it shows a draft: null, not a pass that leaves out a
-        # review status counts.
+        # review status counts. A read after publication that still shows
+        # the draft cannot tell a read that lags from a submission GitHub
+        # did not keep, whatever the answer showed: null too.
         for read, settings, expected in (
             ("current", {}, 2), ("fails", {"fail_snapshot_read": 2}, None),
+            ("lags", {"lag_snapshot_read": {"read": 2, "pending": True}},
+             None),
         ):
             with self.subTest(read_after_publication=read):
                 f, head = self.fresh()
@@ -1618,7 +1622,12 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                 f.settings(snapshot_reads=0, submit_answer_fields={
                     "state": "PENDING", "submitted_at": None}, **settings)
                 f.review("approved", expected=1 if read == "fails" else 0)
-                f.settings(fail_snapshot_read=None, submit_answer_fields={})
+                if read == "lags":
+                    # That read lagged as requested.
+                    self.assertEqual(
+                        f.read_model()["settings"]["lagged"]["pending"], [50])
+                f.settings(fail_snapshot_read=None, lag_snapshot_read=None,
+                           submit_answer_fields={})
                 self.assertEqual(
                     [r["state"] for r in
                      f.read_model()["prs"]["1"]["reviews"]],
