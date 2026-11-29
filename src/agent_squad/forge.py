@@ -575,10 +575,12 @@ class Forge(Protocol):
         """Publish; return the review as the forge shows it.
 
         An adapter that reads the review back may raise after the forge
-        accepted it. The error it raises then, of any type, carries in
-        ``published`` the review the forge's answer showed, or ``None``
-        when that answer did not show the review requested, so the event
-        can describe a write that happened (docs/events.md, #184).
+        accepted it. When that read-back fails or is interrupted, the error
+        it raises, of any type, carries in ``published`` the review the
+        forge's answer showed, or ``None`` when that answer did not show
+        the review requested, so the event can describe a write that
+        happened. A read-back that shows another review decides instead:
+        its error carries nothing (docs/events.md, #184).
         """
         ...
 
@@ -591,8 +593,10 @@ class Forge(Protocol):
         """Post a reply in the finding's thread; return it.
 
         An adapter that reads the reply back may raise after the forge
-        accepted it. The error it raises then, of any type, carries
-        ``written``: whether the forge's answer showed the reply requested
+        accepted it. When that read-back fails or is interrupted, the error
+        it raises, of any type, carries ``written``: whether the forge's
+        answer showed the reply requested. A read-back that does not show
+        the reply decides instead: its error carries nothing
         (docs/events.md, #184).
         """
         ...

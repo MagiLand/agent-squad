@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from tests.fixtures.fake_forgejo import Handler
+from tests.fixtures.fake_forgejo import Handler, recording
 from tests.forge_support import (
     REVIEW, TASK, ForgeFixture, ForgejoFixture, finding,
 )
@@ -1485,7 +1485,16 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     ) -> None:
         f = self.f
         f.review("changes_requested", [finding()])
+        # And a review of another account's, which status does not count.
+        model = f.read_model()
+        model["prs"]["1"]["reviews"].append({
+            "id": 60, "user": {"login": "developer"}, "commit_id": self.head,
+            "state": "COMMENTED", "submitted_at": "2026-01-01T00:00:10Z",
+            "body": "Looks fine to me.",
+        })
+        f.save_model(model)
         state = f.status()
+        self.assertEqual(len(state["reviews"]), 1)
         root = state["findings"][0]["root"]["id"]
         # Each field that names the write, changed in GitHub's answer alone:
         # the run keeps its exit code, and its event records no outcome.
@@ -1494,12 +1503,13 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                  {"body": "Other text."})
         for group, command, write, changes in (
             # needs_human asks for COMMENTED, which a dismissal also reads as.
-            # A new review's answer cannot name a review read before it.
+            # A new review's answer cannot name a review read before it, the
+            # tagged one or the other account's.
             ("review", "post", lambda: f.review("needs_human"), (
                 {"state": "PENDING", "submitted_at": None},
                 {"state": "APPROVED"}, {"state": "DISMISSED"},
                 {"commit_id": "0" * 40}, {"id": state["reviews"][0]["id"]},
-                *other)),
+                {"id": 60}, *other)),
             ("thread", "reply",
              lambda: f.reply("REV-1", "Scripted reply prose."),
              ({"in_reply_to_id": root + 1000}, *other)),
@@ -1849,15 +1859,19 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
 
     def test_a_draft_is_not_a_published_review(self) -> None:
         f = self.f
-        # Forgejo stores the review as a draft (REV-6), whether the read
-        # after the POST shows it or fails and the POST's answer shows it.
-        for settings in ({}, {"fail_read_after_write": True}):
+        # Forgejo stores the review as a draft (REV-6). The read after the
+        # POST shows it, which decides also when the POST's answer shows
+        # the review requested; or that read fails, and the POST's answer
+        # shows the draft.
+        for settings in ({}, {"review_answer_fields": {"state": "APPROVED"}},
+                         {"fail_read_after_write": True}):
             with self.subTest(settings=settings):
                 f.settings(unknown_event_pending=True, **settings)
                 error = f.review("approved", expected=1)
                 self.assertIn("read-back failed", error["error"])
                 self.assertIsNone(self.last("review", "post", 1))
                 f.settings(unknown_event_pending=False,
+                           review_answer_fields={},
                            fail_read_after_write=False, fail_next_read=False)
                 self.assertEqual(f.status()["reviews"], [])
                 model = f.read_model()
@@ -1999,16 +2013,27 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
         f = self.f
         f.review("needs_human")
         first = f.status()["reviews"][0]["id"]
+        # And a review of another account's, which status does not count.
+        model = f.read_model()
+        model["prs"]["1"]["reviews"].append({
+            "id": 90, "user": {"login": "developer"},
+            "commit_id": self.head, "state": "COMMENT", "dismissed": False,
+            "body": "Looks fine to me.",
+            "created_at": "2026-01-01T00:00:10Z",
+            "submitted_at": "2026-01-01T00:00:10Z",
+        })
+        f.save_model(model)
+        self.assertEqual(len(f.status()["reviews"]), 1)
         wrap_git(f)
         mark = f.env["OUTCOME_GIT_MARK"]
         f.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
-        # Forgejo stores a new review but answers the POST with the ID of
-        # the review the run read before publishing, and the read-back then
-        # fails, fails in its token check, or is interrupted: the answer
-        # shows no new review, so none of them confirms the write (REV-12).
-        # The run is the same as with recording off, and the unchanged
-        # answer confirms the write.
-        for answer in ({"id": first}, {}):
+        # Forgejo stores a new review but answers the POST with the ID of a
+        # review the run read before publishing, the tagged one or the
+        # other account's, and the read-back then fails, fails in its token
+        # check, or is interrupted: the answer shows no new review, so none
+        # of them confirms the write (REV-12). The run is the same as with
+        # recording off, and the unchanged answer confirms the write.
+        for answer in ({"id": first}, {"id": 90}, {}):
             for way in ("refused", "token check"):
                 errors = {}
                 for events_setting in ("off", "on"):
@@ -2023,7 +2048,8 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
                                 mark if way == "token check" else None))
                         error = f.review("needs_human", expected=1)["error"]
                         if answer and way == "refused":
-                            self.assertIn(f"review {first} published", error)
+                            self.assertIn(f"review {answer['id']} published",
+                                          error)
                         # Each run stores a review of its own.
                         errors[events_setting] = re.sub(
                             r"review \d+ published", "review <id> published",
@@ -2048,18 +2074,26 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
 
     def test_a_read_back_that_is_not_a_review(self) -> None:
         f = self.f
-        # The read-back answers 200 with something other than a review, as
-        # a gateway answering for Forgejo would: that read failed, so the
-        # POST's answer, which shows the review, confirms the write.
-        for value in ({"message": "synthetic gateway answer"}, None, []):
+        # The read-back answers 200 with something that is not a review row,
+        # as a gateway answering for Forgejo would: that read failed, so the
+        # POST's answer, which shows the review, confirms the write. A review
+        # request in the review's place, as Forgejo records one, is read and
+        # shows no review: null (REV-6).
+        request = recording("015-setup-requested-reviews.json")[0]
+        self.assertEqual(request["state"], "REQUEST_REVIEW")
+        for value in ({"message": "synthetic gateway answer"}, None, [],
+                      request):
             with self.subTest(value=value):
                 f.settings(read_back_answer={"value": value})
                 error = f.review("needs_human", expected=1)
                 self.assertIn("read-back failed", error["error"])
                 outcome = self.last("review", "post", 1)
                 f.settings(read_back_answer=None)
-                self.assertEqual(
-                    outcome["pass"], len(f.status()["reviews"]))
+                if value is request:
+                    self.assertIsNone(outcome)
+                else:
+                    self.assertEqual(
+                        outcome["pass"], len(f.status()["reviews"]))
 
     def test_a_reply_the_read_back_does_not_show(self) -> None:
         f = self.f

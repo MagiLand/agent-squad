@@ -124,12 +124,13 @@ its write:
 A refused run (exit code `4`), a usage error, and a run that fails before its
 write have `outcome: null`, and so does every other command. A write counts
 as happened once the forge's answer to it shows the requested write, even
-when reading it back then fails for any reason (exit code `1`), such as a
-Git error in the token check before that read or an answer to it that is
-neither a review nor a list of comments, or is interrupted with Ctrl-C
-(exit code `130`), as Forgejo's review and reply read-backs can be.
-The answer, or the read-back where the adapter reads one, shows the write
-when it names the acting account and the text the run sent, and:
+when reading it back then fails for any reason (exit code `1`), or is
+interrupted with Ctrl-C (exit code `130`), as Forgejo's review and reply
+read-backs can be. A Git error in the token check before that read fails
+it, and so does an answer to it that is not a review row or a list of
+comments, such as a gateway's message. A read-back that completes decides
+instead of the answer. The answer, or that read-back, shows the write when
+it names the acting account and the text the run sent, and:
 
 - for a review, the requested state, not a draft (`PENDING`), the reviewed
   head, and a new review, not one the run read before publishing;
@@ -139,10 +140,11 @@ when it names the acting account and the text the run sent, and:
 
 A run whose write cannot be confirmed has `outcome: null`: one interrupted
 before the forge answered, and one whose answer or read-back shows
-something else, such as a review GitHub or Forgejo kept as a draft, a reply
-in another thread, or a Reviewer start whose answer names another name,
-agent, directory, workspace, pane, or terminal than those requested. Its
-exit code and output stay what they would otherwise be.
+something else, such as a review GitHub or Forgejo kept as a draft, a
+review request that Forgejo's read-back shows in the review's place, a
+reply in another thread, or a Reviewer start whose answer names another
+name, agent, directory, workspace, pane, or terminal than those requested.
+Its exit code and output stay what they would otherwise be.
 
 Each outcome has exactly these keys, in this order:
 

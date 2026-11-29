@@ -1372,7 +1372,8 @@ class Forgejo:
                 return None
 
         try:
-            # An answer that is not a review fails the read like a refusal.
+            # An answer that is not a review row fails the read like a
+            # refusal. A review request row is read, and shows no review.
             read = parse_review(self.api(f"{endpoint}/{review_id}"))
         except ForgeError as error:
             # Unread: confirmed only by the POST's own answer (REV-6), which
@@ -1390,8 +1391,9 @@ class Forgejo:
         try:
             return submitted(read)
         except ForgeError as error:
-            # Read, and showing another review, such as a draft: the write
-            # is unconfirmed (REV-6).
+            # Read, and showing another review, such as a draft, or a
+            # review request: the write is unconfirmed, whatever the POST's
+            # answer showed (REV-6).
             raise ForgeError(
                 f"review {review_id} published; read-back failed: {error}"
             ) from None
