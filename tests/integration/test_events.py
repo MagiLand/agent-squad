@@ -1543,12 +1543,14 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         # read that does not list the new review yet, or that still shows
         # the draft as a draft although GitHub answered it as submitted,
         # cannot tell a read that lags from a write GitHub did not keep:
-        # null (#184 decision 6).
+        # null, and so does a final read that no longer lists the draft at
+        # all (#184 decision 6).
         for lag, expected in (
             (None, (2, 0, 0)),
             ({"read": 2, "new": True, "pending": True}, (2, 0, 0)),
             ({"read": 2, "until": 3, "new": True}, None),
             ({"read": 2, "until": 3, "pending": True}, None),
+            ({"read": 2, "until": 3, "drop": [50]}, None),
         ):
             with self.subTest(lag=lag):
                 f, head = self.fresh()
@@ -1560,7 +1562,7 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
                     lagged = f.read_model()["settings"]["lagged"]
                     self.assertEqual(
                         (len(lagged["hidden"]), lagged["pending"]),
-                        (1 if lag.get("new") else 0,
+                        (1 if lag.get("new") or lag.get("drop") else 0,
                          [50] if lag.get("pending") else []))
                 outcome = outcomes(f, "review", "post")[-1]
                 f.settings(lag_snapshot_read=None)
@@ -1576,17 +1578,26 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         # GitHub stores the stranded draft's submission but answers it with
         # the draft. The reads show the submission, so status counts the
         # draft; but the answer does not show it submitted, so the outcome
-        # is null whether the reads after publication succeed or fail
-        # (#184 decision 6).
-        for read, settings in (("current", {}),
-                               ("fails", {"fail_snapshot_read": 2})):
+        # is null whether the reads after publication succeed, fail, or lag
+        # and still show the draft as the answer does: then only the
+        # answer's state tells (#184 decision 6).
+        for read, settings in (
+            ("current", {}), ("fails", {"fail_snapshot_read": 2}),
+            ("lags", {"lag_snapshot_read": {
+                "read": 2, "until": 3, "pending": True}}),
+        ):
             with self.subTest(read_after_publication=read):
                 f, head = self.fresh()
                 strand_draft(f, head)
                 f.settings(snapshot_reads=0, submit_answer_fields={
                     "state": "PENDING", "submitted_at": None}, **settings)
                 f.review("approved", expected=1 if read == "fails" else 0)
-                f.settings(fail_snapshot_read=None, submit_answer_fields={})
+                if read == "lags":
+                    # The final read still showed the draft as pending.
+                    self.assertEqual(
+                        f.read_model()["settings"]["lagged"]["pending"], [50])
+                f.settings(fail_snapshot_read=None, submit_answer_fields={},
+                           lag_snapshot_read=None)
                 self.assertEqual(
                     [r["state"] for r in
                      f.read_model()["prs"]["1"]["reviews"]],
@@ -1627,6 +1638,34 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         self.assertEqual(len(posts["off"]), 1)
         self.assertEqual(posts["on"], [*posts["off"], None])
         self.assertEqual(posts["control"][-1]["pass"], 3)
+
+    def test_a_submission_answer_must_show_the_draft_as_read(self) -> None:
+        # GitHub answers the stranded draft's submission with the draft's
+        # own ID but another head or account than the reads list for it.
+        # The read and the answer disagree: null (#184 decision 6, REV-14).
+        # A published review never reaches this comparison with another
+        # head or account, since its answer must show the reviewed head and
+        # the acting account. The unchanged answer records pass 2.
+        posts = {}
+        for name in ("head", "account", "control"):
+            with self.subTest(answer=name):
+                f, head = self.fresh()
+                strand_draft(f, head)
+                f.settings(submit_answer_fields={
+                    "head": {"commit_id": f.base},
+                    "account": {"user": {"login": "someone-else"}},
+                    "control": {},
+                }[name])
+                f.review("approved")
+                f.settings(submit_answer_fields={})
+                self.assertEqual(
+                    [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
+                    [(50, "needs_human"),
+                     (f.status()["reviews"][1]["id"], "approved")])
+                posts[name] = outcomes(f, "review", "post")
+        self.assertEqual(posts["head"], [None])
+        self.assertEqual(posts["account"], [None])
+        self.assertEqual(posts["control"][0]["pass"], 2)
 
     def test_a_read_that_shows_the_review_otherwise_than_its_answer(
         self,

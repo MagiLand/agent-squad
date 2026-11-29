@@ -603,7 +603,9 @@ if endpoint == "graphql":
         # default the one before the n-th: without the reviews added since,
         # when "new" is true, and with each review then pending still
         # pending, when "pending" is true, as a read that lags behind the
-        # writes would (#184). settings["lagged"] records which reviews the
+        # writes would (#184), and without the reviews whose IDs "drop"
+        # lists, as a read that has lost them would. settings["lagged"]
+        # records which reviews the
         # last such read left out and which it showed as pending, for a test
         # to check the lag.
         lag = settings.get("lag_snapshot_read")
@@ -617,7 +619,8 @@ if endpoint == "graphql":
                 lagged = settings["lagged"] = {"hidden": [], "pending": []}
                 reviews = []
                 for r in pr.get("reviews", []):
-                    if str(r["id"]) not in before and lag.get("new"):
+                    if r["id"] in lag.get("drop", ()) or (
+                            str(r["id"]) not in before and lag.get("new")):
                         lagged["hidden"].append(r["id"])
                         continue
                     if (lag.get("pending") and r["state"] != "PENDING"
