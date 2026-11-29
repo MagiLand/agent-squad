@@ -31,6 +31,7 @@ from .forge import (
     Comment,
     CommitChecks,
     DEPENDENCY_REFUSALS,
+    DraftSubmission,
     Evidence,
     ForgeError,
     IssueDependencies,
@@ -52,6 +53,7 @@ from .forge import (
     Snapshot,
     ThreadState,
     V,
+    WriteReceipt,
     array,
     boolean,
     branch_present,
@@ -1306,7 +1308,7 @@ class Forgejo:
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,
-    ) -> tuple[Review, ...]:
+    ) -> tuple[DraftSubmission, ...]:
         # Refresh immediately before publication; snapshot reads may be old.
         current = self.reviews(number)
         pending = [
@@ -1350,9 +1352,10 @@ class Forgejo:
             },
         ), "posted review")
         review_id = positive(data.get("id"), "review ID")
-
-        def submitted(review: Review | None) -> Review:
-            """``review``, if it is the one requested."""
+        try:
+            # An answer that is not a review row fails the read like a
+            # refusal. A review request row is read, and shows no review.
+            review = parse_review(self.api(f"{endpoint}/{review_id}"))
             if (
                 review is None or review.evidence.id != review_id
                 or review.state != publication.state or review.dismissed
@@ -1362,41 +1365,15 @@ class Forgejo:
                 != publication.fallback_body.replace("\r\n", "\n")
             ):
                 raise ForgeError(f"expected {event}, author, head and body")
-            return review
-
-        def shown() -> Review | None:
-            """The submitted review, if the POST's own answer shows it."""
-            try:
-                return submitted(parse_review(data))
-            except ForgeError:
-                return None
-
-        try:
-            # An answer that is not a review row fails the read like a
-            # refusal. A review request row is read, and shows no review.
-            read = parse_review(self.api(f"{endpoint}/{review_id}"))
         except ForgeError as error:
-            # Unread: confirmed only by the POST's own answer (REV-6), which
-            # the error carries for the command to check (#184).
-            failure = ForgeError(
-                f"review {review_id} published; read-back failed: {error}"
-            )
-            failure.published = shown()
-            raise failure from None
-        except (Exception, KeyboardInterrupt) as error:
-            # Ctrl-C during the read-back, or another error, such as a Git
-            # failure in the token check before it: confirmed the same way.
-            error.published = shown()
-            raise
-        try:
-            return submitted(read)
-        except ForgeError as error:
-            # Read, and showing another review, such as a draft, or a
-            # review request: the write is unconfirmed, whatever the POST's
-            # answer showed (REV-6).
+            # Unread, or read and showing another review: unconfirmed,
+            # whatever the POST's answer showed (REV-6). The command then
+            # reads no snapshot after publishing, so its event has no
+            # outcome (#184 decision 6).
             raise ForgeError(
                 f"review {review_id} published; read-back failed: {error}"
             ) from None
+        return review
 
     def _review_comments(self, number: int, review_id: int) -> list[dict]:
         rows = array(self.api(
@@ -1453,7 +1430,11 @@ class Forgejo:
             )
         return root
 
-    def reply(self, number: int, root: int, body: str) -> Comment:
+    def reply(
+        self, number: int, root: int, body: str,
+        receipt: WriteReceipt | None = None,
+    ) -> Comment:
+        receipt = WriteReceipt() if receipt is None else receipt
         for review in self.reviews(number):
             review_id = review.evidence.id
             rows = self._review_comments(number, review_id)
@@ -1475,21 +1456,18 @@ class Forgejo:
                 },
             ), "posted reply")
             reply_id = positive(written.get("id"), "reply ID")
-            try:
-                comments, _ = parse_comments(
-                    self._review_comments(number, review_id), review_id,
-                )
-            except (Exception, KeyboardInterrupt) as error:
-                # Unread for any reason, such as a Git failure in the token
-                # check, or Ctrl-C during the read-back: posted only if
-                # the POST's own answer shows this account's reply text in
-                # the root's conversation, which its review, path, and
-                # position name (REV-6, REV-11).
-                error.written = answer_shows(
-                    written, self.account, body,
-                    (review_id, found["path"], found["position"]),
-                )
-                raise
+            # Should the read-back fail for any reason, such as a Git
+            # failure in the token check, or Ctrl-C: posted only if the
+            # POST's own answer shows this account's reply text in the
+            # root's conversation, which its review, path, and position name
+            # (REV-6, REV-11).
+            receipt.shown = answer_shows(
+                written, self.account, body,
+                (review_id, found["path"], found["position"]),
+            )
+            comments, _ = parse_comments(
+                self._review_comments(number, review_id), review_id,
+            )
             reply = next(
                 (c for c in comments if c.evidence.id == reply_id), None,
             )
@@ -1499,6 +1477,7 @@ class Forgejo:
                 or reply.evidence.body != body.replace("\r\n", "\n")
             ):
                 # Read, and not the requested reply: unconfirmed (REV-6).
+                receipt.shown = False
                 raise ForgeError(f"reply {reply_id} read-back mismatch")
             return reply
         raise ForgeError(f"finding root {root} is missing")

@@ -550,11 +550,16 @@ method = (
 )
 # settings["fail_snapshot_read"] = n fails the n-th SquadSnapshot query
 # counted from settings["snapshot_reads"], as a dropped connection would
-# (#184 REV-2).
+# (#184 REV-2). settings["mark_at_snapshot_read"] = {"read": n, "mark":
+# path} creates that file at the n-th query, so a test can fail a Git check
+# that the command makes for that read alone (#184).
 if endpoint == "graphql" and "query SquadSnapshot(" in payload["query"]:
     settings["snapshot_reads"] = settings.get("snapshot_reads", 0) + 1
     if settings["snapshot_reads"] == settings.get("fail_snapshot_read"):
         fail("injected snapshot read failure", 503)
+    marked = settings.get("mark_at_snapshot_read")
+    if marked and settings["snapshot_reads"] == marked["read"]:
+        open(marked["mark"], "w").close()
 if endpoint == "/user":
     if account in settings.get("user_failure", []):
         fail("user unavailable: " + token, 401)
@@ -592,20 +597,23 @@ if endpoint == "graphql":
             }])
         pr = refresh(prs_model()[number])
         # settings["lag_snapshot_read"] = {"read": n, "new": ..., "pending":
-        # ...} answers the n-th SquadSnapshot query (counted as for
-        # fail_snapshot_read) with the reviews as the query before it saw
-        # them: without the reviews added since, when "new" is true, and
-        # with each review then pending still pending, when "pending" is
-        # true, as a read that lags behind the writes would (#184).
-        # settings["lagged"] records which reviews that read left out and
-        # which it showed as pending, for a test to check the lag.
+        # ..., "until": m, "since": k} answers the n-th SquadSnapshot query
+        # (counted as for fail_snapshot_read), and each one up to the m-th
+        # when given, with the reviews as the k-th query saw them, by
+        # default the one before the n-th: without the reviews added since,
+        # when "new" is true, and with each review then pending still
+        # pending, when "pending" is true, as a read that lags behind the
+        # writes would (#184). settings["lagged"] records which reviews the
+        # last such read left out and which it showed as pending, for a test
+        # to check the lag.
         lag = settings.get("lag_snapshot_read")
         shown = pr
         if lag:
             seen = settings.setdefault("seen_reviews", {})
             reads = settings["snapshot_reads"]
-            before = seen.get(str(reads - 1))
-            if lag["read"] == reads and before is not None:
+            before = seen.get(str(lag.get("since", lag["read"] - 1)))
+            if (lag["read"] <= reads <= lag.get("until", lag["read"])
+                    and before is not None):
                 lagged = settings["lagged"] = {"hidden": [], "pending": []}
                 reviews = []
                 for r in pr.get("reviews", []):
@@ -1123,7 +1131,17 @@ if parts[5] == "reviews":
             "comments"
         ):
             fail("injected interruption after durable body write", 503)
-        output(answer(review))
+        # stored_review_fields replaces fields of the stored review alone,
+        # so the answer shows the review requested and a read another one
+        # with the same ID (#184 decision 6); its "body_replace": [old, new]
+        # replaces old with new in the stored text.
+        shown = answer(dict(review))
+        stored = dict(settings.get("stored_review_fields", {}))
+        old, new = stored.pop("body_replace", ("", ""))
+        review.update(stored)
+        if old:
+            review["body"] = review["body"].replace(old, new, 1)
+        output(shown)
     review_id = int(parts[6])
     review = next(r for r in pr["reviews"] if r["id"] == review_id)
     if parts[7:] == ["events"]:
@@ -1166,6 +1184,12 @@ if parts[5] == "comments":
                 line=payload["line"],
             )
             output(fake)
+        # move_roots = {"line": n} stores and answers a root at line n, as
+        # a forge that keeps a root elsewhere than requested would (#184
+        # REV-15).
+        if settings.get("move_roots"):
+            payload = {**payload, "line": settings["move_roots"]["line"],
+                       "start_line": None}
         output(root_record(pr, payload["body"], payload))
     if parts[7:] == ["replies"]:
         root = next(c for c in pr["comments"] if c["id"] == int(parts[6]))

@@ -14,13 +14,13 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .forge import (
     CHECK_REFUSALS, Anchor, Check, CheckResult, ChecksUnavailable,
-    ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeError,
-    IssueDependencies, IssueQuery, IssueRecord, JobLog, Label, ListedIssue,
-    MergeResult, Milestone, NoJobLog, PullRequest, RelatedIssue, Review,
-    ReviewPublication, ReviewState, Role, Snapshot, ThreadState,
-    UnfinishedRun, V, array, boolean, branch_present, closing_order,
-    delete_and_confirm, exposed, milestone_title, object_value, oid,
-    parse_milestone, positive, related_issue, text_value,
+    ClosingPullRequest, Comment, CommitChecks, DraftSubmission, Evidence,
+    ForgeError, IssueDependencies, IssueQuery, IssueRecord, JobLog, Label,
+    ListedIssue, MergeResult, Milestone, NoJobLog, PullRequest, RelatedIssue,
+    Review, ReviewPublication, ReviewState, Role, Snapshot, ThreadState,
+    UnfinishedRun, V, WriteReceipt, array, boolean, branch_present,
+    closing_order, delete_and_confirm, exposed, milestone_title, object_value,
+    oid, parse_milestone, positive, related_issue, text_value,
 )
 from .initialization import Repository, decode_json
 
@@ -1488,13 +1488,16 @@ class GitHub:
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,
-    ) -> tuple[Review, ...]:
+    ) -> tuple[DraftSubmission, ...]:
         if discard_draft is not None:
             raise ForgeError("--discard-draft is not supported on this forge")
         # Preserve stranded drafts and replies before publishing a new review.
         # Reuse the command's snapshot to preserve the existing read sequence.
         return tuple(
-            self.submit_pending(number, review.evidence.id)
+            DraftSubmission(
+                review.evidence.id,
+                self.submit_pending(number, review.evidence.id),
+            )
             for review in reviews
             if review.state == ReviewState.PENDING
             and review.evidence.author.casefold() == self.account.casefold()
@@ -1559,7 +1562,11 @@ class GitHub:
             )
         )
 
-    def reply(self, number: int, root: int, body: str) -> Comment:
+    def reply(
+        self, number: int, root: int, body: str,
+        receipt: WriteReceipt | None = None,
+    ) -> Comment:
+        # No read-back: the command checks the answer itself.
         return parse_comment(
             self.api(
                 f"{self.prefix}/pulls/{number}/comments/{root}/replies",

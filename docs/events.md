@@ -108,9 +108,12 @@ whatever the exit code, so a run that writes and then fails still describes
 its write:
 
 - `review post`: when the run published the review, or found it with
-  `--resume`. This includes a run that published the review and then could
-  not post a thread root (exit code `1`). A `--resume` run that the forge
-  refuses over a pending draft (exit code `4`) records none.
+  `--resume`, and the read that decides confirms it
+  ([Which read decides a review](#which-read-decides-a-review)). This
+  includes a run that published the review and then could not post a thread
+  root (exit code `1`), which the read right after publishing then confirms.
+  A `--resume` run that the forge refuses over a pending draft (exit code
+  `4`) records none.
 - `thread reply`: when the reply was posted.
 - `decision post`: when the decision was posted, or an identical Task
   amendment was reused. This includes a run that posted the decision and then
@@ -122,30 +125,26 @@ its write:
   requested Reviewer in a state this version does not know (exit code `1`).
 
 A refused run (exit code `4`), a usage error, and a run that fails before its
-write have `outcome: null`, and so does every other command. A write counts
-as happened once the forge's answer to it shows the requested write, even
-when reading it back then fails for any reason (exit code `1`), or is
-interrupted with Ctrl-C (exit code `130`), as Forgejo's review and reply
-read-backs can be. A Git error in the token check before that read fails
-it, and so does an answer to it that is not a review row or a list of
-comments, such as a gateway's message. A read-back that completes decides
-instead of the answer. The answer, or that read-back, shows the write when
-it names the acting account and the text the run sent, and:
-
-- for a review, the requested state, not a draft (`PENDING`), the reviewed
-  head, and a new review, not one the run read before publishing;
-- for a reply, the finding's thread: on GitHub its root, and on Forgejo,
-  which groups a thread by the root's review, path, and position, all
-  three.
+write have `outcome: null`, and so does every other command. A review is
+confirmed by what the run reads after publishing it
+([Which read decides a review](#which-read-decides-a-review)). Every other
+write counts as happened once the forge's answer to it shows the requested
+write, even when reading it back then fails for any reason (exit code `1`),
+or is interrupted with Ctrl-C (exit code `130`), as Forgejo's reply
+read-back can be. A Git error in the token check before that read fails it,
+and so does an answer to it that is not a list of comments, such as a
+gateway's message. A read-back that completes decides instead of the
+answer. The answer, or that read-back, shows a reply when it names the
+acting account, the text the run sent, and the finding's thread: on GitHub
+its root, and on Forgejo, which groups a thread by the root's review, path,
+and position, all three.
 
 A run whose write cannot be confirmed has `outcome: null`: one interrupted
 before the forge answered, and one whose answer or read-back shows
-something else, such as a review GitHub or Forgejo kept as a draft, a
-review request that Forgejo's read-back shows in the review's place, a
-reply in another thread, or a Reviewer start whose answer holds no agent
-object or names another name, agent, directory, workspace, pane, or
-terminal than those requested. Its exit code and output stay what they
-would otherwise be.
+something else, such as a reply in another thread, or a Reviewer start
+whose answer holds no agent object or names another name, agent,
+directory, workspace, pane, or terminal than those requested. Its exit code
+and output stay what they would otherwise be.
 
 Each outcome has exactly these keys, in this order:
 
@@ -180,30 +179,58 @@ amendment as the forge holds it, not the run's own options. `kind` and
 `null` when it has no line that `status` accepts, as for an amendment posted
 before that line existed. `budget` comes from its header.
 
+### Which read decides a review
+
+`review post` reads the pull request before it publishes, right after it
+publishes, and again after it posts the thread roots: the final read. One
+read decides the outcome, the latest of the last two that the run reaches:
+the final read, or the read right after publishing when the run ends before
+the final read, as when a thread root cannot be posted. The read before
+publishing never decides. The outcome has values only when the read that
+decides agrees with every write of the run:
+
+- The forge's answer to the publication shows the requested state, not a
+  draft (`PENDING`), the reviewed head, the acting account, the text the
+  run sent, and a new review, not one the run read before publishing. The
+  read lists that review with the ID, state, head, account, and text the
+  answer showed.
+- For each stranded draft that the run submitted before publishing, the
+  forge's answer to the submission names that draft and shows it
+  submitted, and the read lists the draft as that answer showed it.
+- Every ancestry check of that read answered ([Edge cases](#review-measures)).
+
+Otherwise the outcome is `null`, and nothing is rebuilt from the read before
+publishing or from the forge's answers alone. That includes:
+
+- a read that decides and fails, such as a final read that fails after the
+  roots were posted;
+- a read that lags behind the writes, which does not list a review yet or
+  still shows a submitted draft as a draft: it cannot tell a lagging read
+  from a write the forge did not keep;
+- a read that shows a review otherwise than the forge answered it, such as
+  another state or text under the same ID;
+- an answer that shows another review, such as one GitHub or Forgejo kept
+  as a draft;
+- a run that reads nothing after publishing, as when Forgejo's read-back of
+  the review fails, fails in its token check, is interrupted, or shows
+  something else, such as a draft or a review request in the review's
+  place.
+
+A later `--resume` run whose read agrees records the outcome. For
+`--resume`, the read that decides must list the resumed review as a tagged
+review.
+
 ### Review measures
 
 - **Previous reviewed head.** The `head` of the latest tagged review before
-  this one, among the reviews that decide, which `review post` already
-  reads. They are those of the read after publication, or, when that read
-  fails or the run ends before it, those read before publication. Each
-  review the run wrote, a stranded draft it submitted before publishing and
-  the review it published, is among them: as the read after publication
-  shows it, or else as the forge answered the write, in place of the draft
-  that the read before publication lists, or added where the read does not
-  list it yet. So a stranded draft that the run submitted counts as an
-  earlier review. For `--resume`, it is the latest one before the resumed
-  review. For `--resume`, `blocking`, `optional`, and `pass` also describe
-  the resumed review.
-- **A review that does not count.** When the reviews that decide do not
+  this one, among the reviews of the read that decides. So a stranded draft
+  that the run submitted counts as an earlier review. For `--resume`, it is
+  the latest one before the resumed review. For `--resume`, `blocking`,
+  `optional`, and `pass` also describe the resumed review.
+- **A review that does not count.** When the read that decides does not
   accept the review as a tagged review, as `status` would not, it has no
   pass and the outcome is `null`, as for an approval with an unsettled
-  blocking finding from a draft the run submitted first. The outcome is
-  also `null` when the read after publication shows a review the run wrote,
-  the review or a draft it submitted, as a draft, whatever the forge
-  answered, as for a review GitHub stored as a draft: that read cannot tell
-  a read that lags behind the write from a write the forge did not keep.
-  It is `null` too when the forge's answer to a draft's submission still
-  shows a draft and that answer decides.
+  blocking finding from a draft the run submitted first.
 - **Line counts.** `diff_lines` and `diff_lines_since_previous` sum the
   added and deleted lines of `git diff --numstat` with the rename detection
   that anchor validation uses. A binary file counts `0`.
@@ -225,10 +252,14 @@ before that line existed. `budget` comes from its header.
 - **Findings on changed lines.** A finding counts when at least one of its
   anchored lines is added or changed on the head side of
   `git diff <previous> <head>`. For a finding with `start_line`, that is any
-  line from `start_line` to `line`. A finding whose thread root is already
-  published, as on `--resume`, is counted at that root's anchor, from the
-  read after publication or, when that read fails, the read before it.
-  Context lines never count. The diff runs with Git's default
+  line from `start_line` to `line`. A finding whose thread root the read
+  that decides lists is counted at that root's anchor, as the forge kept
+  it, which can differ from the anchor the run requested; that includes a
+  root already published, as on `--resume`. A finding without a listed root
+  counts at the anchor the run requested. When a thread root cannot be
+  posted, the read right after publishing decides, so a root that the run
+  posted after that read counts at its requested anchor too. Context lines
+  never count. The diff runs with Git's default
   `diff.suppressBlankEmpty` and `diff.interHunkContext`, whatever the
   repository sets, and only a line feed ends a patch line, so a carriage
   return inside a source line does not split it. A file whose name is not
@@ -241,20 +272,16 @@ before that line existed. `budget` comes from its header.
   `findings_on_changed_lines` are `null`. When the previous reviewed head
   equals `head`, both are `0`. A Git error, as opposed to a "not an
   ancestor" answer, makes the whole outcome `null`. That includes the
-  ancestry checks of the reviews that decide, in the command's own reads
-  and in their rebuild, where a review that a failed check leaves out would
-  otherwise change `pass`. The command's own reads still leave that review
-  out, as `status` does. An error in the read that decides gives `null`
-  also when the reviews the run wrote are added to that read and the
-  rebuild answers that check again. The checks of a `fixed` disposition's
-  SHA decide only whether that disposition stands, never which reviews
-  count, so Git exiting with an error in one, as for a SHA that no local
-  object holds, changes nothing. Git that cannot start or times out there
-  changes the read as it changes `status`. Either the read fails, and a
-  failed read after publication leaves the decision to the reads before
-  publication, or it leaves out the approval the check was for, and the
-  outcome is `null` when that read is the one that decides. The rebuild
-  answers those checks without Git.
+  ancestry checks of the reviews in the read that decides, where a review
+  that a failed check leaves out would otherwise change `pass`. The
+  command's own reads still leave that review out, as `status` does. An
+  error in a read that does not decide changes nothing. The checks of a
+  `fixed` disposition's SHA decide only whether that disposition stands,
+  never which reviews count, so Git exiting with an error in one, as for a
+  SHA that no local object holds, changes nothing. Git that cannot start or
+  times out there changes the read as it changes `status`: the read fails,
+  or it leaves out the approval the check was for. In the read that
+  decides, either gives `null`.
 
 ### Reviewer configuration
 
@@ -349,12 +376,14 @@ and then every argument up to the next one that looks like an option.
 
 - **Versions.** A version 1 event has no `outcome` key. One month's file can
   hold both versions, because the version changes with the installed CLI.
-- **Counting each write once.** Count each review once by `project`, `pr`,
-  and `outcome.pass`: a `--resume` run repeats the pass of the run that
-  published it. Count each decision once by skipping events whose
-  `outcome.reused` is `true`. A Task amendment that one run posted without
-  confirming it, which records `outcome: null`, and that a rerun then
-  reused is counted zero times this way.
+- **Counting each write once.** Count each review once by `project`, `pr`, and
+  `outcome.pass`: a `--resume` run repeats the pass of the run that published
+  it. A published review whose run recorded `outcome: null` is not counted
+  this way until a `--resume` run records an outcome for it. Count each
+  decision once by skipping events whose `outcome.reused` is `true`. A Task
+  amendment that one run posted without confirming it, which records
+  `outcome: null`, and that a rerun then reused is counted zero times this
+  way.
 - **Passes.** A pass's `review post` or `stop post` event belongs to the
   latest `reviewer launch` event with an outcome for the same `project` and
   `pr` before it. A launch refused or failed before Herdr started the

@@ -338,12 +338,18 @@ class Handler(BaseHTTPRequestHandler):
         # settings["fail_snapshot_read"] = n fails the n-th read of a pull
         # request itself, which begins each snapshot, counted from
         # settings["snapshot_reads"] (#184 REV-8).
+        # settings["mark_at_snapshot_read"] = {"read": n, "mark": path}
+        # creates that file at the n-th such read, so a test can fail a Git
+        # check that the command makes for that read alone (#184).
         if (self.command == "GET" and len(parts) == 5
                 and parts[0] == "repos" and parts[3] == "pulls"):
             settings["snapshot_reads"] = settings.get("snapshot_reads", 0) + 1
             if settings["snapshot_reads"] == settings.get(
                     "fail_snapshot_read"):
                 return 503, {"message": "injected snapshot read failure"}
+            marked = settings.get("mark_at_snapshot_read")
+            if marked and settings["snapshot_reads"] == marked["read"]:
+                Path(marked["mark"]).write_text("")
         if parts == ["version"]:
             return 200, {"version": settings.get("version", "16.0.3")}
         if (
@@ -590,18 +596,22 @@ class Handler(BaseHTTPRequestHandler):
                 review_wire(r) for r in reviews
                 if r["state"] != "PENDING" or r["user"]["login"] == account
             ]
-            # settings["lag_snapshot_read"] = {"read": n} leaves the reviews
-            # added since the snapshot read before it out of the review list
-            # of the n-th snapshot read, counted as for fail_snapshot_read,
+            # settings["lag_snapshot_read"] = {"read": n, "until": m,
+            # "since": k} leaves the reviews added since the k-th snapshot
+            # read, by default the one before the n-th, out of the review
+            # list of the n-th snapshot read, counted as for
+            # fail_snapshot_read, and of each one up to the m-th when given,
             # as a read that lags behind the write would (#184). It records
-            # in settings["lagged"] which reviews it left out.
+            # in settings["lagged"] which reviews the last such read left
+            # out.
             lag = settings.get("lag_snapshot_read")
             if lag:
                 seen = settings.setdefault("seen_reviews", {})
                 reads = settings.get("snapshot_reads", 0)
-                before = seen.get(str(reads - 1))
+                before = seen.get(str(lag.get("since", lag["read"] - 1)))
                 seen[str(reads)] = [row["id"] for row in rows]
-                if lag["read"] == reads and before is not None:
+                if (lag["read"] <= reads <= lag.get("until", lag["read"])
+                        and before is not None):
                     settings["lagged"] = {"hidden": [
                         row["id"] for row in rows if row["id"] not in before
                     ], "pending": []}

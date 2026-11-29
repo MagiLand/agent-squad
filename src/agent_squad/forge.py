@@ -109,6 +109,29 @@ class Review:
 
 
 @dataclass(frozen=True)
+class DraftSubmission:
+    """A stranded draft that ``prepare_review`` submitted: the draft's own
+    ID, and the review that the forge's answer to the submission showed,
+    which a ``review post`` outcome compares with its read (§11.0, #184)."""
+
+    draft: int
+    answer: Review
+
+
+@dataclass
+class WriteReceipt:
+    """What the forge's answer to a write showed, for an adapter that reads
+    the write back (§11.0, #184).
+
+    The adapter sets ``shown`` from the answer before its read-back, so the
+    caller learns it also when that read-back fails or is interrupted, and
+    clears it when the read-back shows another write.
+    """
+
+    shown: bool = False
+
+
+@dataclass(frozen=True)
 class Comment:
     evidence: Evidence
     review_id: int
@@ -565,8 +588,9 @@ class Forge(Protocol):
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,
-    ) -> tuple[Review, ...]:
-        """Clear the way to publish; return the drafts it submitted."""
+    ) -> tuple[DraftSubmission, ...]:
+        """Clear the way to publish; return the drafts it submitted, each
+        with the forge's answer to its submission."""
         ...
 
     def post_review(
@@ -574,13 +598,10 @@ class Forge(Protocol):
     ) -> Review:
         """Publish; return the review as the forge shows it.
 
-        An adapter that reads the review back may raise after the forge
-        accepted it. When that read-back fails or is interrupted, the error
-        it raises, of any type, carries in ``published`` the review the
-        forge's answer showed, or ``None`` when that answer did not show
-        the review requested, so the event can describe a write that
-        happened. A read-back that shows another review decides instead:
-        its error carries nothing (docs/events.md, #184).
+        An adapter that reads the review back raises when that read-back
+        fails, is interrupted, or shows another review, although the forge
+        may have stored the review: the command then reads no snapshot
+        after publishing, so its event has no outcome (#184 decision 6).
         """
         ...
 
@@ -589,15 +610,18 @@ class Forge(Protocol):
         anchor: Anchor, body: str,
     ) -> Comment: ...
 
-    def reply(self, number: int, root: int, body: str) -> Comment:
+    def reply(
+        self, number: int, root: int, body: str,
+        receipt: WriteReceipt | None = None,
+    ) -> Comment:
         """Post a reply in the finding's thread; return it.
 
         An adapter that reads the reply back may raise after the forge
-        accepted it. When that read-back fails or is interrupted, the error
-        it raises, of any type, carries ``written``: whether the forge's
-        answer showed the reply requested. A read-back that does not show
-        the reply decides instead: its error carries nothing
-        (docs/events.md, #184).
+        accepted it. It sets ``receipt.shown`` when the forge's answer
+        showed the reply requested, before that read-back, and clears it
+        when the read-back shows another reply, so a read-back that fails
+        or is interrupted leaves the answer to decide (docs/events.md,
+        #184).
         """
         ...
 

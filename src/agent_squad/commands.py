@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import re
 import time
@@ -63,6 +63,7 @@ from .forge import (
     ReviewPublication,
     ReviewState,
     Snapshot,
+    WriteReceipt,
     array,
     label_scope,
     positive,
@@ -979,6 +980,16 @@ def shows_review(
     )
 
 
+def review_shown(review: Review) -> tuple:
+    """What a read must show of a review as the forge answered it: its
+    state, commit, author, and text (#184 decision 6)."""
+    return (
+        review.state, review.dismissed, review.commit_id,
+        review.evidence.author.casefold(),
+        review.evidence.body.replace("\r\n", "\n"),
+    )
+
+
 def review_outcome(
     root: Path,
     base: str,
@@ -993,10 +1004,10 @@ def review_outcome(
     """Describe a published review; the diffs run only when recorded.
 
     ``basis`` gains the review's ``id`` as the command proceeds. The state
-    that ``decided()`` gives, which holds the review as the read after
-    publication shows it, as the forge answered its publication, or as
-    ``--resume`` found it, decides the pass, the previous reviewed head,
-    and the anchor of each root already published (REV-2).
+    that ``decided()`` gives, derived from the one read that confirms the
+    run's writes (#184 decision 6), decides the pass, the previous reviewed
+    head, and the anchor of each root that read lists (REV-2, REV-15). A
+    root it does not list counts at the anchor the run requested.
     """
     def compute() -> dict[str, object]:
         state = decided()
@@ -1083,8 +1094,7 @@ def post_review(
         sections, inputs, [f"REV-{i + 1}" for i in range(len(inputs))]
     )
     snapshot = forge.snapshot(number)
-    before: list[str] = []
-    state = state_for(repository, snapshot, failures=before)
+    state = state_for(repository, snapshot)
     if snapshot.pr.head != head:
         raise AgentSquadError("review head is not the current PR head")
     if not is_ancestor(repository.root, base, head) or not is_ancestor(
@@ -1116,76 +1126,61 @@ def post_review(
         start = allocate_id(snapshot)
         ids = [f"REV-{start + i}" for i in range(len(inputs))]
     complete_body = header + "\n\n" + compose_review(sections, inputs, ids)
-    # What the outcome reads (docs/events.md): the review's ID, the drafts
-    # prepare_review submitted and the review as the forge answered them,
-    # and the read after publication with the state derived from it and
-    # the ancestry checks in it that failed instead of answering.
+    # What the outcome reads (#184 decision 6): the review's ID, each draft
+    # prepare_review submitted with the forge's answer to its submission,
+    # the review as the forge answered its publication, and the latest read
+    # after publishing, with the state derived from it and the ancestry
+    # checks in it that failed instead of answering. ``read`` is ``None``
+    # until that read and its state succeed, and again while a later read
+    # is under way, so a read that fails decides too.
     basis: dict = {
-        "id": resume, "submitted": (), "published": None, "later": None,
-        "current": None, "failed": [],
+        "id": resume, "submitted": (), "published": None, "read": None,
+        "derived": None, "failed": [],
     }
 
     def decided() -> dict:
-        """The state that decides the outcome (docs/events.md).
+        """The state that decides the outcome (#184 decision 6).
 
-        The read after publication decides, or the read before it when
-        that read failed or was never made; a Git error that read took for
-        "not an ancestor" makes the outcome ``null`` (REV-10). Each review
-        this run wrote, a draft it submitted and the review it published,
-        is in that read: as the read after publication shows it, or else as
-        the forge answered the write, in place of the draft that the read
-        before publication lists, or added where the read does not list it
-        yet, and the state is derived again. The outcome is ``null`` when
-        the read after publication shows one as a draft, whatever the forge
-        answered, since that read cannot tell a read that lags behind the
-        write from a write the forge did not keep, and when an answer that
-        decides shows a draft.
-
-        Derived again from a snapshot already read and a base already
-        resolved: no forge read and no fetch, which ``state_for`` would
-        make (REV-2). Its review checks read local objects only, and a Git
-        error in one makes the outcome ``null`` instead of a review that
-        does not count (REV-10). A ``fixed`` disposition's checks decide no
-        review, so they are answered without Git.
+        Only the command's latest read after publishing decides: the read
+        after posting the roots when the run gets that far, otherwise the
+        read right after publishing. That read must list each review the
+        run wrote as the forge answered it, with the same ID, state, head,
+        account and text, and each answer to a draft's submission must
+        name that draft and show it submitted. A failed read, a read that
+        does not list such a review yet, a Git error that read took for
+        "not an ancestor" (REV-10), and any disagreement make the outcome
+        ``null``: no state is rebuilt from the read before publishing.
         """
-        if basis["current"] is None:
-            read, derived, failures = snapshot, state, before
-        else:
-            read, derived, failures = (
-                basis["later"], basis["current"], basis["failed"])
-        if failures:
-            # That read took a Git error for "not an ancestor" (REV-10).
-            raise OutcomeFailure(failures[0])
-        reviews = list(read.reviews)
-        written = [*basis["submitted"]]
-        if basis["published"] is not None:
-            written.append(basis["published"])
-        for review in written:
-            at = next((index for index, listed in enumerate(reviews)
-                       if listed.evidence.id == review.evidence.id), None)
-            if at is not None and read is not snapshot:
-                if reviews[at].state == ReviewState.PENDING:
-                    raise OutcomeFailure(
-                        f"the read after publication shows review"
-                        f" {review.evidence.id} as a draft")
-                continue  # That read shows the write.
-            if review.state == ReviewState.PENDING:
+        read = basis["read"]
+        if read is None:
+            raise OutcomeFailure("no read after publishing shows the review")
+        if basis["failed"]:
+            raise OutcomeFailure(basis["failed"][0])
+        answers = []
+        for submission in basis["submitted"]:
+            answer = submission.answer
+            if answer.evidence.id != submission.draft:
                 raise OutcomeFailure(
-                    f"the forge answered review {review.evidence.id}"
-                    f" as a draft")
-            if at is None:
-                reviews.append(review)
-            else:
-                reviews[at] = review  # Read before the run submitted it.
-        if reviews == list(read.reviews):
-            return derived
-        return derive(
-            replace(read, reviews=tuple(reviews)),
-            repository.configuration, (), derived["target"]["base"],
-            lambda a, b: strictly_ancestor(repository.root, a, b),
-            base_tip=derived["target"]["base_tip"],
-            disposition_ancestor=lambda a, b: False,
-        )
+                    f"the answer to submitting draft {submission.draft}"
+                    f" names review {answer.evidence.id}")
+            if answer.state == ReviewState.PENDING:
+                raise OutcomeFailure(
+                    f"the forge answered draft {submission.draft} as a draft")
+            answers.append(answer)
+        if basis["published"] is not None:
+            answers.append(basis["published"])
+        listed = {row.evidence.id: row for row in read.reviews}
+        for answer in answers:
+            row = listed.get(answer.evidence.id)
+            if row is None:
+                raise OutcomeFailure(
+                    "the read after publishing does not list review"
+                    f" {answer.evidence.id}")
+            if review_shown(row) != review_shown(answer):
+                raise OutcomeFailure(
+                    f"the read after publishing shows review"
+                    f" {answer.evidence.id} otherwise than the forge's answer")
+        return basis["derived"]
 
     outcome = review_outcome(
         repository.root, base, head, verdict, inputs, ids,
@@ -1242,17 +1237,7 @@ def post_review(
                 r.evidence.id for r in snapshot.reviews
             }
 
-        try:
-            review = forge.post_review(number, publication)
-        except (Exception, KeyboardInterrupt) as error:
-            # Published, though its read-back failed or was interrupted: the
-            # adapter attaches the review its POST's answer showed.
-            answered = getattr(error, "published", None)
-            if answered is not None and confirmed(answered):
-                basis["id"] = answered.evidence.id
-                basis["published"] = answered
-                events.outcome(outcome)
-            raise
+        review = forge.post_review(number, publication)
         review_id = review.evidence.id
         basis["published"] = review
         published = confirmed(review)
@@ -1264,17 +1249,18 @@ def post_review(
         review_id = existing["id"]
         published = True
     # Published, or found by --resume: the event describes this review
-    # whatever follows, such as a root that cannot be posted. An answer
-    # showing another review, such as a draft, changes nothing else.
+    # whatever follows, such as a root that cannot be posted, if the read
+    # after publishing confirms it. An answer showing another review, such
+    # as a draft, changes nothing else.
     basis["id"] = review_id
     if published:
         events.outcome(outcome)
     # Read after publication: partial success is recoverable by this exact
     # review ID.
     later = forge.snapshot(number)
-    basis["later"] = later
-    current = state_for(repository, later, failures=basis["failed"])
-    basis["current"] = current
+    failures: list[str] = []
+    current = state_for(repository, later, failures=failures)
+    basis.update(read=later, derived=current, failed=failures)
     failed = []
     for fid, item in zip(ids, inputs):
         finding = find_finding(current, fid)
@@ -1295,7 +1281,13 @@ def post_review(
             f' {"; ".join(failed)}; use review post --resume {review_id} or'
             " thread open"
         )
-    final = state_for(repository, forge.snapshot(number))
+    # The read after posting the roots decides from here on, also when it
+    # fails (#184 decision 6), and holds the anchors the forge kept (REV-15).
+    basis["read"] = None
+    last = forge.snapshot(number)
+    failures = []
+    final = state_for(repository, last, failures=failures)
+    basis.update(read=last, derived=final, failed=failures)
     missing = [fid for fid in ids if find_finding(final, fid)["unanchored"]]
     if missing:
         raise ForgeError(
@@ -1419,11 +1411,12 @@ def reply_thread(
             ),
         }
 
+    receipt = WriteReceipt()
     try:
-        reply = forge.reply(number, finding["root"]["id"], body)
-    except (Exception, KeyboardInterrupt) as error:
+        reply = forge.reply(number, finding["root"]["id"], body, receipt)
+    except (Exception, KeyboardInterrupt):
         # Posted, though its read-back failed or was interrupted.
-        if getattr(error, "written", False):
+        if receipt.shown:
             events.outcome(outcome)
         raise
     # Only a reply the answer shows in this finding's thread (REV-11).
