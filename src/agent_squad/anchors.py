@@ -84,8 +84,14 @@ def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
             else:
                 raise AgentSquadError("invalid unified diff hunk")
         elif line.startswith("+++ "):
+            header = line[4:]
+            if measure and header.endswith("\t"):
+                # Git ends the header with a tab when the name, quoted or
+                # not, holds a space; a name holding a tab is always quoted
+                # (REV-16). Anchor validation keeps its own reading (#186).
+                header = header[:-1]
             value = unquote_path(
-                line[4:], "surrogateescape" if measure else "strict"
+                header, "surrogateescape" if measure else "strict"
             )
             path = None if value == "/dev/null" else value.removeprefix("b/")
             if path is not None:

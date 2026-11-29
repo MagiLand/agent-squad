@@ -1798,6 +1798,36 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
         self.assertEqual({**posts["moved"], "findings_on_changed_lines": 1},
                          posts["requested"])
 
+    def test_a_resumed_root_on_a_file_whose_name_holds_a_space(self) -> None:
+        # Git ends a diff header with a tab when the name holds a space,
+        # quoted or not. A published root on such a file still counts as on
+        # a changed line (REV-16). Anchor validation keeps its own reading
+        # of such a name, which #186 covers, so the root's path is set in
+        # the fake forge.
+        names = ("sample with space.py", "na\u00efve space.py", "sample.py")
+        f, _ = self.fresh()
+        f.review("changes_requested", [finding()])
+        for name in names:
+            (f.worktree / name).write_text("synthetic = 1\nchanged = 2\n")
+            f.git("add", "--", name, cwd=f.worktree)
+        f.push("value = 10\nsecond = 2\nthird = 3\n")
+        items = [finding(title="Second finding")]
+        f.review("changes_requested", items)
+        counts = {}
+        for name in names:
+            model = f.read_model()
+            row = next(c for c in model["prs"]["1"]["comments"]
+                       if c["body"].startswith("[REV-2]"))
+            row["path"] = name
+            f.save_model(model)
+            state = f.status()
+            self.assertEqual(state["findings"][1]["anchor"]["path"], name)
+            f.review("changes_requested", items,
+                     resume=state["reviews"][1]["id"])
+            counts[name] = outcomes(f, "review", "post")[-1][
+                "findings_on_changed_lines"]
+        self.assertEqual(counts, dict.fromkeys(names, 1))
+
 
 class GitHubLaunchFormTests(unittest.TestCase):
     """Every accepted form through a real launch with the fake Herdr."""

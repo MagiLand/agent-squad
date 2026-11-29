@@ -82,6 +82,21 @@ Binary files a/pic and b/pic differ
         )
         self.assertEqual(parse_diff(diff), {"file": {1, 2}})
 
+    def test_a_measure_reads_a_name_that_holds_a_space(self) -> None:
+        # Git ends the header with a tab when the name holds a space,
+        # quoted or not (REV-16). A measure drops it; anchor validation
+        # keeps its reading, which #186 covers.
+        diff = (
+            "diff --git a/sp ace.py b/sp ace.py\n--- a/sp ace.py\t\n"
+            "+++ b/sp ace.py\t\n@@ -1 +1,2 @@\n a\n+b\n"
+            'diff --git "a/na\\303\\257ve sp.py" "b/na\\303\\257ve sp.py"\n'
+            '--- "a/na\\303\\257ve sp.py"\t\n'
+            '+++ "b/na\\303\\257ve sp.py"\t\n@@ -1 +1,2 @@\n b\n+c\n'
+        )
+        self.assertEqual(parse_diff(diff, measure=True),
+                         {"sp ace.py": {2}, "naïve sp.py": {2}})
+        self.assertIn("sp ace.py\t", parse_diff(diff))
+
     def test_malformed_diff_hunks_and_headers_are_refused(self) -> None:
         for diff, error in [
             (
