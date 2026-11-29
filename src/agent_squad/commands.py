@@ -993,10 +993,10 @@ def review_outcome(
     """Describe a published review; the diffs run only when recorded.
 
     ``basis`` gains the review's ``id`` as the command proceeds. The state
-    that ``decided()`` gives, which holds the review as the forge answered
-    its publication or as ``--resume`` found it, decides the pass, the
-    previous reviewed head, and the anchor of each root already published
-    (REV-2).
+    that ``decided()`` gives, which holds the review as the read after
+    publication shows it, as the forge answered its publication, or as
+    ``--resume`` found it, decides the pass, the previous reviewed head,
+    and the anchor of each root already published (REV-2).
     """
     def compute() -> dict[str, object]:
         state = decided()
@@ -1129,14 +1129,17 @@ def post_review(
         """The state that decides the outcome (docs/events.md).
 
         The read after publication decides, or the read before it when
-        that read failed or was never made. Each review this run wrote, a
-        draft it submitted and the review it published, is in that read as
-        the forge answered the write: in place of the draft that the read
+        that read failed or was never made; a Git error that read took for
+        "not an ancestor" makes the outcome ``null`` (REV-10). Each review
+        this run wrote, a draft it submitted and the review it published,
+        is in that read: as the read after publication shows it, or else as
+        the forge answered the write, in place of the draft that the read
         before publication lists, or added where the read does not list it
-        yet, and the state is derived again. A read after publication that
-        shows one as a draft although the forge answered it as submitted
-        makes the outcome ``null``: it cannot tell a read that lags behind
-        the write from a write the forge did not keep.
+        yet, and the state is derived again. The outcome is ``null`` when
+        the read after publication shows one as a draft although the forge
+        answered it as submitted, since that read cannot tell a read that
+        lags behind the write from a write the forge did not keep, and when
+        an answer that decides shows a draft.
 
         Derived again from a snapshot already read and a base already
         resolved: no forge read and no fetch, which ``state_for`` would
@@ -1150,6 +1153,9 @@ def post_review(
         else:
             read, derived, failures = (
                 basis["later"], basis["current"], basis["failed"])
+        if failures:
+            # That read took a Git error for "not an ancestor" (REV-10).
+            raise OutcomeFailure(failures[0])
         reviews = list(read.reviews)
         written = [*basis["submitted"]]
         if basis["published"] is not None:
@@ -1157,19 +1163,22 @@ def post_review(
         for review in written:
             at = next((index for index, listed in enumerate(reviews)
                        if listed.evidence.id == review.evidence.id), None)
+            if at is not None and read is not snapshot:
+                if (reviews[at].state == ReviewState.PENDING
+                        and review.state != ReviewState.PENDING):
+                    raise OutcomeFailure(
+                        f"the read after publication shows review"
+                        f" {review.evidence.id} as a draft")
+                continue  # That read shows the write.
+            if review.state == ReviewState.PENDING:
+                raise OutcomeFailure(
+                    f"the forge answered review {review.evidence.id}"
+                    f" as a draft")
             if at is None:
                 reviews.append(review)
-            elif read is snapshot:
+            else:
                 reviews[at] = review  # Read before the run submitted it.
-            elif (reviews[at].state == ReviewState.PENDING
-                  and review.state != ReviewState.PENDING):
-                raise OutcomeFailure(
-                    f"the read after publication shows review"
-                    f" {review.evidence.id} as a draft")
         if reviews == list(read.reviews):
-            if failures:
-                # That read took a Git error for "not an ancestor" (REV-10).
-                raise OutcomeFailure(failures[0])
             return derived
         return derive(
             replace(read, reviews=tuple(reviews)),

@@ -186,12 +186,13 @@ before that line existed. `budget` comes from its header.
   reads. They are those of the read after publication, or, when that read
   fails or the run ends before it, those read before publication. Each
   review the run wrote, a stranded draft it submitted before publishing and
-  the review it published, is among them as the forge answered the write:
-  in place of the draft that the read before publication lists, or added
-  where the read does not list it yet. So a stranded draft that the run
-  submitted counts as an earlier review. For `--resume`, it is the latest
-  one before the resumed review. For `--resume`, `blocking`, `optional`, and
-  `pass` also describe the resumed review.
+  the review it published, is among them: as the read after publication
+  shows it, or else as the forge answered the write, in place of the draft
+  that the read before publication lists, or added where the read does not
+  list it yet. So a stranded draft that the run submitted counts as an
+  earlier review. For `--resume`, it is the latest one before the resumed
+  review. For `--resume`, `blocking`, `optional`, and `pass` also describe
+  the resumed review.
 - **A review that does not count.** When the reviews that decide do not
   accept the review as a tagged review, as `status` would not, it has no
   pass and the outcome is `null`, as for an approval with an unsettled
@@ -200,7 +201,8 @@ before that line existed. `budget` comes from its header.
   the review or a draft it submitted, as a draft although the forge
   answered it as submitted, as for a review GitHub stored as a draft: that
   read cannot tell a read that lags behind the write from a write the forge
-  did not keep.
+  did not keep. It is `null` too when the forge's answer to a draft's
+  submission still shows a draft and that answer decides.
 - **Line counts.** `diff_lines` and `diff_lines_since_previous` sum the
   added and deleted lines of `git diff --numstat` with the rename detection
   that anchor validation uses. A binary file counts `0`.
@@ -241,14 +243,16 @@ before that line existed. `budget` comes from its header.
   ancestry checks of the reviews that decide, in the command's own reads
   and in their rebuild, where a review that a failed check leaves out would
   otherwise change `pass`. The command's own reads still leave that review
-  out, as `status` does. The checks of a `fixed` disposition's SHA decide
-  only whether that disposition stands, never which reviews count, so Git
-  exiting with an error in one, as for a SHA that no local object holds,
-  changes nothing. Git that cannot start or times out there changes the
-  read as it changes `status`. Either the read fails, and a failed read
-  after publication leaves the decision to the reads before publication,
-  or it leaves out the approval the check was for, and the outcome is
-  `null`. The rebuild answers those checks without Git.
+  out, as `status` does. An error in the read that decides gives `null`
+  also when the reviews the run wrote are added to that read and the
+  rebuild answers that check again. The checks of a `fixed` disposition's
+  SHA decide only whether that disposition stands, never which reviews
+  count, so Git exiting with an error in one, as for a SHA that no local
+  object holds, changes nothing. Git that cannot start or times out there
+  changes the read as it changes `status`. Either the read fails, and a
+  failed read after publication leaves the decision to the reads before
+  publication, or it leaves out the approval the check was for, and the
+  outcome is `null`. The rebuild answers those checks without Git.
 
 ### Reviewer configuration
 

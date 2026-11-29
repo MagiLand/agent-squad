@@ -1129,7 +1129,9 @@ if parts[5] == "reviews":
     if parts[7:] == ["events"]:
         review["state"] = "COMMENTED"
         review["submitted_at"] = record("")["created_at"]
-        output(review)
+        # submit_answer_fields replaces fields of the submitted draft in the
+        # answer alone, as answer_fields does for a write's answer (#184).
+        output({**review, **settings.get("submit_answer_fields", {})})
     if parts[7:] == ["comments"]:
         comments = [
             dict(c, line=None, start_line=None, side=None)
