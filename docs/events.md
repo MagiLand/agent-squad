@@ -253,7 +253,8 @@ before that line existed. `budget` comes from its header.
   changes the read as it changes `status`. Either the read fails, and a
   failed read after publication leaves the decision to the reads before
   publication, or it leaves out the approval the check was for, and the
-  outcome is `null`. The rebuild answers those checks without Git.
+  outcome is `null` when that read is the one that decides. The rebuild
+  answers those checks without Git.
 
 ### Reviewer configuration
 

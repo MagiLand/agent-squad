@@ -103,13 +103,13 @@ def is_ancestor(
     root: Path, earlier: str, later: str, *, local: bool = False,
     failures: list[str] | None = None, exits: bool = True,
 ) -> bool:
-    """Whether ``earlier`` is an ancestor of ``later``; a failure is a no.
+    """Whether ``earlier`` is an ancestor of ``later``.
 
-    ``failures``, when given, collects each failure that is not a "not an
-    ancestor" answer: the error that Git raises when it cannot start or
-    times out, and, unless ``exits`` is false, an exit other than 0 and 1.
-    The answer and the error are unchanged; an outcome only learns that a
-    no was not an answer (#184).
+    Any exit other than 0 is a no, and Git that cannot start or times out
+    raises its error. ``failures``, when given, collects each failure that
+    is not a "not an ancestor" answer: that error, and, unless ``exits`` is
+    false, an exit other than 0 and 1. The answer and the error are
+    unchanged; an outcome only learns that a no was not an answer (#184).
     """
     try:
         code = run_git(
