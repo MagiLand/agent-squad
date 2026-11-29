@@ -1061,6 +1061,19 @@ class OutcomeTests:
                 if code == 1:
                     self.assertIn("invalid agent state", result["error"])
                 f.cli("reviewer", "close", "--pr", "1")
+        f.herdr_settings(start_answer_fields={})
+        # An answer whose agent is not an object names no Reviewer: launch
+        # fails with exit 1, as before, and records no outcome.
+        for agent in ("text", None, []):
+            with self.subTest(agent=agent):
+                f.herdr_settings(start_answer_agent={"value": agent})
+                result = f.cli("reviewer", "launch", "--pr", "1",
+                               expected=1)
+                self.assertIn("Herdr response has no agent object",
+                              result["error"])
+                self.assertIsNone(self.last("reviewer", "launch", 1))
+                f.herdr_settings(start_answer_agent=None)
+                f.cli("reviewer", "close", "--pr", "1")
 
     def test_a_git_error_is_no_ancestry_answer(self) -> None:
         f = self.f

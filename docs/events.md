@@ -142,9 +142,10 @@ A run whose write cannot be confirmed has `outcome: null`: one interrupted
 before the forge answered, and one whose answer or read-back shows
 something else, such as a review GitHub or Forgejo kept as a draft, a
 review request that Forgejo's read-back shows in the review's place, a
-reply in another thread, or a Reviewer start whose answer names another
-name, agent, directory, workspace, pane, or terminal than those requested.
-Its exit code and output stay what they would otherwise be.
+reply in another thread, or a Reviewer start whose answer holds no agent
+object or names another name, agent, directory, workspace, pane, or
+terminal than those requested. Its exit code and output stay what they
+would otherwise be.
 
 Each outcome has exactly these keys, in this order:
 
@@ -357,11 +358,12 @@ and then every argument up to the next one that looks like an option.
   latest `reviewer launch` event with an outcome for the same `project` and
   `pr` before it. A launch refused or failed before Herdr started the
   Reviewer has `outcome: null` and starts no pass. A launch whose start
-  answer names another name, agent, directory, workspace, pane, or terminal
-  than those requested has `outcome: null` too (exit code `3`), although
-  Herdr may have started a Reviewer. If a `reviewer adopt` takes that
-  Reviewer over, this rule counts its review under the earlier launch; to
-  keep that pass separate, start it at the `reviewer adopt` event instead.
+  answer holds no agent object, or names another name, agent, directory,
+  workspace, pane, or terminal than those requested, has `outcome: null`
+  too, although Herdr may have started a Reviewer. If a `reviewer adopt`
+  takes that Reviewer over, this rule counts its review under the latest
+  earlier launch with an outcome, or under none; to keep that pass
+  separate, start it at the `reviewer adopt` event instead.
   Pass duration and loop time follow from the `time` of the `reviewer
   launch`, `review post`, and `handoff` events of the same PR.
 - **Reviewer rules.** To match a `reviewer_skill` value to a commit of this

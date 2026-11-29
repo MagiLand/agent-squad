@@ -364,9 +364,12 @@ elif args[:2] == ["agent", "start"]:
         failure("timeout", "timed out waiting for agent startup")
     value["launch_pending"] = False
     # start_answer_fields replaces fields of the started agent in the answer
-    # alone, so it names another Reviewer than the one started (#184).
-    response("agent_started", argv=args,
-             agent={**value, **settings.get("start_answer_fields", {})})
+    # alone, so it names another Reviewer than the one started (#184);
+    # start_answer_agent = {"value": v} answers with v as the agent.
+    agent = {**value, **settings.get("start_answer_fields", {})}
+    if settings.get("start_answer_agent"):
+        agent = settings["start_answer_agent"]["value"]
+    response("agent_started", argv=args, agent=agent)
 elif args[:2] == ["agent", "prompt"]:
     if settings.get("prompt_failure"):
         failure("prompt_failed", "fixture prompt failed")
