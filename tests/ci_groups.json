@@ -2,7 +2,6 @@
   "doctor": [
     "tests/integration/test_doctor.py",
     "tests/integration/test_forgejo_init_doctor.py",
-    "tests/integration/test_events.py",
     "tests/integration/test_pr_hold_label.py",
     "tests/integration/test_forgejo_paging.py",
     "tests/integration/test_forge_merged_cleanup.py"
@@ -19,7 +18,8 @@
     "tests/integration/test_failed_job_logs.py"
   ],
   "smoke": [
-    "tests/integration/test_smoke_workflow.py"
+    "tests/integration/test_smoke_workflow.py",
+    "tests/integration/test_events.py"
   ],
   "rest": [
     "tests/unit/test_anchors.py",

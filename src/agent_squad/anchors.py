@@ -4,13 +4,26 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import subprocess
 
 from .forge import Anchor
-from .initialization import AgentSquadError, git_output
+from .initialization import AgentSquadError, git_output, local_git_environment
+
+# How Git draws a difference, fixed for an outcome's measures so that the
+# same two commits give the same counts whatever diff.algorithm,
+# diff.indentHeuristic or diff.submodule says (docs/events.md). The anchor
+# check keeps the repository's own settings for all three.
+MEASURE_OPTIONS = (
+    "--diff-algorithm=myers", "--indent-heuristic", "--submodule=short",
+)
 
 
-def unquote_path(value: str) -> str:
-    """Decode Git's quoted UTF-8 paths, including octal byte escapes."""
+def unquote_path(value: str, errors: str = "strict") -> str:
+    """Decode Git's quoted UTF-8 paths, including octal byte escapes.
+
+    ``errors`` is the decoding's: ``surrogateescape`` keeps the bytes of a
+    path that is not UTF-8 as escapes that no path read as UTF-8 equals.
+    """
     if not value.startswith('"'):
         return value
     raw = bytearray()
@@ -40,10 +53,16 @@ def unquote_path(value: str) -> str:
                     }[char]
                 )
         index += 1
-    return raw.decode("utf-8")
+    return raw.decode("utf-8", errors)
 
 
-def parse_diff(diff: str) -> dict[str, set[int]]:
+def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
+    """Map each head-side path to its right-side lines.
+
+    With ``measure``, for an outcome, only ``+`` lines count, and a path
+    that is not UTF-8 is kept with its bytes escaped instead of failing:
+    anchor validation refuses such a path, so no finding is on it.
+    """
     result: dict[str, set[int]] = {}
     path = None
     line_number = 0
@@ -54,7 +73,9 @@ def parse_diff(diff: str) -> dict[str, set[int]]:
             remaining = 0
         elif remaining:
             if line.startswith((" ", "+")):
-                if path is not None:
+                if path is not None and (
+                    not measure or line.startswith("+")
+                ):
                     result[path].add(line_number)
                 line_number += 1
                 remaining -= 1
@@ -63,7 +84,15 @@ def parse_diff(diff: str) -> dict[str, set[int]]:
             else:
                 raise AgentSquadError("invalid unified diff hunk")
         elif line.startswith("+++ "):
-            value = unquote_path(line[4:])
+            header = line[4:]
+            if measure and header.endswith("\t"):
+                # Git ends the header with a tab when the name, quoted or
+                # not, holds a space; a name holding a tab is always quoted
+                # (REV-16). Anchor validation keeps its own reading (#186).
+                header = header[:-1]
+            value = unquote_path(
+                header, "surrogateescape" if measure else "strict"
+            )
             path = None if value == "/dev/null" else value.removeprefix("b/")
             if path is not None:
                 result.setdefault(path, set())
@@ -74,6 +103,28 @@ def parse_diff(diff: str) -> dict[str, set[int]]:
             line_number = int(match[1])
             remaining = int(match[2]) if match[2] is not None else 1
     return result
+
+
+def patch_output(root: Path, *arguments: str, local: bool = False) -> str:
+    """Git's output, decoded without universal newlines (REV-7).
+
+    Only LF separates the lines of a patch; a carriage return inside a
+    source line stays part of it. A Git failure raises. With ``local`` Git
+    never fetches a missing object, so a measure makes no remote read.
+    """
+    try:
+        result = subprocess.run(
+            ["git", *arguments], cwd=root, shell=False, capture_output=True,
+            timeout=45, env=local_git_environment() if local else None,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
+    if result.returncode:
+        raise AgentSquadError(
+            result.stderr.decode("utf-8", "replace").strip()
+            or f"git exited {result.returncode}"
+        )
+    return result.stdout.decode("utf-8", "replace").rstrip("\n")
 
 
 def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
@@ -95,6 +146,65 @@ def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
             "--",
         )
     )
+
+
+def changed_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
+    """Lines added or changed on the head side, for an outcome's measures.
+
+    The patch has no context, is drawn with ``MEASURE_OPTIONS`` from local
+    objects only, and keeps its shape whatever the repository sets: a
+    blank context line keeps its space prefix, and hunks are joined only
+    by ``--unified``. Anchor validation keeps the repository's settings.
+    """
+    return parse_diff(
+        patch_output(
+            root,
+            "-c",
+            "core.quotePath=true",
+            "-c",
+            "diff.suppressBlankEmpty=false",
+            "-c",
+            "diff.interHunkContext=0",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            *MEASURE_OPTIONS,
+            "--unified=0",
+            "--find-renames",
+            base,
+            head,
+            "--",
+            local=True,
+        ),
+        measure=True,
+    )
+
+
+def changed_line_count(root: Path, base: str, head: str) -> int:
+    """Added plus deleted lines, as the anchor diff finds renames.
+
+    ``--numstat`` reports a binary file as ``-`` twice, which counts 0.
+    With ``-z`` each record ends at a NUL, so no character a path may hold
+    splits one (REV-3); a rename's record has an empty path followed by
+    its source and destination.
+    """
+    fields = iter(patch_output(
+        root, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+        *MEASURE_OPTIONS, "--numstat", "-z", "--find-renames", base, head,
+        "--", local=True,
+    ).split("\0"))
+    total = 0
+    for record in fields:
+        if not record:
+            continue  # The empty field after the final NUL.
+        added, deleted, path = record.split("\t", 2)
+        if not path:
+            next(fields), next(fields)
+        total += sum(int(count) for count in (added, deleted) if count != "-")
+    return total
 
 
 def validate_anchor(anchor: Anchor, lines: dict[str, set[int]]) -> None:

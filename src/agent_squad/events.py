@@ -7,12 +7,13 @@ for any decision. ``docs/events.md`` is the committed schema.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import time
 from typing import TYPE_CHECKING
@@ -23,11 +24,113 @@ from . import __version__
 if TYPE_CHECKING:
     from .initialization import ForgeConfiguration
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 FIELDS = (
     "schema_version", "id", "time", "tool_version", "project", "forge",
     "group", "command", "role", "pr", "issue", "exit_code", "duration_ms",
+    "outcome",
 )
+# The commands that describe what their write did, and the keys, in order,
+# of each one's outcome (docs/events.md).
+OUTCOME_FIELDS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("review", "post"): (
+        "verdict", "blocking", "optional", "pass", "resumed", "diff_lines",
+        "diff_lines_since_previous", "findings_on_changed_lines",
+    ),
+    ("thread", "reply"): ("disposition", "verification", "rejection"),
+    ("decision", "post"): (
+        "kind", "merge_instruction", "recommendation", "budget",
+        "task_amended", "reused",
+    ),
+    ("stop", "post"): ("reason",),
+    ("reviewer", "launch"): (
+        "reviewer_kind", "model", "effort", "reviewer_skill",
+    ),
+}
+# The only argument values the store holds: a model or an effort level
+# named in reviewer.start_args, and only in this form.
+SETTING_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}")
+# Per Reviewer kind and setting: the options naming it, and the Codex
+# configuration key a -c or --config value names it with.
+SETTING_OPTIONS = {
+    "claude": {"model": ("--model",), "effort": ("--effort",)},
+    "codex": {"model": ("--model", "-m"), "effort": ()},
+}
+CONFIG_KEYS = {"model": "model", "effort": "model_reasoning_effort"}
+CONFIG_OPTIONS = ("-c", "--config")
+# The harness versions whose --help the option lists below were read from.
+HARNESS_VERSIONS = {"claude": "2.1.332", "codex": "0.172.0"}
+# Per Reviewer kind: every option its harness's --help lists for the
+# top-level command, by the arguments it takes, so that the value of one
+# option is never read as another option (REV-9). "exit" holds the help
+# and version options, after which the harness starts no session.
+# docs/events.md repeats the lists. A row that gives an option fewer
+# arguments than the harness does, such as a value-taking option under
+# "flag" or "optional", lets the option's value be read as a setting; one
+# that gives it more lets the next option's value be read as one.
+HARNESS_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
+    "claude": {
+        "flag": (
+            "--allow-dangerously-skip-permissions", "--ax-screen-reader",
+            "--bg", "--background", "--bare", "--brief", "--chrome", "-c",
+            "--continue", "--dangerously-skip-permissions", "--desktop",
+            "--disable-slash-commands",
+            "--exclude-dynamic-system-prompt-sections", "--fork-session",
+            "--forward-subagent-text", "--ide",
+            "--include-hook-events", "--include-partial-messages",
+            "--no-chrome", "--no-session-persistence", "-p", "--print",
+            "--replay-user-messages", "--restricted", "--safe-mode",
+            "--strict-mcp-config", "--tmux", "--verbose",
+        ),
+        "exit": ("-h", "--help", "-v", "--version"),
+        "value": (
+            "--agent", "--agents", "--append-system-prompt", "--autocompact",
+            "--debug-file", "--effort", "--environment", "--fallback-model",
+            "--input-format", "--json-schema", "--max-budget-usd", "--model",
+            "-n", "--name", "--output-format", "--permission-mode",
+            "--permission-prompts", "--plugin-dir", "--plugin-url",
+            "--remote-control-session-name-prefix", "--session-id",
+            "--setting-sources", "--settings", "--system-prompt",
+            "--system-prompt-snapshot",
+        ),
+        "optional": (
+            "--cloud", "-d", "--debug", "--from-pr", "--prompt-suggestions",
+            "--remote-control", "-r", "--resume", "--teleport", "-w",
+            "--worktree",
+        ),
+        "variadic": (
+            "--add-dir", "--allowedTools", "--allowed-tools", "--betas",
+            "--disallowedTools", "--disallowed-tools", "--file",
+            "--mcp-config", "--tools",
+        ),
+    },
+    "codex": {
+        "flag": (
+            "--strict-config", "--oss", "--approve-for-me",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--dangerously-bypass-hook-trust", "--worktree", "--search",
+            "--no-alt-screen", "--no-daemon",
+        ),
+        "exit": ("-h", "--help", "-V", "--version"),
+        "value": (
+            "-c", "--config", "--enable", "--disable", "--remote",
+            "--remote-auth-token-env", "-m", "--model", "--local-provider",
+            "-p", "--profile", "-s", "--sandbox", "-C", "--cd", "--add-dir",
+            "-a", "--ask-for-approval",
+        ),
+        "variadic": ("-i", "--image"),
+    },
+}
+# The values a flag takes joined with "=", which --help documents: Claude
+# Code's --tmux=classic (REV-17). A flag with any other joined value is
+# not understood.
+FLAG_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
+    "claude": {"--tmux": ("classic",)}, "codex": {},
+}
+# Arguments a harness acts on wherever they stand, before it reads its
+# options: with --handle-uri, Claude Code handles a URI instead of starting
+# a session.
+INTERCEPTED = {"claude": ("--handle-uri",), "codex": ()}
 DISABLE_VARIABLE = "AGENT_SQUAD_EVENTS"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 FILE_FLAGS = (
@@ -35,8 +138,12 @@ FILE_FLAGS = (
     | os.O_CLOEXEC
 )
 
+Outcome = Callable[[], dict[str, object]]
+
 # The forge part of the configuration the current run read, if any.
 _observed: ForgeConfiguration | None = None
+# What the run's write did, computed only when the event is recorded.
+_outcome: Outcome | None = None
 
 
 def observe(forge: ForgeConfiguration) -> None:
@@ -45,9 +152,194 @@ def observe(forge: ForgeConfiguration) -> None:
     _observed = forge
 
 
+def outcome(compute: Outcome) -> None:
+    """Hand the recorder what this run's write did, once the write happened.
+
+    ``compute`` runs only when the event is recorded, so a run with
+    recording disabled computes nothing, and an error in it records
+    ``outcome: null`` without changing the command.
+    """
+    global _outcome
+    _outcome = compute
+
+
 def forget() -> None:
-    global _observed
+    global _observed, _outcome
     _observed = None
+    _outcome = None
+
+
+def computed_outcome(
+    group: str | None, command: str | None
+) -> dict[str, object] | None:
+    """Return the documented outcome, or None on any error or mismatch."""
+    fields = OUTCOME_FIELDS.get((group, command))
+    if _outcome is None or fields is None:
+        return None
+    try:
+        value = _outcome()
+    except (Exception, KeyboardInterrupt):
+        # A Ctrl-C here comes after the command finished: the run keeps
+        # its exit code and output, as it would without recording.
+        return None
+    if not isinstance(value, dict) or tuple(value) != fields or any(
+        item is not None and type(item) not in (bool, int, str)
+        for item in value.values()
+    ):
+        return None
+    return value
+
+
+def named_settings(
+    kind: str, start_args: tuple[str, ...]
+) -> dict[str, str | None]:
+    """Read the model and the effort level from the Reviewer's arguments.
+
+    The arguments are read once, left to right, as the harness reads them:
+    an option of ``HARNESS_OPTIONS`` takes the arguments its row says, so
+    its value is never read as a setting, and ``--`` ends the options
+    (REV-1, REV-9). A value joined to a Codex short option that takes one,
+    as in ``-C.``, is that option's whole value, as Codex reads it, except
+    for ``-m`` and ``-c`` (REV-19). Only the documented forms name a
+    setting. One named
+    more than once, or with a value that fails ``SETTING_VALUE``, is None.
+    Both are None for these arguments, after which the harness starts no
+    session: a help or version option, an ``INTERCEPTED`` argument, or an
+    option that needs a value and gets none. The harness's other refusals,
+    such as a value outside an option's choices, are not detected. Both
+    are also None when any argument before ``--`` is not understood: an
+    option the table lacks, another spelling, or a positional argument. A
+    profile or settings file is never read.
+    """
+    nothing: dict[str, str | None] = {"model": None, "effort": None}
+    table = HARNESS_OPTIONS.get(kind)
+    if table is None or any(
+        token in INTERCEPTED[kind] for token in start_args
+    ):
+        return nothing
+    takes = {name: arity for arity, names in table.items() for name in names}
+    names = {
+        option: setting
+        for setting, options in SETTING_OPTIONS[kind].items()
+        for option in options
+    }
+    found: dict[str, list[str | None]] = {"model": [], "effort": []}
+    tokens = list(start_args)
+
+    def dashed(index: int) -> bool:
+        """Whether the argument looks like an option: ``--`` does, ``-``
+        alone does not."""
+        return len(tokens[index]) > 1 and tokens[index].startswith("-")
+
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "--":
+            break
+        name, joined, attached = token.partition("=")
+        if not (joined and name.startswith("--")):
+            name, attached = token, None
+            if kind == "codex" and len(token) > 2 and (
+                takes.get(token[:2]) in ("value", "variadic")
+                and token[:2] not in names
+                and token[:2] not in CONFIG_OPTIONS
+            ):
+                # Codex reads -C. and -pfast as -C "." and -p "fast", and a
+                # value joined with "=" too (REV-19). Joined to -m or -c, a
+                # value is another spelling, which is not understood.
+                name, attached = token[:2], token[2:]
+        arity = takes.get(name)
+        if arity in (None, "exit") or (
+            arity == "flag" and attached is not None
+            and attached not in FLAG_VALUES[kind].get(name, ())
+        ):
+            return nothing
+        value = attached
+        if attached is not None:
+            pass  # A joined value is the option's whole value.
+        elif arity in ("value", "variadic"):
+            # Claude Code takes the next argument whatever it looks like,
+            # "--" included. Codex never takes one that looks like an
+            # option: it reads it as one, and refuses to start, as either
+            # harness does when the value is missing.
+            if index == len(tokens) or (kind == "codex" and dashed(index)):
+                return nothing
+            value = tokens[index]
+            index += 1
+            while arity == "variadic" and index < len(tokens) and (
+                not dashed(index)
+            ):
+                index += 1
+        elif arity == "optional" and index < len(tokens) and (
+            not dashed(index)
+        ):
+            index += 1
+        if name in names:
+            found[names[name]].append(value)
+        elif kind == "codex" and name in CONFIG_OPTIONS and value is not None:
+            key, _, text = value.partition("=")
+            for setting, wanted in CONFIG_KEYS.items():
+                if key.strip() != wanted:
+                    continue
+                if attached is not None or key != wanted:
+                    found[setting].append(None)  # Another spelling.
+                    continue
+                if len(text) >= 2 and text[0] == text[-1] and (
+                    text[0] in "'\""
+                ):
+                    text = text[1:-1]
+                found[setting].append(text)
+    return {
+        setting: (
+            values[0] if len(values) == 1 and values[0] is not None
+            and SETTING_VALUE.fullmatch(values[0]) else None
+        )
+        for setting, values in found.items()
+    }
+
+
+def skill_digest(path: Path) -> str | None:
+    """Fingerprint a regular file, or None when it cannot be read."""
+    try:
+        # O_NONBLOCK keeps a FIFO at the path from blocking the command.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        digest = hashlib.sha256()
+        while chunk := os.read(descriptor, 1 << 16):
+            digest.update(chunk)
+        return digest.hexdigest()[:16]
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def launch_outcome(kind: str, start_args: tuple[str, ...]) -> Outcome:
+    """The Reviewer's configuration, for a run whose Reviewer started."""
+    kind = str(kind)  # The configuration's StrEnum, as its plain word.
+
+    def compute() -> dict[str, object]:
+        try:
+            home = Path.home()
+        except (OSError, RuntimeError):
+            skill = None
+        else:
+            skill = skill_digest(
+                home / ".agents/skills/squad-reviewer/SKILL.md"
+            )
+        settings = named_settings(kind, start_args)
+        return {
+            "reviewer_kind": kind,
+            "model": settings["model"],
+            "effort": settings["effort"],
+            "reviewer_skill": skill,
+        }
+    return compute
 
 
 def disabled(environ: Mapping[str, str]) -> bool:
@@ -164,6 +456,8 @@ def run_event(
         "issue": issue,
         "exit_code": exit_code,
         "duration_ms": round((time.monotonic() - started) * 1000),
+        # Last, so computing it never counts toward the run's duration.
+        "outcome": computed_outcome(group, command),
     }
 
 
@@ -175,7 +469,13 @@ def record(
     started: float,
     environ: Mapping[str, str] = os.environ,
 ) -> None:
-    """Append the run's event; any failure leaves the command unchanged."""
+    """Append the run's event; any failure leaves the command unchanged.
+
+    A Ctrl-C while recording also leaves it unchanged, since the command
+    has already finished. Recording never writes to or flushes standard
+    output or standard error: waiting there for a slow reader would bring
+    that wait, and a Ctrl-C during it, into the recording.
+    """
     try:
         if disabled(environ):
             return
@@ -187,7 +487,7 @@ def record(
             os.write(descriptor, line)
         finally:
             os.close(descriptor)
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         pass
 
 

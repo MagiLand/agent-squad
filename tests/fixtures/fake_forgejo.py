@@ -307,6 +307,10 @@ class Handler(BaseHTTPRequestHandler):
         settings = model.get("settings", {})
         if settings.get("redirect_to"):
             return 302, {"message": "redirect refused"}
+        # fail_read_after_write: the first read after an accepted review or
+        # review comment fails, as a dropped connection would (#184 REV-5).
+        if self.command == "GET" and settings.pop("fail_next_read", False):
+            return 503, {"message": "injected read-back failure"}
         parsed = urlsplit(self.path)
         api_prefix = self.server.path_prefix + "/api/v1"
         if not parsed.path.startswith(api_prefix + "/"):
@@ -317,6 +321,15 @@ class Handler(BaseHTTPRequestHandler):
         ]
         query = parse_qs(parsed.query)
         account = (auth or "").removeprefix("token fake-token-")
+        # settings["fail_snapshot_read"] = n fails the n-th read of a pull
+        # request itself, which begins each snapshot, counted from
+        # settings["snapshot_reads"] (#184 REV-8).
+        if (self.command == "GET" and len(parts) == 5
+                and parts[0] == "repos" and parts[3] == "pulls"):
+            settings["snapshot_reads"] = settings.get("snapshot_reads", 0) + 1
+            if settings["snapshot_reads"] == settings.get(
+                    "fail_snapshot_read"):
+                return 503, {"message": "injected snapshot read failure"}
         if parts == ["version"]:
             return 200, {"version": settings.get("version", "16.0.3")}
         if (
@@ -417,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
                 if target is None:
                     return 404, {"message": "issue not found"}
                 if self.command == "POST":
+                    if settings.get("fail_comment"):
+                        return 503, {"message": "injected comment failure"}
                     note = body["body"].startswith(
                         "AGENT_SQUAD/0.5.0 NOTE ")
                     if note and issue is not None and pr is not None:
@@ -547,11 +562,28 @@ class Handler(BaseHTTPRequestHandler):
                     return 503, {
                         "message": f"review {row['id']} stored; interrupted",
                     }
+                if settings.get("fail_read_after_write"):
+                    settings["fail_next_read"] = True
                 return 200, review_wire(row)
             rows = [
                 review_wire(r) for r in reviews
                 if r["state"] != "PENDING" or r["user"]["login"] == account
             ]
+            # settings["lag_snapshot_read"] = {"read": n, "since": k} leaves
+            # the reviews added since the k-th snapshot read, by default the
+            # one before the n-th, out of the review list of the n-th,
+            # counted as for fail_snapshot_read, as a read that lags behind
+            # a write would (#184). settings["lagged"] lists them.
+            lag = settings.get("lag_snapshot_read")
+            if lag:
+                seen = settings.setdefault("seen_reviews", {})
+                reads = settings.get("snapshot_reads", 0)
+                seen[str(reads)] = [row["id"] for row in rows]
+                before = seen.get(str(lag.get("since", lag["read"] - 1)))
+                if reads == lag["read"] and before is not None:
+                    settings["lagged"] = [
+                        row["id"] for row in rows if row["id"] not in before]
+                    rows = [row for row in rows if row["id"] in before]
             if settings.get("request_review_rows"):
                 rows.insert(
                     0, recording("015-setup-requested-reviews.json")[0],
@@ -592,6 +624,8 @@ class Handler(BaseHTTPRequestHandler):
                     row["diff_hunk"] = ""
                 if not settings.get("drop_root"):
                     pr.setdefault("comments", []).append(row)
+                if settings.get("fail_read_after_write"):
+                    settings["fail_next_read"] = True
                 return 200, comment_wire(row, pr, settings)
             rows = [comment_wire(c, pr, settings)
                     for c in pr.get("comments", [])

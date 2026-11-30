@@ -9,7 +9,14 @@ import re
 import time
 from typing import TypeVar
 
-from .anchors import Anchor, commentable_lines, validate_anchor
+from . import events
+from .anchors import (
+    Anchor,
+    changed_line_count,
+    changed_lines,
+    commentable_lines,
+    validate_anchor,
+)
 from .conventions import (
     DECISION_RECORD,
     GENERAL_KINDS,
@@ -880,6 +887,91 @@ def compose_review(
     return body
 
 
+def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
+    """Like ``is_ancestor``, for an outcome: it never fetches a missing
+    object, and only exit 1 means "not an ancestor", so a Git error gives
+    ``outcome: null`` rather than a wrong count (REV-3)."""
+    code = run_git(
+        root, "merge-base", "--is-ancestor", earlier, later, local=True
+    ).returncode
+    if code not in (0, 1):
+        raise AgentSquadError(f"git merge-base failed with exit {code}")
+    return code == 0
+
+
+def review_outcome(
+    root: Path,
+    base: str,
+    head: str,
+    inputs: list[FindingInput],
+    ids: list[str],
+    resumed: bool,
+    basis: dict,
+) -> events.Outcome:
+    """Describe a published review; the diffs run only when recorded.
+
+    ``basis`` holds the review's ``id`` and ``state``, the state derived
+    from the command's latest read after publishing, or ``None`` when that
+    read failed (#184 decision 7). That state decides the verdict, the
+    findings by severity, the pass, the previous reviewed head, and the
+    anchor of each root it lists (REV-2, REV-15, REV-18). A root it does
+    not list counts at the anchor the run requested.
+    """
+    def compute() -> dict[str, object]:
+        state = basis["state"]
+        if state is None:
+            raise AgentSquadError("no read after publishing succeeded")
+        reviews = state["reviews"]
+        at = next(
+            (index for index, review in enumerate(reviews)
+             if review["id"] == basis["id"]),
+            None,
+        )
+        if at is None:
+            # Status skips a review that is not a tagged review too.
+            raise AgentSquadError("the read does not list the review")
+        roots = {
+            f["finding"]: f["anchor"] for f in state["findings"]
+            if f["finding"] in ids and f["root"] is not None
+            and f["anchor"] is not None and f["anchor"]["line"]
+        }
+        anchors = [
+            Anchor(
+                roots[fid]["path"], roots[fid]["line"],
+                roots[fid]["start_line"],
+            ) if fid in roots else item.anchor
+            for fid, item in zip(ids, inputs)
+        ]
+        previous = reviews[at - 1]["head"] if at else None
+        since = on_changed = None
+        if previous == head:
+            since = on_changed = 0
+        elif previous is not None and strictly_ancestor(root, previous, head):
+            since = changed_line_count(root, previous, head)
+            changed = changed_lines(root, previous, head)
+            on_changed = sum(
+                any(
+                    number in changed.get(anchor.path, ())
+                    for number in range(
+                        anchor.start_line or anchor.line, anchor.line + 1,
+                    )
+                )
+                for anchor in anchors
+            )
+        listed = reviews[at]["findings"]
+        return {
+            "verdict": reviews[at]["verdict"],
+            "blocking": sum(f["severity"] == "blocking" for f in listed),
+            "optional": sum(f["severity"] == "optional" for f in listed),
+            "pass": at + 1,
+            "resumed": resumed,
+            "diff_lines": changed_line_count(root, base, head),
+            "diff_lines_since_previous": since,
+            "findings_on_changed_lines": on_changed,
+        }
+    return compute
+
+
 def post_review(
     repository: Repository,
     forge: Forge,
@@ -943,6 +1035,14 @@ def post_review(
         start = allocate_id(snapshot)
         ids = [f"REV-{start + i}" for i in range(len(inputs))]
     complete_body = header + "\n\n" + compose_review(sections, inputs, ids)
+    # The outcome describes the review as the command's latest read after
+    # publishing shows it (#184 decision 7). ``state`` is derived from that
+    # read, and is ``None`` until it succeeds and while a later read is
+    # under way, so a read that fails gives ``outcome: null``.
+    basis: dict = {"id": None, "state": None}
+    outcome = review_outcome(
+        repository.root, base, head, inputs, ids, existing is not None, basis,
+    )
     if existing is None:
         if verdict == "approved" and (
             any(f.severity == "blocking" for f in inputs)
@@ -987,13 +1087,19 @@ def post_review(
         review = forge.post_review(number, publication)
         review_id = review.evidence.id
     else:
+        # Forgejo refuses here over a pending draft: no outcome (REV-4).
         forge.prepare_review(
             number, reviews=snapshot.reviews, discard_draft=discard_draft,
         )
         review_id = existing["id"]
+    # Published, or found by --resume: the event describes this review
+    # whatever follows, such as a root that cannot be posted.
+    basis["id"] = review_id
+    events.outcome(outcome)
     # Read after publication: partial success is recoverable by this exact
     # review ID.
     current = state_for(repository, forge.snapshot(number))
+    basis["state"] = current
     failed = []
     for fid, item in zip(ids, inputs):
         finding = find_finding(current, fid)
@@ -1014,7 +1120,11 @@ def post_review(
             f' {"; ".join(failed)}; use review post --resume {review_id} or'
             " thread open"
         )
+    # The read after posting the roots decides from here on, also when it
+    # fails, and holds the anchors the forge kept (REV-15).
+    basis["state"] = None
     final = state_for(repository, forge.snapshot(number))
+    basis["state"] = final
     missing = [fid for fid in ids if find_finding(final, fid)["unanchored"]]
     if missing:
         raise ForgeError(
@@ -1127,7 +1237,16 @@ def reply_thread(
                 "fixed SHA must name a local commit absent from the finding"
                 " opening head"
             )
-    return asdict(forge.reply(number, finding["root"]["id"], body))
+    reply = forge.reply(number, finding["root"]["id"], body)
+    events.outcome(lambda: {
+        "disposition": disposition,
+        "verification": verification,
+        "rejection": (
+            "not-pursued" if not_pursued
+            else "deferred" if deferred_to is not None else None
+        ),
+    })
+    return asdict(reply)
 
 
 def open_thread(
@@ -1195,6 +1314,16 @@ def refuse_kind_for_state(kind: str | None, state: dict) -> None:
             + ("the PR body has no valid ## Task" if task is None else
                "this PR's Task is the unreworded copy of its issue")
         )
+
+
+def record_value(value: str | None) -> str | None:
+    """A derived Decision record value as an outcome records it (REV-13).
+
+    ``derive`` names a decision without an accepted record line
+    ``unknown`` and a standing merge instruction ``merge-instruction``;
+    an outcome records ``null`` for both.
+    """
+    return None if value in ("unknown", "merge-instruction") else value
 
 
 def post_decision(
@@ -1281,6 +1410,26 @@ def post_decision(
             full_body += "\n\n" + task
         decision = asdict(forge.comment(number, full_body))
         reused = False
+
+    def outcome() -> dict:
+        # A reused decision is described as the forge holds it, not as this
+        # run asked: by its accepted Decision record line, and null without
+        # one (REV-13). Its header holds its budget. Only the recorder runs
+        # this, after the command (REV-20).
+        recorded = (
+            (record_value(latest["kind"]), latest["merge_directive"],
+             record_value(latest["recommendation"]), latest.get("budget"))
+            if reused else (kind, merge_instruction, recommendation, budget)
+        )
+        return {
+            "kind": recorded[0],
+            "merge_instruction": recorded[1],
+            "recommendation": recorded[2],
+            "budget": recorded[3],
+            "task_amended": task is not None,
+            "reused": reused,
+        }
+    events.outcome(outcome)
     if task is not None:
         try:
             # Re-read before mirroring so a newer report is retained.
@@ -1309,4 +1458,6 @@ def post_stop(
             "stop body must summarize the remaining problems without a"
             " protocol header"
         )
-    return asdict(forge.comment(number, header + "\n\n" + body.strip()))
+    comment = forge.comment(number, header + "\n\n" + body.strip())
+    events.outcome(lambda: {"reason": reason})
+    return asdict(comment)
