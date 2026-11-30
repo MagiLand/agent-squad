@@ -4,6 +4,7 @@ from agent_squad.skills import SKILL_NAMES, install, packaged_skill
 from agent_squad.initialization import AgentSquadError
 import os
 from pathlib import Path
+import re
 import tempfile
 import subprocess
 import sys
@@ -13,6 +14,27 @@ from unittest.mock import patch
 from tests._support import PROJECT_ROOT, SRC_ROOT, add_src_to_path
 
 add_src_to_path()
+
+
+def quote_runs(text: bytes) -> list[bytes]:
+    """Every quoted block, from a quoted line to the next blank line.
+
+    An unmarked line that directly follows a quoted line continues the
+    quoted paragraph in Markdown, so it belongs to the run. Text added
+    before a block, after it, or as such a continuation line therefore
+    makes the run differ (REV-4 of #182).
+    """
+    runs: list[bytes] = []
+    run: list[bytes] = []
+    for line in text.splitlines(keepends=True):
+        if run and not line.strip():
+            runs.append(b"".join(run))
+            run = []
+        elif run or line.lstrip().startswith(b">"):
+            run.append(line)
+    if run:
+        runs.append(b"".join(run))
+    return runs
 
 
 class SkillTests(unittest.TestCase):
@@ -140,35 +162,23 @@ class SkillTests(unittest.TestCase):
             (b"### 8.8 Asynchronous handoff discipline", "squad-implementer"),
             (b"6. **Non-blocking and optional findings [verbatim]:**",
              "squad-implementer"),
-            (b"6. **Severity and follow-up policy [verbatim]:**",
+            # Adapted since #182, and still packaged byte for byte.
+            (b"6. **Severity and follow-up policy [adapted]:**",
              "squad-reviewer"),
             (b"10. **Asynchronous handoff [verbatim]:**", "squad-reviewer"),
         ]
+        # Each block equals a whole quoted block of the skill, so extra
+        # quoted text before or after it fails.
         for marker, name in markers:
             with self.subTest(marker=marker):
-                lines = spec.split(marker, 1)[1].splitlines(keepends=True)
-                block = []
-                for line in lines:
-                    if line.lstrip().startswith(b">"):
-                        block.append(line)
-                    elif block:
-                        break
-                self.assertTrue(block)
-                self.assertIn(b"".join(block), packaged_skill(name))
+                block = quote_runs(spec.split(marker, 1)[1])[0]
+                self.assertIn(block, quote_runs(packaged_skill(name)))
         hold_sections = spec.split(b"   **Review before merge [verbatim]:**")
         self.assertEqual(len(hold_sections), 3)
         blocks = []
         for part, name in zip(hold_sections[1:], SKILL_NAMES):
-            lines = part.splitlines(keepends=True)
-            block = []
-            for line in lines:
-                if line.lstrip().startswith(b">"):
-                    block.append(line)
-                elif block:
-                    break
-            self.assertTrue(block)
-            blocks.append(b"".join(block))
-            self.assertIn(blocks[-1], packaged_skill(name))
+            blocks.append(quote_runs(part)[0])
+            self.assertIn(blocks[-1], quote_runs(packaged_skill(name)))
         self.assertEqual(blocks[0], blocks[1])
         for name in SKILL_NAMES:
             self.assertTrue(packaged_skill(name).startswith(
@@ -902,3 +912,303 @@ class IssueListSkillTests(unittest.TestCase):
             "limitation. ",
         )
         self.assertNotIn("issue list", allowance)
+
+
+class ReviewPassSkillTests(unittest.TestCase):
+    """#182: how criteria block, survey before proving, the fix review, the
+    required change, and the `design` prompt."""
+
+    # Item 1 of #182, the severity block's second paragraph.
+    CRITERION = (
+        "A finding that an acceptance criterion of the Task is unmet or not "
+        "enforced is a substantive actionable finding and is blocking; it is "
+        "never optional. Read each criterion against the inputs that the "
+        "documented operating conditions can produce, including forge "
+        "errors, interruptions, reruns, and concurrent changes, and against "
+        "any input the Task explicitly says must be handled. When a "
+        "criterion is broken only by input that a correctly working forge, "
+        "Git, or environment does not produce, or by an implausible value or "
+        "setting, the finding is blocking only when the effect reaches "
+        "credentials, secrets, tokens, or forge identities; lets untrusted "
+        "text reach a terminal, a shell, an interpreter, a query, a file "
+        "path, or a web page unescaped or unvalidated; changes what permits "
+        "a review, an approval, a decision, or a merge; or deletes or "
+        "irreversibly changes data, files, branches, or history. Otherwise "
+        "it is optional, and it names the criterion and the input."
+    )
+    # Item 3 of #182, shared by the Task-drafting rules.
+    DRAFTING = (
+        "criterion meant to cover input that a correctly working forge, Git, "
+        "or environment does not produce, such as malformed or hostile forge "
+        "data, or an implausible value or setting, says so explicitly"
+    )
+    READING = (
+        "the Reviewer reads it against the inputs that the documented "
+        "operating conditions can produce"
+    )
+
+    def setUp(self) -> None:
+        self.spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        spec = flat(self.spec_raw)
+        self.reviewer_raw = packaged_skill("squad-reviewer").decode()
+        self.reviewer = flat(self.reviewer_raw)
+        self.implementer = flat(packaged_skill("squad-implementer").decode())
+        self.spec_implementer = section(
+            spec, "### 12.2 `squad-implementer`: mandatory rules", "### 12.3")
+        self.spec_reviewer = section(
+            spec, "### 12.3 `squad-reviewer`: mandatory rules", "### 12.4")
+
+    def assert_in_order(self, rules: tuple[str, ...], text: str) -> None:
+        positions = []
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+                positions.append(text.index(rule))
+        self.assertEqual(positions, sorted(positions))
+
+    def test_criteria_are_read_against_the_operating_conditions(
+        self,
+    ) -> None:
+        line = "   > " + self.CRITERION + "\n"
+        old = ("   > A finding that an acceptance criterion of the Task is "
+               "unmet or not enforced is a substantive actionable finding "
+               "and is blocking; it is never optional.\n")
+        spec_rule = section(
+            self.spec_raw, "6. **Severity and follow-up policy [adapted]:**",
+            "7. **Publish [adapted].**")
+        skill_policy = section(
+            self.reviewer_raw, "## 6. Severity and follow-up policy", "## 7.")
+        for name, text in (("spec", spec_rule), ("skill", skill_policy)):
+            with self.subTest(source=name):
+                self.assertIn(line, text)
+                self.assertNotIn(old, text)
+        # The whole severity block, and the review-before-merge block after
+        # it, are the same byte for byte (REV-4).
+        spec_blocks = quote_runs(spec_rule.encode())
+        self.assertIn(line.encode(), spec_blocks[0])
+        self.assertEqual(quote_runs(skill_policy.encode()), spec_blocks)
+        self.assertNotIn("Severity and follow-up policy [verbatim]",
+                         self.spec_raw)
+
+    def test_both_review_policy_lists_are_in_the_skill_and_the_spec(
+        self,
+    ) -> None:
+        policy = section(self.spec_raw, "### 12.5 Review policy", "## 13.")
+        skill_policy = section(
+            self.reviewer_raw, "## 6. Severity and follow-up policy", "## 7.")
+        for heading, items in (
+            ("Blocking findings SHOULD be limited to:", 8),
+            ("Normally non-blocking:", 6),
+        ):
+            with self.subTest(heading=heading):
+                found = re.search(
+                    re.escape(heading) + r"\n\n((?:- [^\n]+\n)+)", policy)
+                self.assertIsNotNone(found)
+                self.assertEqual(found.group(1).count("\n"), items)
+                self.assertIn(found.group(0), skill_policy)
+        self.assertIn(
+            "the skill carries its lists of what blocking findings SHOULD be "
+            "limited to and what is normally non-blocking, worded as there "
+            "(#182)", self.spec_reviewer)
+
+    def test_the_reviewer_surveys_the_change_before_proving(self) -> None:
+        review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
+        # Both surveys come before any proof or verification (REV-1).
+        self.assert_in_order((
+            "Survey the change before you prove any finding or verify any "
+            "fix. Before writing any probe or trial fix, read the whole diff "
+            "and list candidate findings for every changed function, check, "
+            "and document section:",
+            "For each function or check with a candidate, also examine the "
+            "other kinds of failure that the Task and the repository's "
+            "specification make relevant: absent, empty, or malformed data; "
+            "boundary sizes; paged or partial reads; forge errors and "
+            "interruptions; reruns; text encoding and control characters; "
+            "and both forges when the change touches both adapters.",
+            "Look for the same defect at similar sites, such as the other "
+            "forge adapter, the other read path, or the other caller, and "
+            "raise one finding that names every site.",
+            "In every pass after the first, also review the fixes,",
+            "Only then verify the dispositions (section 4), prove the "
+            "candidates, trial-apply the suggestions, and publish them in one "
+            "review. Drop a candidate that a probe disproves.",
+        ), review)
+        verify = section(self.reviewer, "## 4. Verify dispositions", "## 5.")
+        self.assert_in_order((
+            "Verify only after the surveys of section 5: write no probe or "
+            "trial fix before them.",
+            "For every thread, blocking or optional,",
+        ), verify)
+        rule = section(self.spec_reviewer, "5. **Two-axis review",
+                       "6. **Severity")
+        self.assert_in_order((
+            "before writing any probe or trial fix, the Reviewer reads the "
+            "whole diff and lists candidate findings for every changed "
+            "function, check, and document section;",
+            "for each function or check with a candidate it also examines "
+            "the other kinds of failure that the Task and the repository's "
+            "specification make relevant: absent, empty, or malformed data; "
+            "boundary sizes; paged or partial reads; forge errors and "
+            "interruptions; reruns; text encoding and control characters; "
+            "and both forges when the change touches both adapters.",
+            "It looks for the same defect at similar sites, such as the other "
+            "forge adapter, the other read path, or the other caller, and "
+            "raises one finding that names every site.",
+            "**Fix review (#182),**",
+            "Only then does it verify the dispositions (rule 4), prove the "
+            "candidates, trial-apply the suggestions, and publish them in one "
+            "review; a candidate that a probe disproves is dropped.",
+        ), rule)
+        self.assert_in_order((
+            "Only after the surveys of rule 5, before which the Reviewer "
+            "writes no probe or trial fix (#182): for every thread, blocking "
+            "or optional,",
+            "before verifying a fix as `fixed`",
+        ), section(self.spec_reviewer, "4. **Verify dispositions",
+                   "5. **Two-axis review"))
+
+    def test_later_passes_review_the_fixes_since_the_previous_head(
+        self,
+    ) -> None:
+        review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
+        self.assert_in_order((
+            "In every pass after the first, also review the fixes, in "
+            "addition to the whole PR. The previous reviewed head is the "
+            "`head` of the latest tagged review in `reviews` of "
+            "`status --json`.",
+            "When that head is an ancestor of `head` (`git merge-base "
+            "--is-ancestor <previous reviewed head> <head>` succeeds), apply "
+            "the survey above to `git diff <previous reviewed head> <head>`.",
+            # A merged base can break the PR's code, so its changes are
+            # surveyed too (REV-2).
+            "When that review's `base` differs from `base`, the base branch "
+            "was merged into the PR in between, and the diff also carries the "
+            "base's own changes: survey them for their effect on the PR's "
+            "code, and raise findings only about the PR's own changes, such "
+            "as PR code that the base's changes break.",
+            "Check that each fix covers every site its finding named; a fix "
+            "that misses a named site is verified as NOT FIXED, with the site "
+            "named.",
+            "List in Evidence each new blocking finding that lies in this "
+            "diff, or say that none does.",
+            "When it is not an ancestor, for example after a rewritten "
+            "branch, review the whole PR as you would in a first pass and say "
+            "so in Evidence.",
+            "Only then verify the dispositions (section 4)",
+        ), review)
+        # Verification replies are posted in section 4, before the review.
+        verify = section(self.reviewer, "## 4. Verify dispositions", "## 5.")
+        self.assertIn(
+            "Before verifying a fix as `fixed`, check that it covers every "
+            "site its finding named (section 5).", verify)
+        rule = section(self.spec_reviewer, "5. **Two-axis review",
+                       "6. **Severity")
+        self.assert_in_order((
+            "**Fix review (#182),** in addition to the whole-PR review: in "
+            "every pass after the first, the previous reviewed head is the "
+            "`head` of the latest tagged review in `reviews` of "
+            "`status --json`.",
+            "When that head is an ancestor of `head`, the Reviewer applies "
+            "the survey to `git diff <previous reviewed head> <head>`, "
+            "surveying the base's own changes for their effect on the PR's "
+            "code when the base branch was merged into the PR in between "
+            "(that review's `base` then differs from `base`) and raising "
+            "findings only about the PR's own changes;",
+            "checks that each fix covers every site its finding named, and "
+            "verifies a fix that misses a named site as NOT FIXED, with the "
+            "site named;",
+            "lists in Evidence each new blocking finding that lies in that "
+            "diff, or says that none does.",
+            "When it is not an ancestor, for example after a rewritten "
+            "branch, the Reviewer reviews the whole PR as it would in a "
+            "first pass and says so in Evidence.",
+        ), rule)
+        self.assertIn(
+            "before verifying a fix as `fixed`, check that it covers every "
+            "site its finding named (rule 5, #182).",
+            section(self.spec_reviewer, "4. **Verify dispositions",
+                    "5. **Two-axis review"))
+
+    def test_a_required_change_names_the_rule_and_every_site(self) -> None:
+        self.assertIn(
+            "The `**Required change**:` paragraph states the rule the code "
+            "must follow and names every site it applies to, not only the "
+            "anchored line.",
+            section(self.reviewer, "## 7. Publish one review", "## 8."))
+        self.assertIn(
+            "a thread's `**Required change**:` paragraph states the rule the "
+            "code must follow and names every site it applies to, not only "
+            "the anchored line (#182);",
+            section(self.spec_reviewer, "7. **Publish", "8. **Hand off"))
+
+    def test_the_design_prompt_asks_for_a_decision_not_a_stop(self) -> None:
+        stop = section(self.reviewer, "## 9. Early stop", "## 10.")
+        # The conditions stay word for word, and the prompt follows them.
+        self.assert_in_order((
+            "- `design`: the implementation requires architectural or design "
+            "reconsideration rather than another local fix; or successive "
+            "revisions repeatedly introduce new substantive findings, "
+            "suggesting that the underlying approach may be flawed.",
+            "When a pass raises a new blocking finding in the diff since the "
+            "previous reviewed head (section 5), and the previous pass did "
+            "too, decide between stopping with `design` and continuing.",
+            # Only an ancestor pair has a fix diff, for this pass and for
+            # the previous one (REV-5).
+            "A pass has that diff only when its previous reviewed head is an "
+            "ancestor of its head: a first pass has none, and neither has a "
+            "pass that reviewed the whole PR because that head was not an "
+            "ancestor.",
+            # Without the previous pass's list, its findings are classified
+            # from the reviewed heads (REV-3).
+            "The previous pass's Evidence lists its new blocking findings in "
+            "its diff. When it has no such list, apply the same check to "
+            "that review: when `git merge-base --is-ancestor <head of the "
+            "review before it> <its head>` succeeds, check each new blocking "
+            "finding of that review, as `reviews` in `status --json` lists "
+            "them, against `git diff <head of the review before it> <its "
+            "head>`; otherwise that review has no such diff.",
+            "The review summary says which you chose and why. This is a "
+            "prompt to decide, never an automatic stop.",
+            "Optional findings alone never justify stopping.",
+        ), stop)
+        self.assert_in_order((
+            "When a pass raises a new blocking finding in the diff since the "
+            "previous reviewed head (rule 5), and the previous pass did too, "
+            "the Reviewer decides between stopping with `design` and "
+            "continuing, and the review summary says which it chose and why; "
+            "this is a prompt to decide, never an automatic stop (#182).",
+            "A pass has that diff only when its previous reviewed head is an "
+            "ancestor of its head: a first pass has none, and neither has a "
+            "pass that reviewed the whole PR because that head was not an "
+            "ancestor.",
+            "The previous pass's Evidence lists its new blocking findings in "
+            "its diff; when it has no such list, the Reviewer applies the "
+            "same check to that review: when `git merge-base --is-ancestor "
+            "<head of the review before it> <its head>` succeeds, it checks "
+            "each new blocking finding of that review, as `reviews` in "
+            "`status --json` lists them, against `git diff <head of the "
+            "review before it> <its head>`; otherwise that review has no "
+            "such diff.",
+        ), section(self.spec_reviewer, "9. **Early stop", "10. **"))
+        self.assertIn(
+            "| `design` | \"the implementation requires architectural or "
+            "design reconsideration rather than another local fix\"; "
+            "\"successive revisions repeatedly introduce new substantive "
+            "findings, suggesting that the underlying approach may be "
+            "flawed\" |", self.spec_raw)
+
+    def test_a_task_says_when_it_covers_malformed_input(self) -> None:
+        task = section(self.implementer, "## 1. Read the issue as the Task",
+                       "## 2.")
+        self.assertIn(
+            "In a Task you draft, a " + self.DRAFTING + ". Otherwise "
+            + self.READING + ".", task)
+        rule = section(self.spec_implementer, "1. **Task statement",
+                       "2. **Implementation workflow")
+        self.assertIn(
+            "In a drafted Task, a " + self.DRAFTING + "; otherwise "
+            + self.READING + " (§12.3 rule 6, #182).", rule)
+        triage = flat(
+            (PROJECT_ROOT / "docs/agents/issue-tracker.md").read_text())
+        self.assertIn(
+            "A " + self.DRAFTING + ". Otherwise " + self.READING, triage)
