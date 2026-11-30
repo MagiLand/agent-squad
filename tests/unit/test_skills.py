@@ -16,6 +16,22 @@ from tests._support import PROJECT_ROOT, SRC_ROOT, add_src_to_path
 add_src_to_path()
 
 
+def quote_runs(text: bytes) -> list[bytes]:
+    """Every maximal run of quoted lines, so that text added before or
+    after a quoted block makes the run differ (REV-4 of #182)."""
+    runs: list[bytes] = []
+    run: list[bytes] = []
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith(b">"):
+            run.append(line)
+        elif run:
+            runs.append(b"".join(run))
+            run = []
+    if run:
+        runs.append(b"".join(run))
+    return runs
+
+
 class SkillTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
@@ -146,31 +162,18 @@ class SkillTests(unittest.TestCase):
              "squad-reviewer"),
             (b"10. **Asynchronous handoff [verbatim]:**", "squad-reviewer"),
         ]
+        # Each block equals a whole quoted block of the skill, so extra
+        # quoted text before or after it fails.
         for marker, name in markers:
             with self.subTest(marker=marker):
-                lines = spec.split(marker, 1)[1].splitlines(keepends=True)
-                block = []
-                for line in lines:
-                    if line.lstrip().startswith(b">"):
-                        block.append(line)
-                    elif block:
-                        break
-                self.assertTrue(block)
-                self.assertIn(b"".join(block), packaged_skill(name))
+                block = quote_runs(spec.split(marker, 1)[1])[0]
+                self.assertIn(block, quote_runs(packaged_skill(name)))
         hold_sections = spec.split(b"   **Review before merge [verbatim]:**")
         self.assertEqual(len(hold_sections), 3)
         blocks = []
         for part, name in zip(hold_sections[1:], SKILL_NAMES):
-            lines = part.splitlines(keepends=True)
-            block = []
-            for line in lines:
-                if line.lstrip().startswith(b">"):
-                    block.append(line)
-                elif block:
-                    break
-            self.assertTrue(block)
-            blocks.append(b"".join(block))
-            self.assertIn(blocks[-1], packaged_skill(name))
+            blocks.append(quote_runs(part)[0])
+            self.assertIn(blocks[-1], quote_runs(packaged_skill(name)))
         self.assertEqual(blocks[0], blocks[1])
         for name in SKILL_NAMES:
             self.assertTrue(packaged_skill(name).startswith(
@@ -974,6 +977,11 @@ class ReviewPassSkillTests(unittest.TestCase):
             with self.subTest(source=name):
                 self.assertIn(line, text)
                 self.assertNotIn(old, text)
+        # The whole severity block, and the review-before-merge block after
+        # it, are the same byte for byte (REV-4).
+        spec_blocks = quote_runs(spec_rule.encode())
+        self.assertIn(line.encode(), spec_blocks[0])
+        self.assertEqual(quote_runs(skill_policy.encode()), spec_blocks)
         self.assertNotIn("Severity and follow-up policy [verbatim]",
                          self.spec_raw)
 
