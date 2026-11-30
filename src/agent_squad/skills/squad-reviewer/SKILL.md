@@ -127,11 +127,12 @@ in `reviews` of `status --json`.
   <previous reviewed head> <head>` succeeds), apply the survey above to
   `git diff <previous reviewed head> <head>`. When that review's `base`
   differs from `base`, the base branch was merged into the PR in between, and
-  the diff also carries the base's own changes: they are not the PR's, so
-  leave them out. Check that each fix covers every site its finding named; a
-  fix that misses a named site is verified as NOT FIXED, with the site named.
-  List in Evidence each new blocking finding that lies in this diff, or say
-  that none does.
+  the diff also carries the base's own changes: survey them for their effect
+  on the PR's code, and raise findings only about the PR's own changes, such
+  as PR code that the base's changes break. Check that each fix covers every
+  site its finding named; a fix that misses a named site is verified as NOT
+  FIXED, with the site named. List in Evidence each new blocking finding that
+  lies in this diff, or say that none does.
 - When it is not an ancestor, for example after a rewritten branch, review the
   whole PR as you would in a first pass and say so in Evidence.
 
