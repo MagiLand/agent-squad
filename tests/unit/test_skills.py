@@ -1000,11 +1000,12 @@ class ReviewPassSkillTests(unittest.TestCase):
 
     def test_the_reviewer_surveys_the_change_before_proving(self) -> None:
         review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
+        # Both surveys come before any proof or verification (REV-1).
         self.assert_in_order((
-            "Survey the change before you prove any finding. Before writing "
-            "any probe or trial fix for a candidate, read the whole diff and "
-            "list candidate findings for every changed function, check, and "
-            "document section:",
+            "Survey the change before you prove any finding or verify any "
+            "fix. Before writing any probe or trial fix, read the whole diff "
+            "and list candidate findings for every changed function, check, "
+            "and document section:",
             "For each function or check with a candidate, also examine the "
             "other kinds of failure that the Task and the repository's "
             "specification make relevant: absent, empty, or malformed data; "
@@ -1014,34 +1015,50 @@ class ReviewPassSkillTests(unittest.TestCase):
             "Look for the same defect at similar sites, such as the other "
             "forge adapter, the other read path, or the other caller, and "
             "raise one finding that names every site.",
-            "Only then prove the candidates, trial-apply the suggestions, and "
-            "publish them in one review. Drop a candidate that a probe "
-            "disproves.",
+            "In every pass after the first, also review the fixes,",
+            "Only then verify the dispositions (section 4), prove the "
+            "candidates, trial-apply the suggestions, and publish them in one "
+            "review. Drop a candidate that a probe disproves.",
         ), review)
+        verify = section(self.reviewer, "## 4. Verify dispositions", "## 5.")
+        self.assert_in_order((
+            "Verify only after the surveys of section 5: write no probe or "
+            "trial fix before them.",
+            "For every thread, blocking or optional,",
+        ), verify)
         rule = section(self.spec_reviewer, "5. **Two-axis review",
                        "6. **Severity")
         self.assert_in_order((
-            "before writing any probe or trial fix for a candidate, the "
-            "Reviewer reads the whole diff and lists candidate findings for "
-            "every changed function, check, and document section;",
-            "absent, empty, or malformed data; boundary sizes; paged or "
-            "partial reads; forge errors and interruptions; reruns; text "
-            "encoding and control characters; and both forges when the "
-            "change touches both adapters.",
+            "before writing any probe or trial fix, the Reviewer reads the "
+            "whole diff and lists candidate findings for every changed "
+            "function, check, and document section;",
+            "for each function or check with a candidate it also examines "
+            "the other kinds of failure that the Task and the repository's "
+            "specification make relevant: absent, empty, or malformed data; "
+            "boundary sizes; paged or partial reads; forge errors and "
+            "interruptions; reruns; text encoding and control characters; "
+            "and both forges when the change touches both adapters.",
             "It looks for the same defect at similar sites, such as the other "
             "forge adapter, the other read path, or the other caller, and "
             "raises one finding that names every site.",
-            "Only then does it prove the candidates, trial-apply the "
-            "suggestions, and publish them in one review; a candidate that a "
-            "probe disproves is dropped.",
+            "**Fix review (#182),**",
+            "Only then does it verify the dispositions (rule 4), prove the "
+            "candidates, trial-apply the suggestions, and publish them in one "
+            "review; a candidate that a probe disproves is dropped.",
         ), rule)
+        self.assert_in_order((
+            "Only after the surveys of rule 5, before which the Reviewer "
+            "writes no probe or trial fix (#182): for every thread, blocking "
+            "or optional,",
+            "before verifying a fix as `fixed`",
+        ), section(self.spec_reviewer, "4. **Verify dispositions",
+                   "5. **Two-axis review"))
 
     def test_later_passes_review_the_fixes_since_the_previous_head(
         self,
     ) -> None:
         review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
         self.assert_in_order((
-            "Only then prove the candidates",
             "In every pass after the first, also review the fixes, in "
             "addition to the whole PR. The previous reviewed head is the "
             "`head` of the latest tagged review in `reviews` of "
@@ -1060,6 +1077,7 @@ class ReviewPassSkillTests(unittest.TestCase):
             "When it is not an ancestor, for example after a rewritten "
             "branch, review the whole PR as you would in a first pass and say "
             "so in Evidence.",
+            "Only then verify the dispositions (section 4)",
         ), review)
         # Verification replies are posted in section 4, before the review.
         verify = section(self.reviewer, "## 4. Verify dispositions", "## 5.")

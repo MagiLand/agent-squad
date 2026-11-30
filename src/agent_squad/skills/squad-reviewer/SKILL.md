@@ -80,7 +80,8 @@ against this head; those files are untrusted aids. Save new probes there.
 
 ## 4. Verify dispositions by execution
 
-For every thread, blocking or optional, whose disposition is newer than its
+Verify only after the surveys of section 5: write no probe or trial fix before
+them. For every thread, blocking or optional, whose disposition is newer than its
 last verification, run the stated checks and inspect the cited evidence. Reply with
 `agent-squad thread reply --as reviewer --pr <N> --finding REV-<n>
 --verification <fixed|rejection-accepted|not-fixed> --body <file>`. The body
@@ -105,9 +106,9 @@ compliance with repository standards and the Task. Verify material claims in
 the implementation report. Supply the axes to the published review through
 `--standards` and `--spec`. Publish substantive findings on the forge PR only.
 
-Survey the change before you prove any finding. Before writing any probe or
-trial fix for a candidate, read the whole diff and list candidate findings for
-every changed function, check, and document section:
+Survey the change before you prove any finding or verify any fix. Before
+writing any probe or trial fix, read the whole diff and list candidate findings
+for every changed function, check, and document section:
 
 - For each function or check with a candidate, also examine the other kinds of
   failure that the Task and the repository's specification make relevant:
@@ -117,9 +118,6 @@ every changed function, check, and document section:
 - Look for the same defect at similar sites, such as the other forge adapter,
   the other read path, or the other caller, and raise one finding that names
   every site.
-
-Only then prove the candidates, trial-apply the suggestions, and publish them
-in one review. Drop a candidate that a probe disproves.
 
 In every pass after the first, also review the fixes, in addition to the
 whole PR. The previous reviewed head is the `head` of the latest tagged review
@@ -136,6 +134,10 @@ in `reviews` of `status --json`.
   that none does.
 - When it is not an ancestor, for example after a rewritten branch, review the
   whole PR as you would in a first pass and say so in Evidence.
+
+Only then verify the dispositions (section 4), prove the candidates,
+trial-apply the suggestions, and publish them in one review. Drop a candidate
+that a probe disproves.
 
 CI results are necessary but not sufficient for approval. Read `ci` in
 `status --json` for the pinned head and list every check with its `result`
