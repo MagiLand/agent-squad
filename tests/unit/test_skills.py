@@ -1138,19 +1138,30 @@ class ReviewPassSkillTests(unittest.TestCase):
             "suggesting that the underlying approach may be flawed.",
             "When a pass raises a new blocking finding in the diff since the "
             "previous reviewed head (section 5), and the previous pass did "
-            "too, as its Evidence lists, decide between stopping with "
-            "`design` and continuing. The review summary says which you chose "
-            "and why. This is a prompt to decide, never an automatic stop.",
+            "too, decide between stopping with `design` and continuing.",
+            # Without the previous pass's list, its findings are classified
+            # from the reviewed heads (REV-3).
+            "The previous pass's Evidence lists its new blocking findings in "
+            "its diff. When it has no such list, check each new blocking "
+            "finding of that review, as `reviews` in `status --json` lists "
+            "them, against `git diff <head of the review before it> <its "
+            "head>`; a first review has no such diff.",
+            "The review summary says which you chose and why. This is a "
+            "prompt to decide, never an automatic stop.",
             "Optional findings alone never justify stopping.",
         ), stop)
-        self.assertIn(
+        self.assert_in_order((
             "When a pass raises a new blocking finding in the diff since the "
             "previous reviewed head (rule 5), and the previous pass did too, "
-            "as its Evidence lists, the Reviewer decides between stopping "
-            "with `design` and continuing, and the review summary says which "
-            "it chose and why; this is a prompt to decide, never an "
-            "automatic stop (#182).",
-            section(self.spec_reviewer, "9. **Early stop", "10. **"))
+            "the Reviewer decides between stopping with `design` and "
+            "continuing, and the review summary says which it chose and why; "
+            "this is a prompt to decide, never an automatic stop (#182).",
+            "The previous pass's Evidence lists its new blocking findings in "
+            "its diff; when it has no such list, the Reviewer checks each new "
+            "blocking finding of that review, as `reviews` in `status --json` "
+            "lists them, against `git diff <head of the review before it> "
+            "<its head>`, and a first review has no such diff.",
+        ), section(self.spec_reviewer, "9. **Early stop", "10. **"))
         self.assertIn(
             "| `design` | \"the implementation requires architectural or "
             "design reconsideration rather than another local fix\"; "

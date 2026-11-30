@@ -352,10 +352,13 @@ the corresponding reason on the PR:
   specifically follows section 1: no publication, report in pane, stop.
 
 When a pass raises a new blocking finding in the diff since the previous
-reviewed head (section 5), and the previous pass did too, as its Evidence
-lists, decide between stopping with `design` and continuing. The review
-summary says which you chose and why. This is a prompt to decide, never an
-automatic stop.
+reviewed head (section 5), and the previous pass did too, decide between
+stopping with `design` and continuing. The previous pass's Evidence lists its
+new blocking findings in its diff. When it has no such list, check each new
+blocking finding of that review, as `reviews` in `status --json` lists them,
+against `git diff <head of the review before it> <its head>`; a first review
+has no such diff. The review summary says which you chose and why. This is a
+prompt to decide, never an automatic stop.
 
 Optional findings alone never justify stopping. Missing, pending, or
 unavailable CI results never justify stopping either: section 5 says how to
