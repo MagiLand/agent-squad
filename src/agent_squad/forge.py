@@ -35,8 +35,6 @@ def requested_state(verdict: str) -> ReviewState:
 
 
 class ForgeError(AgentSquadError):
-    """A forge failure."""
-
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
@@ -106,29 +104,6 @@ class Review:
     @property
     def state_label(self) -> str:
         return self.display_state or self.state.value
-
-
-@dataclass(frozen=True)
-class DraftSubmission:
-    """A stranded draft that ``prepare_review`` submitted: the draft's own
-    ID, and the review that the forge's answer to the submission showed,
-    which a ``review post`` outcome compares with its read (§11.0, #184)."""
-
-    draft: int
-    answer: Review
-
-
-@dataclass
-class WriteReceipt:
-    """What the forge's answer to a write showed, for an adapter that reads
-    the write back (§11.0, #184).
-
-    The adapter sets ``shown`` from the answer before its read-back, so the
-    caller learns it also when that read-back fails or is interrupted, and
-    clears it when the read-back shows another write.
-    """
-
-    shown: bool = False
 
 
 @dataclass(frozen=True)
@@ -588,43 +563,18 @@ class Forge(Protocol):
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,
-    ) -> tuple[DraftSubmission, ...]:
-        """Clear the way to publish; return the drafts it submitted, each
-        with the forge's answer to its submission."""
-        ...
+    ) -> None: ...
 
     def post_review(
         self, number: int, publication: ReviewPublication,
-    ) -> Review:
-        """Publish; return the review as the forge shows it.
-
-        An adapter that reads the review back raises when that read-back
-        fails, is interrupted, or shows another review, although the forge
-        may have stored the review: the command then reads no snapshot
-        after publishing, so its event has no outcome (#184 decision 6).
-        """
-        ...
+    ) -> Review: ...
 
     def post_root(
         self, number: int, head: str, review_id: int,
         anchor: Anchor, body: str,
     ) -> Comment: ...
 
-    def reply(
-        self, number: int, root: int, body: str,
-        receipt: WriteReceipt | None = None,
-    ) -> Comment:
-        """Post a reply in the finding's thread; return it.
-
-        An adapter that reads the reply back may raise after the forge
-        accepted it. It sets ``receipt.shown`` when the forge's answer
-        showed the reply requested, before that read-back, and clears it
-        when the read-back shows another reply, so a read-back that fails
-        or is interrupted leaves the answer to decide (docs/events.md,
-        #184).
-        """
-        ...
-
+    def reply(self, number: int, root: int, body: str) -> Comment: ...
     def comment(self, number: int, body: str) -> Evidence: ...
     def resolve(self, node_id: str) -> dict[str, object]: ...
     def merge(self, number: int, head: str, method: str) -> MergeResult: ...

@@ -31,7 +31,6 @@ from .forge import (
     Comment,
     CommitChecks,
     DEPENDENCY_REFUSALS,
-    DraftSubmission,
     Evidence,
     ForgeError,
     IssueDependencies,
@@ -53,7 +52,6 @@ from .forge import (
     Snapshot,
     ThreadState,
     V,
-    WriteReceipt,
     array,
     boolean,
     branch_present,
@@ -348,32 +346,6 @@ def hunk_anchor(hunk: str, extra: int) -> tuple[int | None, int | None]:
     if start < 1 or start not in displayed:
         return None, None
     return end, start if extra else None
-
-
-def answer_shows(
-    value: object, account: str, body: str, place: tuple[int, str, int],
-) -> bool:
-    """Whether a comment POST's answer shows ``account`` posting ``body``.
-
-    ``place`` is the review ID, path, and position that group a
-    conversation (§11.4); the answer must name all three, read as
-    ``parse_comments`` reads a stored comment (REV-11).
-    """
-    try:
-        data = object_value(value, "comment")
-        evidence = parse_evidence(data)
-        shown = (
-            positive(data.get("pull_request_review_id"), "review ID"),
-            text_value(data.get("path"), "comment.path"),
-            V.require_int(data.get("position"), "comment.position"),
-        )
-    except ForgeError:
-        return False
-    return (
-        evidence.author.casefold() == account.casefold()
-        and evidence.body == body.replace("\r\n", "\n")
-        and shown == place
-    )
 
 
 def parse_comments(
@@ -1308,7 +1280,7 @@ class Forgejo:
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,
-    ) -> tuple[DraftSubmission, ...]:
+    ) -> None:
         # Refresh immediately before publication; snapshot reads may be old.
         current = self.reviews(number)
         pending = [
@@ -1333,7 +1305,6 @@ class Forgejo:
         if pending:
             ids = ", ".join(str(r.evidence.id) for r in pending)
             raise GateError(f"pending_draft: protected review IDs: {ids}")
-        return ()  # Forgejo submits no draft: it refuses over one.
 
     def post_review(
         self, number: int, publication: ReviewPublication
@@ -1353,8 +1324,6 @@ class Forgejo:
         ), "posted review")
         review_id = positive(data.get("id"), "review ID")
         try:
-            # An answer that is not a review row fails the read like a
-            # refusal. A review request row is read, and shows no review.
             review = parse_review(self.api(f"{endpoint}/{review_id}"))
             if (
                 review is None or review.evidence.id != review_id
@@ -1366,10 +1335,6 @@ class Forgejo:
             ):
                 raise ForgeError(f"expected {event}, author, head and body")
         except ForgeError as error:
-            # Unread, or read and showing another review: unconfirmed,
-            # whatever the POST's answer showed (REV-6). The command then
-            # reads no snapshot after publishing, so its event has no
-            # outcome (#184 decision 6).
             raise ForgeError(
                 f"review {review_id} published; read-back failed: {error}"
             ) from None
@@ -1430,11 +1395,7 @@ class Forgejo:
             )
         return root
 
-    def reply(
-        self, number: int, root: int, body: str,
-        receipt: WriteReceipt | None = None,
-    ) -> Comment:
-        receipt = WriteReceipt() if receipt is None else receipt
+    def reply(self, number: int, root: int, body: str) -> Comment:
         for review in self.reviews(number):
             review_id = review.evidence.id
             rows = self._review_comments(number, review_id)
@@ -1456,15 +1417,6 @@ class Forgejo:
                 },
             ), "posted reply")
             reply_id = positive(written.get("id"), "reply ID")
-            # Should the read-back fail for any reason, such as a Git
-            # failure in the token check, or Ctrl-C: posted only if the
-            # POST's own answer shows this account's reply text in the
-            # root's conversation, which its review, path, and position name
-            # (REV-6, REV-11).
-            receipt.shown = answer_shows(
-                written, self.account, body,
-                (review_id, found["path"], found["position"]),
-            )
             comments, _ = parse_comments(
                 self._review_comments(number, review_id), review_id,
             )
@@ -1476,8 +1428,6 @@ class Forgejo:
                 or reply.evidence.author.casefold() != self.account.casefold()
                 or reply.evidence.body != body.replace("\r\n", "\n")
             ):
-                # Read, and not the requested reply: unconfirmed (REV-6).
-                receipt.shown = False
                 raise ForgeError(f"reply {reply_id} read-back mismatch")
             return reply
         raise ForgeError(f"finding root {root} is missing")

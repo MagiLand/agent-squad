@@ -51,19 +51,15 @@ from .forge import (
     Check,
     ChecksUnavailable,
     CommitChecks,
-    Evidence,
     ForgeError,
     Forge,
     IssueQuery,
     IssueState,
     Label,
     PullRequest,
-    Review,
     ReviewComment,
     ReviewPublication,
-    ReviewState,
     Snapshot,
-    WriteReceipt,
     array,
     label_scope,
     positive,
@@ -100,29 +96,11 @@ def read_file(path: str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def is_ancestor(
-    root: Path, earlier: str, later: str, *, local: bool = False,
-    failures: list[str] | None = None, exits: bool = True,
-) -> bool:
-    """Whether ``earlier`` is an ancestor of ``later``.
-
-    Any exit other than 0 is a no, and Git that cannot start or times out
-    raises its error. ``failures``, when given, collects each failure that
-    is not a "not an ancestor" answer: that error, and, unless ``exits`` is
-    false, an exit other than 0 and 1. The answer and the error are
-    unchanged; an outcome only learns that a no was not an answer (#184).
-    """
-    try:
-        code = run_git(
-            root, "merge-base", "--is-ancestor", earlier, later, local=local
-        ).returncode
-    except AgentSquadError as error:
-        if failures is not None:
-            failures.append(str(error))
-        raise
-    if code not in (0, 1) and exits and failures is not None:
-        failures.append(f"git merge-base exited {code}")
-    return code == 0
+def is_ancestor(root: Path, earlier: str, later: str) -> bool:
+    return (
+        run_git(root, "merge-base", "--is-ancestor", earlier, later).returncode
+        == 0
+    )
 
 
 def state_for(
@@ -131,14 +109,7 @@ def state_for(
     *,
     herdr_client: HerdrClient | None = None,
     include_reviewer: bool = False,
-    failures: list[str] | None = None,
 ) -> dict:
-    """The state ``derive`` gives; ``failures`` collects the ancestry
-    checks that failed instead of answering (``is_ancestor``) where that
-    can change which reviews count: every failure of a review's checks,
-    and only an error that Git raises in a ``fixed`` disposition's checks,
-    whose no decides nothing about a review but whose error makes
-    ``derive`` leave out the approval it was checking, or fail (#184)."""
     pr = snapshot.pr
     # Fetch the exact branches without updating any checked-out branch.
     git_output(
@@ -209,13 +180,10 @@ def state_for(
         repository.configuration,
         worktrees,
         base,
-        lambda a, b: is_ancestor(repository.root, a, b, failures=failures),
+        lambda a, b: is_ancestor(repository.root, a, b),
         base_tip=tip,
         dirty=dirty,
         reviewer_live=live,
-        disposition_ancestor=lambda a, b: is_ancestor(
-            repository.root, a, b, failures=failures, exits=False,
-        ),
     )
     return {**state, "paths": workflow_paths(repository, pr=pr.number)}
 
@@ -919,98 +887,40 @@ def compose_review(
     return body
 
 
-class OutcomeFailure(Exception):
-    """Computing an outcome failed, so the event records ``outcome: null``.
-
-    Deliberately not an ``AgentSquadError``: ``derive`` reads that as
-    malformed evidence and goes on, which would change the outcome instead
-    of making it ``null`` (REV-10).
-    """
-
-
 def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
-    """Like ``is_ancestor``, but a Git error is an error, not a no (REV-3).
-
-    For an outcome: it never fetches a missing object. Only exit 1 means
-    "not an ancestor"; any other failure, including one to start Git,
-    raises ``OutcomeFailure``, which no handler in ``derive`` catches
-    (REV-10).
-    """
-    try:
-        code = run_git(
-            root, "merge-base", "--is-ancestor", earlier, later, local=True
-        ).returncode
-    except AgentSquadError as error:
-        raise OutcomeFailure(str(error)) from None
+    """Like ``is_ancestor``, for an outcome: it never fetches a missing
+    object, and only exit 1 means "not an ancestor", so a Git error gives
+    ``outcome: null`` rather than a wrong count (REV-3)."""
+    code = run_git(
+        root, "merge-base", "--is-ancestor", earlier, later, local=True
+    ).returncode
     if code not in (0, 1):
-        raise OutcomeFailure(f"git merge-base failed with exit {code}")
+        raise AgentSquadError(f"git merge-base failed with exit {code}")
     return code == 0
-
-
-def shows_comment(evidence: Evidence, account: str, body: str) -> bool:
-    """Whether a forge's answer shows ``account`` posting ``body``.
-
-    An outcome is recorded only for a write the answer shows (Task item 2):
-    a command whose answer shows something else keeps its result, and its
-    event records ``outcome: null``.
-    """
-    return (
-        evidence.author.casefold() == account.casefold()
-        and evidence.body == body.replace("\r\n", "\n")
-    )
-
-
-def shows_review(
-    review: Review, publication: ReviewPublication, account: str,
-) -> bool:
-    """Whether a forge's answer shows the review a run published.
-
-    Its state, commit, author, and text must be the requested ones, as
-    Forgejo's adapter requires of its read-back (REV-6); a review GitHub
-    kept ``PENDING`` is a draft, not a published review (REV-12). GitHub
-    shows the batch text, or the fallback text after a refused batch.
-    """
-    return (
-        review.state == publication.state and not review.dismissed
-        and review.commit_id == publication.head
-        and any(
-            shows_comment(review.evidence, account, text)
-            for text in (publication.body, publication.fallback_body)
-        )
-    )
-
-
-def review_shown(review: Review) -> tuple:
-    """What a read must show of a review as the forge answered it: its
-    state, commit, author, and text (#184 decision 6)."""
-    return (
-        review.state, review.dismissed, review.commit_id,
-        review.evidence.author.casefold(),
-        review.evidence.body.replace("\r\n", "\n"),
-    )
 
 
 def review_outcome(
     root: Path,
     base: str,
     head: str,
-    verdict: str,
     inputs: list[FindingInput],
     ids: list[str],
     resumed: bool,
     basis: dict,
-    decided: Callable[[], dict],
 ) -> events.Outcome:
     """Describe a published review; the diffs run only when recorded.
 
-    ``basis`` gains the review's ``id`` as the command proceeds. The state
-    that ``decided()`` gives, derived from the one read that confirms the
-    run's writes (#184 decision 6), decides the pass, the previous reviewed
-    head, and the anchor of each root that read lists (REV-2, REV-15). A
-    root it does not list counts at the anchor the run requested.
+    ``basis`` holds the review's ``id`` and ``state``, the state derived
+    from the command's latest read after publishing, or ``None`` when that
+    read failed (#184 decision 7). That state decides the verdict, the
+    findings by severity, the pass, the previous reviewed head, and the
+    anchor of each root it lists (REV-2, REV-15, REV-18). A root it does
+    not list counts at the anchor the run requested.
     """
     def compute() -> dict[str, object]:
-        state = decided()
+        state = basis["state"]
+        if state is None:
+            raise AgentSquadError("no read after publishing succeeded")
         reviews = state["reviews"]
         at = next(
             (index for index, review in enumerate(reviews)
@@ -1018,10 +928,8 @@ def review_outcome(
             None,
         )
         if at is None:
-            # A review the state does not count as a tagged review, such as
-            # an approval that a submitted draft made invalid, has no pass:
-            # status skips it too.
-            raise OutcomeFailure("the review is not a tagged review")
+            # Status skips a review that is not a tagged review too.
+            raise AgentSquadError("the read does not list the review")
         roots = {
             f["finding"]: f["anchor"] for f in state["findings"]
             if f["finding"] in ids and f["root"] is not None
@@ -1050,10 +958,11 @@ def review_outcome(
                 )
                 for anchor in anchors
             )
+        listed = reviews[at]["findings"]
         return {
-            "verdict": verdict,
-            "blocking": sum(i.severity == "blocking" for i in inputs),
-            "optional": sum(i.severity == "optional" for i in inputs),
+            "verdict": reviews[at]["verdict"],
+            "blocking": sum(f["severity"] == "blocking" for f in listed),
+            "optional": sum(f["severity"] == "optional" for f in listed),
             "pass": at + 1,
             "resumed": resumed,
             "diff_lines": changed_line_count(root, base, head),
@@ -1106,7 +1015,7 @@ def post_review(
     existing = None
     if resume is not None:
         existing = next(
-            (r for r in state["reviews"] if r["id"] == resume), None,
+            (r for r in state["reviews"] if r["id"] == resume), None
         )
         if existing is None or first_line(existing["body"]) != header:
             raise AgentSquadError(
@@ -1126,65 +1035,13 @@ def post_review(
         start = allocate_id(snapshot)
         ids = [f"REV-{start + i}" for i in range(len(inputs))]
     complete_body = header + "\n\n" + compose_review(sections, inputs, ids)
-    # What the outcome reads (#184 decision 6): the review's ID, each draft
-    # prepare_review submitted with the forge's answer to its submission,
-    # the review as the forge answered its publication, and the latest read
-    # after publishing, with the state derived from it and the ancestry
-    # checks in it that failed instead of answering. ``read`` is ``None``
-    # until that read and its state succeed, and again while a later read
-    # is under way, so a read that fails decides too.
-    basis: dict = {
-        "id": resume, "submitted": (), "published": None, "read": None,
-        "derived": None, "failed": [],
-    }
-
-    def decided() -> dict:
-        """The state that decides the outcome (#184 decision 6).
-
-        Only the command's latest read after publishing decides: the read
-        after posting the roots when the run gets that far, otherwise the
-        read right after publishing. That read must list each review the
-        run wrote as the forge answered it, with the same ID, state, head,
-        account and text, and each answer to a draft's submission must
-        name that draft and show it submitted. A failed read, a read that
-        does not list such a review yet, a Git error that read took for
-        "not an ancestor" (REV-10), and any disagreement make the outcome
-        ``null``: no state is rebuilt from the read before publishing.
-        """
-        read = basis["read"]
-        if read is None:
-            raise OutcomeFailure("no read after publishing shows the review")
-        if basis["failed"]:
-            raise OutcomeFailure(basis["failed"][0])
-        answers = []
-        for submission in basis["submitted"]:
-            answer = submission.answer
-            if answer.evidence.id != submission.draft:
-                raise OutcomeFailure(
-                    f"the answer to submitting draft {submission.draft}"
-                    f" names review {answer.evidence.id}")
-            if answer.state == ReviewState.PENDING:
-                raise OutcomeFailure(
-                    f"the forge answered draft {submission.draft} as a draft")
-            answers.append(answer)
-        if basis["published"] is not None:
-            answers.append(basis["published"])
-        listed = {row.evidence.id: row for row in read.reviews}
-        for answer in answers:
-            row = listed.get(answer.evidence.id)
-            if row is None:
-                raise OutcomeFailure(
-                    "the read after publishing does not list review"
-                    f" {answer.evidence.id}")
-            if review_shown(row) != review_shown(answer):
-                raise OutcomeFailure(
-                    f"the read after publishing shows review"
-                    f" {answer.evidence.id} otherwise than the forge's answer")
-        return basis["derived"]
-
+    # The outcome describes the review as the command's latest read after
+    # publishing shows it (#184 decision 7). ``state`` is derived from that
+    # read, and is ``None`` until it succeeds and while a later read is
+    # under way, so a read that fails gives ``outcome: null``.
+    basis: dict = {"id": None, "state": None}
     outcome = review_outcome(
-        repository.root, base, head, verdict, inputs, ids,
-        existing is not None, basis, decided,
+        repository.root, base, head, inputs, ids, existing is not None, basis,
     )
     if existing is None:
         if verdict == "approved" and (
@@ -1212,7 +1069,7 @@ def post_review(
                     "changes_requested requires a blocking finding or NOT"
                     " FIXED during this pass"
                 )
-        basis["submitted"] = forge.prepare_review(
+        forge.prepare_review(
             number, reviews=snapshot.reviews, discard_draft=discard_draft,
         )
         comments = tuple(
@@ -1227,40 +1084,22 @@ def post_review(
             + "\n\n".join(comment.body for comment in comments),
             comments, base,
         )
-
-        def confirmed(review: Review) -> bool:
-            """Whether the forge's answer shows the requested review: a new
-            one, not one the run read before publishing (REV-12)."""
-            return shows_review(
-                review, publication, forge.account,
-            ) and review.evidence.id not in {
-                r.evidence.id for r in snapshot.reviews
-            }
-
         review = forge.post_review(number, publication)
         review_id = review.evidence.id
-        basis["published"] = review
-        published = confirmed(review)
     else:
         # Forgejo refuses here over a pending draft: no outcome (REV-4).
-        basis["submitted"] = forge.prepare_review(
+        forge.prepare_review(
             number, reviews=snapshot.reviews, discard_draft=discard_draft,
         )
         review_id = existing["id"]
-        published = True
     # Published, or found by --resume: the event describes this review
-    # whatever follows, such as a root that cannot be posted, if the read
-    # after publishing confirms it. An answer showing another review, such
-    # as a draft, changes nothing else.
+    # whatever follows, such as a root that cannot be posted.
     basis["id"] = review_id
-    if published:
-        events.outcome(outcome)
+    events.outcome(outcome)
     # Read after publication: partial success is recoverable by this exact
     # review ID.
-    later = forge.snapshot(number)
-    failures: list[str] = []
-    current = state_for(repository, later, failures=failures)
-    basis.update(read=later, derived=current, failed=failures)
+    current = state_for(repository, forge.snapshot(number))
+    basis["state"] = current
     failed = []
     for fid, item in zip(ids, inputs):
         finding = find_finding(current, fid)
@@ -1282,12 +1121,10 @@ def post_review(
             " thread open"
         )
     # The read after posting the roots decides from here on, also when it
-    # fails (#184 decision 6), and holds the anchors the forge kept (REV-15).
-    basis["read"] = None
-    last = forge.snapshot(number)
-    failures = []
-    final = state_for(repository, last, failures=failures)
-    basis.update(read=last, derived=final, failed=failures)
+    # fails, and holds the anchors the forge kept (REV-15).
+    basis["state"] = None
+    final = state_for(repository, forge.snapshot(number))
+    basis["state"] = final
     missing = [fid for fid in ids if find_finding(final, fid)["unanchored"]]
     if missing:
         raise ForgeError(
@@ -1400,30 +1237,15 @@ def reply_thread(
                 "fixed SHA must name a local commit absent from the finding"
                 " opening head"
             )
-
-    def outcome() -> dict[str, object]:
-        return {
-            "disposition": disposition,
-            "verification": verification,
-            "rejection": (
-                "not-pursued" if not_pursued
-                else "deferred" if deferred_to is not None else None
-            ),
-        }
-
-    receipt = WriteReceipt()
-    try:
-        reply = forge.reply(number, finding["root"]["id"], body, receipt)
-    except (Exception, KeyboardInterrupt):
-        # Posted, though its read-back failed or was interrupted.
-        if receipt.shown:
-            events.outcome(outcome)
-        raise
-    # Only a reply the answer shows in this finding's thread (REV-11).
-    if reply.in_reply_to_id == finding["root"]["id"] and shows_comment(
-        reply.evidence, forge.account, body,
-    ):
-        events.outcome(outcome)
+    reply = forge.reply(number, finding["root"]["id"], body)
+    events.outcome(lambda: {
+        "disposition": disposition,
+        "verification": verification,
+        "rejection": (
+            "not-pursued" if not_pursued
+            else "deferred" if deferred_to is not None else None
+        ),
+    })
     return asdict(reply)
 
 
@@ -1577,7 +1399,7 @@ def post_decision(
     # budget effect.
     if task is not None and latest and latest.get("task") == task:
         decision = latest
-        reused = shown = True
+        reused = True
     else:
         if budget is not None and budget <= state["budget"]["used"]:
             raise GateError(
@@ -1586,11 +1408,8 @@ def post_decision(
         full_body = header + "\n\n" + body
         if task is not None:
             full_body += "\n\n" + task
-        posted = forge.comment(number, full_body)
-        decision = asdict(posted)
+        decision = asdict(forge.comment(number, full_body))
         reused = False
-        # Only a decision the answer shows (Task item 2).
-        shown = shows_comment(posted, forge.account, full_body)
     # A reused decision is described as the forge holds it, not as this run
     # asked: by its accepted Decision record line, and null without one
     # (REV-13). Its header holds its budget.
@@ -1599,15 +1418,14 @@ def post_decision(
          record_value(latest["recommendation"]), latest.get("budget"))
         if reused else (kind, merge_instruction, recommendation, budget)
     )
-    if shown:
-        events.outcome(lambda: {
-            "kind": recorded[0],
-            "merge_instruction": recorded[1],
-            "recommendation": recorded[2],
-            "budget": recorded[3],
-            "task_amended": task is not None,
-            "reused": reused,
-        })
+    events.outcome(lambda: {
+        "kind": recorded[0],
+        "merge_instruction": recorded[1],
+        "recommendation": recorded[2],
+        "budget": recorded[3],
+        "task_amended": task is not None,
+        "reused": reused,
+    })
     if task is not None:
         try:
             # Re-read before mirroring so a newer report is retained.
@@ -1636,9 +1454,6 @@ def post_stop(
             "stop body must summarize the remaining problems without a"
             " protocol header"
         )
-    text = header + "\n\n" + body.strip()
-    comment = forge.comment(number, text)
-    # Only a STOPPED comment the answer shows (Task item 2).
-    if shows_comment(comment, forge.account, text):
-        events.outcome(lambda: {"reason": reason})
+    comment = forge.comment(number, header + "\n\n" + body.strip())
+    events.outcome(lambda: {"reason": reason})
     return asdict(comment)

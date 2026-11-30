@@ -27,15 +27,6 @@ def recording(name: str) -> object:
     return json.loads((RECORDINGS / name).read_text())["response"]["body"]
 
 
-def mark_write(settings: dict) -> None:
-    """The first accepted review or review comment creates the file
-    ``mark_after_write`` names, so a test can fail a later step of the same
-    run, such as the read-back's token check (#184)."""
-    mark = settings.pop("mark_after_write", None)
-    if mark:
-        Path(mark).write_text("")
-
-
 def review_wire(row: dict) -> dict:
     template = recording("022-e2-body-first.json")
     template.update(deepcopy(row))
@@ -320,11 +311,6 @@ class Handler(BaseHTTPRequestHandler):
         # review comment fails, as a dropped connection would (#184 REV-5).
         if self.command == "GET" and settings.pop("fail_next_read", False):
             return 503, {"message": "injected read-back failure"}
-        # read_back_answer = {"value": v}: the first read after an accepted
-        # review answers 200 with v, which is not a review, as a gateway
-        # answering for the forge would (#184).
-        if self.command == "GET" and "next_read_answer" in settings:
-            return 200, settings.pop("next_read_answer")
         parsed = urlsplit(self.path)
         api_prefix = self.server.path_prefix + "/api/v1"
         if not parsed.path.startswith(api_prefix + "/"):
@@ -338,18 +324,12 @@ class Handler(BaseHTTPRequestHandler):
         # settings["fail_snapshot_read"] = n fails the n-th read of a pull
         # request itself, which begins each snapshot, counted from
         # settings["snapshot_reads"] (#184 REV-8).
-        # settings["mark_at_snapshot_read"] = {"read": n, "mark": path}
-        # creates that file at the n-th such read, so a test can fail a Git
-        # check that the command makes for that read alone (#184).
         if (self.command == "GET" and len(parts) == 5
                 and parts[0] == "repos" and parts[3] == "pulls"):
             settings["snapshot_reads"] = settings.get("snapshot_reads", 0) + 1
             if settings["snapshot_reads"] == settings.get(
                     "fail_snapshot_read"):
                 return 503, {"message": "injected snapshot read failure"}
-            marked = settings.get("mark_at_snapshot_read")
-            if marked and settings["snapshot_reads"] == marked["read"]:
-                Path(marked["mark"]).write_text("")
         if parts == ["version"]:
             return 200, {"version": settings.get("version", "16.0.3")}
         if (
@@ -584,37 +564,25 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 if settings.get("fail_read_after_write"):
                     settings["fail_next_read"] = True
-                if settings.get("read_back_answer"):
-                    settings["next_read_answer"] = (
-                        settings["read_back_answer"]["value"])
-                mark_write(settings)
-                # review_answer_fields replaces fields of the stored review
-                # in the answer alone, such as its ID (#184).
-                return 200, {**review_wire(row),
-                             **settings.get("review_answer_fields", {})}
+                return 200, review_wire(row)
             rows = [
                 review_wire(r) for r in reviews
                 if r["state"] != "PENDING" or r["user"]["login"] == account
             ]
-            # settings["lag_snapshot_read"] = {"read": n, "until": m,
-            # "since": k} leaves the reviews added since the k-th snapshot
-            # read, by default the one before the n-th, out of the review
-            # list of the n-th snapshot read, counted as for
-            # fail_snapshot_read, and of each one up to the m-th when given,
-            # as a read that lags behind the write would (#184). It records
-            # in settings["lagged"] which reviews the last such read left
-            # out.
+            # settings["lag_snapshot_read"] = {"read": n, "since": k} leaves
+            # the reviews added since the k-th snapshot read, by default the
+            # one before the n-th, out of the review list of the n-th,
+            # counted as for fail_snapshot_read, as a read that lags behind
+            # a write would (#184). settings["lagged"] lists them.
             lag = settings.get("lag_snapshot_read")
             if lag:
                 seen = settings.setdefault("seen_reviews", {})
                 reads = settings.get("snapshot_reads", 0)
-                before = seen.get(str(lag.get("since", lag["read"] - 1)))
                 seen[str(reads)] = [row["id"] for row in rows]
-                if (lag["read"] <= reads <= lag.get("until", lag["read"])
-                        and before is not None):
-                    settings["lagged"] = {"hidden": [
-                        row["id"] for row in rows if row["id"] not in before
-                    ], "pending": []}
+                before = seen.get(str(lag.get("since", lag["read"] - 1)))
+                if reads == lag["read"] and before is not None:
+                    settings["lagged"] = [
+                        row["id"] for row in rows if row["id"] not in before]
                     rows = [row for row in rows if row["id"] in before]
             if settings.get("request_review_rows"):
                 rows.insert(
@@ -643,19 +611,9 @@ class Handler(BaseHTTPRequestHandler):
                 if fid in settings.get("fail_roots", []):
                     return 422, {"message": "injected root failure"}
                 start = body["new_position"]
-                # reply_elsewhere: a reply is stored in, and answered for,
-                # another review, path, or position than the requested
-                # conversation's (#184 REV-11).
-                moved = (None if body["body"].startswith("[")
-                         else settings.get("reply_elsewhere"))
-                if moved == "position":
-                    start += 20
                 row = self.record(model, account, body["body"])
                 row.update(
-                    pull_request_review_id=(
-                        review_id + 100 if moved == "review" else review_id
-                    ),
-                    path="another.py" if moved == "path" else body["path"],
+                    pull_request_review_id=review_id, path=body["path"],
                     position=start,
                     line=start + body.get("extra_lines_count", 0),
                     start_line=(
@@ -668,13 +626,7 @@ class Handler(BaseHTTPRequestHandler):
                     pr.setdefault("comments", []).append(row)
                 if settings.get("fail_read_after_write"):
                     settings["fail_next_read"] = True
-                mark_write(settings)
-                answer = comment_wire(row, pr, settings)
-                if settings.get("answer_other_body"):
-                    # The answer shows text other than the stored comment's,
-                    # so it does not confirm the write (#184 REV-6).
-                    answer["body"] += " (shown otherwise)"
-                return 200, answer
+                return 200, comment_wire(row, pr, settings)
             rows = [comment_wire(c, pr, settings)
                     for c in pr.get("comments", [])
                     if c["pull_request_review_id"] == review_id]

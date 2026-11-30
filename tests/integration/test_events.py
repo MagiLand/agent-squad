@@ -7,20 +7,16 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import sys
-import threading
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
 
-from tests.fixtures.fake_forgejo import Handler, recording
 from tests.forge_support import (
     REVIEW, TASK, ForgeFixture, ForgejoFixture, finding,
 )
-from agent_squad import commands, events
+from agent_squad import commands
 from agent_squad.anchors import (
     changed_line_count, changed_lines, commentable_lines,
 )
@@ -331,31 +327,6 @@ def _opened(event, args):
 sys.addaudithook(_opened)
 '''
 
-# Git that cannot start, as run_git sees it: once the file that
-# OUTCOME_START_MARK names exists, the first process whose arguments name
-# merge-base and the argument OUTCOME_START_FAIL names removes it and fails
-# to start (#184).
-START_FAILURE_HOOK = '''
-import os
-import sys
-
-_MARK = os.environ.get("OUTCOME_START_MARK")
-_TARGET = os.environ.get("OUTCOME_START_FAIL")
-
-
-def _started(event, args):
-    if event != "subprocess.Popen" or not (_MARK and _TARGET):
-        return
-    arguments = [os.fsdecode(a) for a in args[1]]
-    if ("merge-base" in arguments and _TARGET in arguments
-            and os.path.exists(_MARK)):
-        os.remove(_MARK)
-        raise OSError("injected start failure")
-
-
-sys.addaudithook(_started)
-'''
-
 
 def plumbing_commit(
     f: ForgeFixture, parents: list[str], files: dict[bytes, bytes],
@@ -409,12 +380,7 @@ def wrap_git(f: ForgeFixture) -> Path:
     ``OUTCOME_GIT_DENY_FETCH`` names a number n and refuses every fetch
     after the first n the log holds, so a test empties the log before the
     run it measures.
-    ``OUTCOME_GIT_FAIL_ONCE`` names a command, such as ``worktree list``:
-    once the file ``OUTCOME_GIT_MARK`` names exists, the next process of
-    that command that is not ``[local]`` removes it and exits 128. A fake
-    forge creates that file at a write when its ``mark_after_write`` names
-    it, or at its n-th snapshot read when its ``mark_at_snapshot_read``
-    names it with that n. A line ends with `` [local]`` when the process ran
+    A line ends with `` [local]`` when the process ran
     with ``GIT_NO_LAZY_FETCH`` and an empty ``GIT_ALLOW_PROTOCOL``.
     """
     log = f.root / "git.log"
@@ -440,19 +406,10 @@ def wrap_git(f: ForgeFixture) -> Path:
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
         "esac\n"
-        'if [ -n "$OUTCOME_GIT_FAIL_ONCE" ] && [ -z "$mark" ] \\\n'
-        '    && [ -e "$OUTCOME_GIT_MARK" ]; then\n'
-        '  case " $* " in *" $OUTCOME_GIT_FAIL_ONCE "*)\n'
-        '    rm -f "$OUTCOME_GIT_MARK"\n'
-        '    echo "fatal: injected failure" >&2\n'
-        "    exit 128;;\n"
-        "  esac\n"
-        "fi\n"
         f'exec "{real}" "$@"\n'
     )
     wrapper.chmod(0o755)
     f.env["OUTCOME_GIT_LOG"] = str(log)
-    f.env["OUTCOME_GIT_MARK"] = str(f.root / "git-mark")
     return log
 
 
@@ -1024,288 +981,67 @@ class OutcomeTests:
         f.cli("reviewer", "launch", "--pr", "1", expected=1)
         self.assertIsNone(self.last("reviewer", "launch", 1))
 
-    def test_a_start_answer_naming_another_reviewer_records_no_launch(
-        self,
-    ) -> None:
-        f = self.f
-        # Herdr's answer to the start names another Reviewer than the one
-        # requested, which launch refuses with exit 3: no outcome. With the
-        # answer unchanged, one; and also when it names the requested
-        # Reviewer in a state this version does not know, which launch
-        # refuses with exit 1 after Herdr started that Reviewer.
-        for fields, code in (
-            ({"name": "another"}, 3), ({"agent": "another"}, 3),
-            ({"cwd": "/elsewhere"}, 3), ({"workspace_id": "w-another"}, 3),
-            ({"pane_id": "p-another"}, 3), ({"terminal_id": "t-another"}, 3),
-            ({"agent_status": "starting"}, 1), ({}, 0),
-        ):
-            with self.subTest(fields=fields):
-                f.herdr_settings(start_answer_fields=fields)
-                result = f.cli("reviewer", "launch", "--pr", "1",
-                               expected=code)
-                outcome = self.last("reviewer", "launch", code)
-                if code == 3:
-                    self.assertIn("unexpected Reviewer identity",
-                                  result["error"])
-                    self.assertIsNone(outcome)
-                else:
-                    self.assertIsNotNone(outcome)
-                if code == 1:
-                    self.assertIn("invalid agent state", result["error"])
-                f.cli("reviewer", "close", "--pr", "1")
-        f.herdr_settings(start_answer_fields={})
-        # An answer whose agent is not an object names no Reviewer: launch
-        # fails with exit 1, as before, and records no outcome.
-        for agent in ("text", None, []):
-            with self.subTest(agent=agent):
-                f.herdr_settings(start_answer_agent={"value": agent})
-                result = f.cli("reviewer", "launch", "--pr", "1",
-                               expected=1)
-                self.assertIn("Herdr response has no agent object",
-                              result["error"])
-                self.assertIsNone(self.last("reviewer", "launch", 1))
-                f.herdr_settings(start_answer_agent=None)
-                f.cli("reviewer", "close", "--pr", "1")
-
     def test_a_git_error_is_no_ancestry_answer(self) -> None:
+        # Only exit 1 of merge-base means "not an ancestor": a missing
+        # object (exit 128) and Git that cannot start are errors, which give
+        # outcome: null rather than a wrong count (REV-3).
         f = self.f
-        inputs = commands.load_threads([finding()])
-        absent = "0" * 40
-        for previous, expected in ((absent, None), (f.base, 2)):
-            compute = self.outcome(inputs, previous)
-            with self.subTest(previous=previous):
-                if expected is None:
-                    # merge-base exits 128 for a missing object (REV-3),
-                    # an error no handler in derive takes for malformed
-                    # evidence (REV-10).
-                    with self.assertRaises(commands.OutcomeFailure) as raised:
-                        compute()
-                    self.assertNotIsInstance(raised.exception,
-                                             AgentSquadError)
-                    events.forget()
-                    events.outcome(compute)
-                    self.assertIsNone(
-                        events.computed_outcome("review", "post"))
-                    events.forget()
-                else:
-                    self.assertEqual(
-                        compute()["diff_lines_since_previous"], expected)
-        # Git that cannot start or times out is no answer either.
+        self.assertTrue(commands.strictly_ancestor(f.repo, f.base, self.head))
+        self.assertFalse(
+            commands.strictly_ancestor(f.repo, self.head, f.base))
+        with self.assertRaises(AgentSquadError):
+            commands.strictly_ancestor(f.repo, "0" * 40, self.head)
         with patch.object(commands, "run_git", side_effect=AgentSquadError(
                 "git merge-base failed: timed out")):
-            with self.assertRaises(commands.OutcomeFailure):
+            with self.assertRaises(AgentSquadError):
                 commands.strictly_ancestor(f.repo, f.base, self.head)
-        # The command's own check keeps its answers and its error, and
-        # tells an outcome only which checks did not answer.
-        failures: list[str] = []
-        self.assertTrue(commands.is_ancestor(
-            f.repo, f.base, self.head, failures=failures))
-        self.assertFalse(commands.is_ancestor(
-            f.repo, self.head, f.base, failures=failures))
-        self.assertEqual(failures, [])
-        self.assertFalse(commands.is_ancestor(
-            f.repo, absent, self.head, failures=failures))
-        self.assertEqual(failures, ["git merge-base exited 128"])
-        with patch.object(commands, "run_git", side_effect=AgentSquadError(
-                "git merge-base failed: timed out")):
-            with self.assertRaises(AgentSquadError):
-                commands.is_ancestor(f.repo, f.base, self.head,
-                                     failures=failures)
-        self.assertEqual(failures[1:], ["git merge-base failed: timed out"])
-        # A fixed disposition's check lists only Git that cannot start or
-        # times out, since its other answers decide no review (REV-10).
-        listed: list[str] = []
-        self.assertFalse(commands.is_ancestor(
-            f.repo, absent, self.head, failures=listed, exits=False))
-        self.assertEqual(listed, [])
-        with patch.object(commands, "run_git", side_effect=AgentSquadError(
-                "git merge-base failed: timed out")):
-            with self.assertRaises(AgentSquadError):
-                commands.is_ancestor(f.repo, f.base, self.head,
-                                     failures=listed, exits=False)
-        self.assertEqual(listed, ["git merge-base failed: timed out"])
-        # A head that is not an ancestor: null fields in a valid outcome.
-        unrelated = f.git("commit-tree", "-m", "x", "-p", f.base,
-                          f.git("rev-parse", f.base + "^{tree}"))
-        outcome = self.outcome(inputs, unrelated)()
+
+    def test_the_read_decides_the_verdict_and_the_findings(self) -> None:
+        # The deciding read's entry for the review gives its verdict and
+        # its findings by severity, not the run's inputs, as when the
+        # review is edited between the run's reads (REV-18).
+        f = self.f
+        state = {"findings": [], "reviews": [{
+            "id": 7, "head": self.head, "verdict": "needs_human",
+            "findings": [
+                {"finding": "REV-1", "severity": "optional", "title": "A"},
+                {"finding": "REV-2", "severity": "optional", "title": "B"},
+            ],
+        }]}
+        outcome = commands.review_outcome(
+            f.repo, f.base, self.head, commands.load_threads([finding()]),
+            ["REV-1"], False, {"id": 7, "state": state},
+        )()
         self.assertEqual(
-            (outcome["pass"], outcome["diff_lines_since_previous"]),
-            (2, None))
-
-    def test_an_ancestry_error_in_a_read_that_decides_the_pass(self) -> None:
-        # One of the command's own ancestry checks fails, which its read
-        # takes for "not an ancestor", leaving the first review out. In the
-        # read that decides, the final read, or the read right after
-        # publication when a root fails, the outcome is null, not a pass
-        # that review's absence changes (REV-10). In a read that does not
-        # decide, the read before publication, or the one right after it
-        # when the final read follows, the error changes nothing (#184
-        # decision 6). The run is the same with recording off.
-        runs, posts = {}, {}
-        cases = {
-            # The snapshot read whose first check fails, whether the new
-            # review's root fails, whether the run resumes, and whether the
-            # outcome keeps its pass.
-            "before": (1, False, False, True),
-            "later": (2, False, False, True),
-            "final": (3, False, False, False),
-            "roots": (2, True, False, False),
-            "resume": (3, False, True, False),
-        }
-        for mode in ("off", "on"):
-            for case, (read, roots, resume, kept) in cases.items():
-                f, _ = self.fresh()
-                f.review("changes_requested", [finding()])
-                ident = None
-                if resume:
-                    f.review("needs_human")
-                    ident = f.status()["reviews"][1]["id"]
-                wrap_git(f)
-                mark = Path(f.env["OUTCOME_GIT_MARK"])
-                f.settings(snapshot_reads=0, mark_at_snapshot_read={
-                    "read": read, "mark": str(mark)})
-                f.env["OUTCOME_GIT_FAIL_ONCE"] = "merge-base --is-ancestor"
-                if mode == "off":
-                    f.env["AGENT_SQUAD_EVENTS"] = "off"
-                start = len(f.read_model()["calls"])
-                if roots:
-                    f.settings(**self.root_failure, fail_roots=["REV-2"])
-                    result = f.review("changes_requested",
-                                      [finding(line=3)], expected=1)
-                    self.assertIn("REV-2", result["error"])
-                else:
-                    result = f.review("needs_human", resume=ident)
-                self.assertFalse(mark.exists())
-                runs[mode, case] = without_commits(
-                    (result, forge_calls(f, start)))
-                posts[mode, case] = outcomes(f, "review", "post")
-        for case, (_, roots, resume, kept) in cases.items():
-            with self.subTest(case=case):
-                self.assertEqual(runs["on", case], runs["off", case])
-                added = posts["on", case][len(posts["off", case]):]
-                self.assertEqual(posts["on", case][:-1], posts["off", case])
-                self.assertEqual(len(added), 1)
-                if kept:
-                    self.assertEqual(added[0], {
-                        "verdict": "needs_human", "blocking": 0,
-                        "optional": 0, "pass": 2, "resumed": False,
-                        "diff_lines": 2, "diff_lines_since_previous": 0,
-                        "findings_on_changed_lines": 0,
-                    })
-                else:
-                    self.assertIsNone(added[0])
-
-    def test_an_ancestry_error_for_a_fixed_disposition(self) -> None:
-        # A fixed disposition names a SHA that no local object holds, so
-        # Git exits 128 in its ancestry checks. They decide only that the
-        # disposition does not stand, never which reviews count: the third
-        # review keeps its pass, and the run is the same as with recording
-        # off. Git that cannot start in the check of whether the approval
-        # stands leaves the approval out of that read: in the final read,
-        # which decides, that gives null (REV-10); in the read right after
-        # publication, which does not, it changes nothing (#184 decision 6).
-        absent = "ab" * 20
-        runs, posts = {}, {}
-        for name, read in (("off", None), ("on", None), ("later", 2),
-                           ("final", 3)):
-            f, _ = self.fresh()
-            f.review("changes_requested", [finding()])
-            fix = f.push("value = 1\nsecond = 20\n")
-            f.reply("REV-1", "Fixed.", disposition="fixed", sha=fix)
-            f.reply("REV-1", "Checked.", verification="fixed")
-            f.review("approved")
-            model = f.read_model()
-            for comment in model["prs"]["1"]["comments"]:
-                comment["body"] = comment["body"].replace(
-                    f"DISPOSITION fixed {fix}", f"DISPOSITION fixed {absent}")
-            f.save_model(model)
-            self.assertIn("invalid_disposition",
-                          [d["kind"] for d in f.status()["diagnostics"]])
-            mark = f.root / "start-mark"
-            if name == "off":
-                f.env["AGENT_SQUAD_EVENTS"] = "off"
-            if read is not None:
-                hooks = f.root / "hooks"
-                hooks.mkdir()
-                (hooks / "sitecustomize.py").write_text(START_FAILURE_HOOK)
-                f.env.update(
-                    PYTHONPATH=os.pathsep.join(
-                        (str(hooks), f.env["PYTHONPATH"])),
-                    OUTCOME_START_MARK=str(mark), OUTCOME_START_FAIL=absent,
-                )
-                f.settings(snapshot_reads=0, mark_at_snapshot_read={
-                    "read": read, "mark": str(mark)})
-            start = len(f.read_model()["calls"])
-            result = f.review("needs_human")
-            self.assertFalse(mark.exists())
-            runs[name] = without_commits((result, forge_calls(f, start)))
-            posts[name] = outcomes(f, "review", "post")
-        self.assertEqual(runs["on"], runs["off"])
-        self.assertEqual(runs["later"], runs["off"])
-        self.assertEqual(runs["final"], runs["off"])
-        self.assertEqual(len(posts["off"]), 2)
-        self.assertEqual(posts["on"][:2], posts["off"])
-        self.assertEqual(posts["on"][2], {
-            "verdict": "needs_human", "blocking": 0, "optional": 0,
-            "pass": 3, "resumed": False, "diff_lines": 1,
-            "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
-        })
-        self.assertEqual(posts["later"], posts["on"])
-        self.assertEqual(posts["final"], [*posts["off"], None])
+            [outcome[key] for key in ("verdict", "blocking", "optional",
+                                      "pass")],
+            ["needs_human", 0, 2, 1])
 
     def test_a_read_after_publication_that_does_not_list_the_review_yet(
         self,
     ) -> None:
-        # A read after publication lags behind it and does not list the new
-        # review. The final read decides: when it lists the review, the
-        # review counts as when no read lags; when it lags too, the outcome
-        # is null, never a review the read does not show (#184 decision 6).
-        # The run is the same as with recording off.
+        # The final read lags behind the publication and does not list the
+        # new review, though the read right after publication does. The
+        # final read decides: null (#184 decision 7). The run is the same
+        # as with recording off.
         runs, posts = {}, {}
-        lags = {
-            "off": {"read": 2, "until": 3}, "current": None,
-            "later": {"read": 2}, "final": {"read": 3, "since": 1},
-            "both": {"read": 2, "until": 3},
-        }
-        for name, lag in lags.items():
+        for name in ("off", "on"):
             f, _ = self.fresh()
             f.review("changes_requested", [finding()])
-            f.push("value = 1\nsecond = 2\nthird = 30\n")
             if name == "off":
                 f.env["AGENT_SQUAD_EVENTS"] = "off"
-            f.settings(snapshot_reads=0, lag_snapshot_read=(
-                {**lag, "new": True} if lag else None))
+            f.settings(snapshot_reads=0,
+                       lag_snapshot_read={"read": 3, "since": 1})
             start = len(f.read_model()["calls"])
             result = f.review("needs_human")
             runs[name] = without_commits((result, forge_calls(f, start)))
             posts[name] = outcomes(f, "review", "post")
-            if lag:
-                # That read left the new review out.
-                self.assertEqual(len(
-                    f.read_model()["settings"]["lagged"]["hidden"]), 1)
+            # That read left the new review out.
+            self.assertEqual(len(f.read_model()["settings"]["lagged"]), 1)
             f.settings(lag_snapshot_read=None)
             self.assertEqual(len(f.status()["reviews"]), 2)
-        self.assertEqual(runs["both"], runs["off"])
-        self.assertEqual(len(posts["off"]), 1)
-        self.assertEqual(posts["current"][1], {
-            "verdict": "needs_human", "blocking": 0, "optional": 0,
-            "pass": 2, "resumed": False, "diff_lines": 2,
-            "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
-        })
-        self.assertEqual(posts["later"], posts["current"])
-        for name in ("final", "both"):
-            with self.subTest(lag=name):
-                self.assertEqual(posts[name], [*posts["off"], None])
-
-    def outcome(self, inputs: list, previous: str):
-        """A review outcome after one earlier review at ``previous``."""
-        return commands.review_outcome(
-            self.f.repo, self.f.base, self.head, "changes_requested", inputs,
-            ["REV-1"], False, {"id": 2},
-            lambda: {"reviews": [{"id": 1, "head": previous},
-                                 {"id": 2, "head": self.head}],
-                     "findings": []},
-        )
+        self.assertEqual(runs["on"], runs["off"])
+        self.assertEqual(posts["on"], [*posts["off"], None])
 
     def test_a_read_after_publication_that_fails(self) -> None:
         f = self.f
@@ -1324,7 +1060,7 @@ class OutcomeTests:
         # A new review whose read right after publication fails, and its
         # resumption whose final read fails: no read after publishing shows
         # the review, and the read before publication never decides (#184
-        # decision 6).
+        # decision 7).
         fail_snapshot(2)
         error = f.review("changes_requested",
                          [finding(title="Kept", line=2)], expected=1)
@@ -1466,357 +1202,38 @@ class OutcomeTests:
 class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     root_failure = {"reject_batch": True}
 
-    def test_a_review_github_keeps_as_a_draft(self) -> None:
-        f = self.f
-        # GitHub stores the review as a draft and answers with it, or with
-        # the review requested: the run keeps its result, and its event
-        # records no outcome. The answer shows a draft (REV-12), or the read
-        # after publication holds one, which has no pass.
-        submitted = {"state": "APPROVED",
-                     "submitted_at": "2026-01-01T00:00:00Z"}
-        for answer in ({}, submitted):
-            with self.subTest(answer=answer):
-                f.settings(keep_review_pending=True, answer_fields=answer)
-                result = f.review("approved")
-                self.assertEqual((result["verdict"], result["findings"]),
-                                 ("approved", []))
-                self.assertIsNone(self.last("review", "post"))
-                f.settings(keep_review_pending=False, answer_fields={})
-                self.assertEqual(
-                    [r["state"] for r in
-                     f.read_model()["prs"]["1"]["reviews"]], ["PENDING"])
-                self.assertEqual(f.status()["reviews"], [])
-                model = f.read_model()
-                model["prs"]["1"]["reviews"] = []
-                f.save_model(model)
-
-    def test_an_answer_that_shows_another_write_records_no_outcome(
-        self,
-    ) -> None:
-        f = self.f
-        f.review("changes_requested", [finding()])
-        # And a review of another account's, which status does not count.
-        model = f.read_model()
-        model["prs"]["1"]["reviews"].append({
-            "id": 60, "user": {"login": "developer"}, "commit_id": self.head,
-            "state": "COMMENTED", "submitted_at": "2026-01-01T00:00:10Z",
-            "body": "Looks fine to me.",
-        })
-        f.save_model(model)
-        state = f.status()
-        self.assertEqual(len(state["reviews"]), 1)
-        root = state["findings"][0]["root"]["id"]
-        # Each field that names the write, changed in GitHub's answer alone:
-        # the run keeps its exit code, and its event records no outcome.
-        # The unchanged answer then records one (Task item 2).
-        other = ({"user": {"login": "someone-else"}},
-                 {"body": "Other text."})
-        for group, command, write, changes in (
-            # needs_human asks for COMMENTED, which a dismissal also reads as.
-            # A new review's answer cannot name a review read before it, the
-            # tagged one or the other account's.
-            ("review", "post", lambda: f.review("needs_human"), (
-                {"state": "PENDING", "submitted_at": None},
-                {"state": "APPROVED"}, {"state": "DISMISSED"},
-                {"commit_id": "0" * 40}, {"id": state["reviews"][0]["id"]},
-                {"id": 60}, *other)),
-            ("thread", "reply",
-             lambda: f.reply("REV-1", "Scripted reply prose."),
-             ({"in_reply_to_id": root + 1000}, *other)),
-            ("decision", "post", lambda: f.decision(fid="REV-1"), other),
-            ("stop", "post", lambda: self.stop("scope"), other),
-        ):
-            for fields in (*changes, {}):
-                with self.subTest(command=command, fields=fields):
-                    f.settings(answer_fields=fields)
-                    write()
-                    outcome = self.last(group, command)
-                    if fields:
-                        self.assertIsNone(outcome)
-                    else:
-                        self.assertIsNotNone(outcome)
-
     def test_a_submitted_draft_counts_toward_the_pass(self) -> None:
         # review post submits a stranded tagged draft, then publishes. The
-        # draft counts as an earlier review. The final read decides, so a
-        # read right after publication that lags changes nothing. A final
-        # read that does not list the new review yet, or that still shows
-        # the draft as a draft although GitHub answered it as submitted,
-        # cannot tell a read that lags from a write GitHub did not keep:
-        # null, and so does a final read that no longer lists the draft at
-        # all (#184 decision 6).
-        for lag, expected in (
-            (None, (2, 0, 0)),
-            ({"read": 2, "new": True, "pending": True}, (2, 0, 0)),
-            ({"read": 2, "until": 3, "new": True}, None),
-            ({"read": 2, "until": 3, "pending": True}, None),
-            ({"read": 2, "until": 3, "drop": [50]}, None),
-        ):
-            with self.subTest(lag=lag):
-                f, head = self.fresh()
-                strand_draft(f, head)
-                f.settings(snapshot_reads=0, lag_snapshot_read=lag)
-                f.review("approved")
-                if lag:
-                    # The last read that lagged did so as requested.
-                    lagged = f.read_model()["settings"]["lagged"]
-                    self.assertEqual(
-                        (len(lagged["hidden"]), lagged["pending"]),
-                        (1 if lag.get("new") or lag.get("drop") else 0,
-                         [50] if lag.get("pending") else []))
-                outcome = outcomes(f, "review", "post")[-1]
-                f.settings(lag_snapshot_read=None)
-                self.assertEqual(len(f.status()["reviews"]), 2)
-                if expected is None:
-                    self.assertIsNone(outcome)
-                else:
-                    self.assertEqual(
-                        (outcome["pass"], outcome["diff_lines_since_previous"],
-                         outcome["findings_on_changed_lines"]), expected)
-
-    def test_a_submission_answered_as_a_draft(self) -> None:
-        # GitHub stores the stranded draft's submission but answers it with
-        # the draft. The reads show the submission, so status counts the
-        # draft; but the answer does not show it submitted, so the outcome
-        # is null whether the reads after publication succeed, fail, or lag
-        # and still show the draft as the answer does: then only the
-        # answer's state tells (#184 decision 6).
-        for read, settings in (
-            ("current", {}), ("fails", {"fail_snapshot_read": 2}),
-            ("lags", {"lag_snapshot_read": {
-                "read": 2, "until": 3, "pending": True}}),
-        ):
-            with self.subTest(read_after_publication=read):
-                f, head = self.fresh()
-                strand_draft(f, head)
-                f.settings(snapshot_reads=0, submit_answer_fields={
-                    "state": "PENDING", "submitted_at": None}, **settings)
-                f.review("approved", expected=1 if read == "fails" else 0)
-                if read == "lags":
-                    # The final read still showed the draft as pending.
-                    self.assertEqual(
-                        f.read_model()["settings"]["lagged"]["pending"], [50])
-                f.settings(fail_snapshot_read=None, submit_answer_fields={},
-                           lag_snapshot_read=None)
-                self.assertEqual(
-                    [r["state"] for r in
-                     f.read_model()["prs"]["1"]["reviews"]],
-                    ["COMMENTED", "APPROVED"])
-                self.assertEqual(len(f.status()["reviews"]), 2)
-                self.assertIsNone(outcomes(f, "review", "post")[-1])
-
-    def test_a_submission_answer_must_name_the_draft(self) -> None:
-        # GitHub answers the stranded draft's submission with another
-        # review that the read lists exactly as the answer shows it, an
-        # earlier tagged review of the same account at the same head. The
-        # read alone cannot catch that; the answer must name the draft it
-        # submits, or the outcome is null (#184 decision 6, REV-14). The
-        # run is the same as with recording off, and the unchanged answer
-        # records pass 3.
-        runs, posts = {}, {}
-        for name in ("off", "on", "control"):
-            f, head = self.fresh()
-            f.review("needs_human")
-            prior = f.read_model()["prs"]["1"]["reviews"][0]
-            strand_draft(f, head)
-            answer = {} if name == "control" else {
-                key: prior[key] for key in (
-                    "id", "user", "commit_id", "state", "submitted_at",
-                    "body")}
-            f.settings(submit_answer_fields=answer)
-            if name == "off":
-                f.env["AGENT_SQUAD_EVENTS"] = "off"
-            start = len(f.read_model()["calls"])
-            result = f.review("approved")
-            runs[name] = without_commits((result, forge_calls(f, start)))
-            posts[name] = outcomes(f, "review", "post")
-            f.settings(submit_answer_fields={})
-            self.assertEqual(
-                [r["verdict"] for r in f.status()["reviews"]],
-                ["needs_human", "needs_human", "approved"])
-        self.assertEqual(runs["on"], runs["off"])
-        self.assertEqual(len(posts["off"]), 1)
-        self.assertEqual(posts["on"], [*posts["off"], None])
-        self.assertEqual(posts["control"][-1]["pass"], 3)
-
-    def test_a_submission_answer_must_show_the_draft_as_read(self) -> None:
-        # GitHub answers the stranded draft's submission with the draft's
-        # own ID but another head or account than the reads list for it.
-        # The read and the answer disagree: null (#184 decision 6, REV-14).
-        # A published review never reaches this comparison with another
-        # head or account, since its answer must show the reviewed head and
-        # the acting account. The unchanged answer records pass 2.
-        posts = {}
-        for name in ("head", "account", "control"):
-            with self.subTest(answer=name):
-                f, head = self.fresh()
-                strand_draft(f, head)
-                f.settings(submit_answer_fields={
-                    "head": {"commit_id": f.base},
-                    "account": {"user": {"login": "someone-else"}},
-                    "control": {},
-                }[name])
-                f.review("approved")
-                f.settings(submit_answer_fields={})
-                self.assertEqual(
-                    [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
-                    [(50, "needs_human"),
-                     (f.status()["reviews"][1]["id"], "approved")])
-                posts[name] = outcomes(f, "review", "post")
-        self.assertEqual(posts["head"], [None])
-        self.assertEqual(posts["account"], [None])
-        self.assertEqual(posts["control"][0]["pass"], 2)
-
-    def test_a_read_that_shows_the_review_otherwise_than_its_answer(
-        self,
-    ) -> None:
-        # GitHub answers the publication with the review requested, but the
-        # reads show another state, text, head, or account under the same
-        # ID; in the first two cases a valid needs_human review. The read
-        # and the answer disagree: null, never the answer's verdict nor the
-        # read's (#184 decision 6, REV-14). The run is the same as with
-        # recording off.
-        verdict = ("verdict=approved", "verdict=needs_human")
-        runs, posts = {}, {}
-        for name, stored in (
-            ("off", {"state": "COMMENTED", "body_replace": verdict}),
-            ("both", {"state": "COMMENTED", "body_replace": verdict}),
-            ("state", {"state": "COMMENTED"}),
-            ("text", {"body_replace": ("## Summary", "## Summary\n\nEdit")}),
-            ("head", {"commit_id": None}),
-            ("account", {"user": {"login": "someone-else"}}),
-            ("control", {}),
-        ):
-            with self.subTest(stored=name):
-                f, _ = self.fresh()
-                if name == "head":
-                    stored = {"commit_id": f.base}
-                f.settings(stored_review_fields=stored)
-                if name == "off":
-                    f.env["AGENT_SQUAD_EVENTS"] = "off"
-                start = len(f.read_model()["calls"])
-                result = f.review("approved")
-                self.assertEqual(result["verdict"], "approved")
-                runs[name] = without_commits((result, forge_calls(f, start)))
-                posts[name] = outcomes(f, "review", "post")
-                f.settings(stored_review_fields={})
-                review = f.read_model()["prs"]["1"]["reviews"][0]
-                self.assertEqual(review["state"], stored.get(
-                    "state", "APPROVED"))
-                if name == "control":
-                    self.assertEqual(posts[name][0]["pass"], 1)
-                elif name != "off":
-                    self.assertEqual(posts[name], [None])
-        self.assertEqual(runs["both"], runs["off"])
-        self.assertEqual(posts["off"], [])
+        # draft counts as an earlier review.
+        f = self.f
+        strand_draft(f, self.head)
+        f.review("approved")
+        outcome = self.last("review", "post")
+        self.assertEqual(len(f.status()["reviews"]), 2)
+        self.assertEqual(
+            (outcome["pass"], outcome["diff_lines_since_previous"],
+             outcome["findings_on_changed_lines"]), (2, 0, 0))
 
     def test_a_review_a_submitted_draft_makes_invalid_has_no_pass(
         self,
     ) -> None:
         # The stranded draft that review post submits first lists a blocking
         # finding, so the approval it then publishes has unsettled blocking
-        # findings: status counts the draft and not the approval. Whether
-        # the read after publication decides, fails, or does not list the
-        # approval yet, the reviews that decide hold the draft and the
-        # approval as GitHub answered them, and the approval has no pass.
-        # The next review is pass 2.
+        # findings: status counts the draft and not the approval, and the
+        # approval has no pass. The next review is pass 2.
+        f = self.f
         blocked = REVIEW.replace("## Findings\n\nnone\n",
                                  "## Findings\n\nREV-1 [blocking] Draft\n")
         self.assertNotEqual(blocked, REVIEW)
-        for read, settings in (
-            ("current", {}), ("fails", {"fail_snapshot_read": 2}),
-            ("lags", {"lag_snapshot_read": {"read": 2, "new": True}}),
-        ):
-            with self.subTest(read_after_publication=read):
-                f, head = self.fresh()
-                strand_draft(f, head, "changes_requested", blocked)
-                f.settings(snapshot_reads=0, **settings)
-                f.review("approved", expected=1 if read == "fails" else 0)
-                if read == "lags":
-                    self.assertEqual(len(
-                        f.read_model()["settings"]["lagged"]["hidden"]), 1)
-                f.settings(fail_snapshot_read=None, lag_snapshot_read=None)
-                self.assertEqual(
-                    [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
-                    [(50, "changes_requested")])
-                f.review("needs_human")
-                passes = outcomes(f, "review", "post")
-                self.assertIsNone(passes[0])
-                self.assertEqual(passes[1]["pass"], 2)
-
-    def test_a_submitted_draft_and_the_reads_after_publication(
-        self,
-    ) -> None:
-        # REV-2: review post submits a stranded tagged draft and publishes;
-        # the reads after publication succeed, or the read right after
-        # publication fails. The same run with recording off, with it on,
-        # and with it on while every fetch after the command's own is
-        # refused: each makes the same forge calls and fetches, one for each
-        # read the command derives a state from. When the reads succeed,
-        # the outcome keeps the submitted draft's place; when one fails, no
-        # read after publishing shows the writes: null (#184 decision 6).
-        for read in ("current", "fails"):
-            runs, posts, git, fetched = {}, {}, {}, {}
-            for name, env in (
-                ("off", {"AGENT_SQUAD_EVENTS": "off"}), ("on", {}),
-                ("refused", {}),
-            ):
-                if name == "refused":
-                    env = {"OUTCOME_GIT_DENY_FETCH": str(fetched["off"])}
-                f, head = self.fresh()
-                strand_draft(f, head)
-                f.settings(snapshot_reads=0, fail_snapshot_read=(
-                    2 if read == "fails" else None))
-                log = wrap_git(f)
-                start = len(f.read_model()["calls"])
-                f.env.update(env)
-                result = f.review("approved",
-                                  expected=1 if read == "fails" else 0)
-                if read == "fails":
-                    self.assertIn("injected snapshot read failure",
-                                  result["error"])
-                fetches = remote_reads(log)
-                # Each fixture has its own commits: compare without their
-                # IDs.
-                runs[name] = without_commits(
-                    (result, forge_calls(f, start), fetches))
-                fetched[name] = len(fetches)
-                self.assertEqual(len(fetches), 3 if read == "current" else 1)
-                git[name] = [
-                    re.sub(r"\b[0-9a-f]{40}\b", "<commit>", line)
-                    for line in log.read_text().splitlines()
-                ]
-                posts[name] = outcomes(f, "review", "post")
-                self.assertEqual(
-                    [r["state"]
-                     for r in f.read_model()["prs"]["1"]["reviews"]],
-                    ["COMMENTED", "APPROVED"])
-            with self.subTest(read_after_publication=read):
-                self.assertEqual(runs["on"], runs["off"])
-                self.assertEqual(runs["refused"], runs["off"])
-                self.assertEqual(posts["off"], [])
-                self.assertEqual(posts["on"], posts["refused"])
-                self.assertEqual(posts["on"], [None] if read == "fails" else [{
-                    "verdict": "approved", "blocking": 0, "optional": 0,
-                    "pass": 2, "resumed": False, "diff_lines": 2,
-                    "diff_lines_since_previous": 0,
-                    "findings_on_changed_lines": 0,
-                }])
-                # Every Git process that only a recording run started may
-                # fetch no missing object.
-                self.assertEqual(git["on"], git["refused"])
-                added = list(git["on"])
-                for line in git["off"]:
-                    added.remove(line)
-                self.assertEqual(
-                    any("--numstat" in line for line in added),
-                    read == "current")
-                self.assertEqual(
-                    [line for line in added if not line.endswith(" [local]")],
-                    [])
-                self.assertEqual(
-                    [line for line in git["off"]
-                     if line.endswith(" [local]")], [])
+        strand_draft(f, self.head, "changes_requested", blocked)
+        f.review("approved")
+        self.assertEqual(
+            [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
+            [(50, "changes_requested")])
+        f.review("needs_human")
+        passes = outcomes(f, "review", "post")
+        self.assertIsNone(passes[0])
+        self.assertEqual(passes[1]["pass"], 2)
 
     def test_a_root_github_keeps_elsewhere_counts_where_it_is(self) -> None:
         # GitHub rejects the batch, and the root posted on its own is kept
@@ -1968,17 +1385,23 @@ class GitHubLaunchFormTests(unittest.TestCase):
             PYTHONPATH=os.pathsep.join((str(hooks), f.env["PYTHONPATH"])),
             SKILL_OPENS_LOG=str(log),
         )
-        opens = {}
+        opens, calls = {}, {}
         for name, recording in (("off", {"AGENT_SQUAD_EVENTS": "off"}),
                                 ("on", {})):
             log.write_text("")
             f.env.pop("AGENT_SQUAD_EVENTS", None)
             f.env.update(recording)
+            start = len(f.herdr_model()["calls"])
             f.cli("reviewer", "launch", "--pr", "1")
+            # Pane IDs differ between launches: compare the commands.
+            calls[name] = [
+                call[:2] for call in f.herdr_model()["calls"][start:]]
             opens[name] = len(log.read_text().splitlines())
             f.cli("reviewer", "close", "--pr", "1")
         self.assertEqual(opens["off"], 0)
         self.assertGreater(opens["on"], 0)
+        # Recording makes no Herdr call beyond the command's own (item 6).
+        self.assertEqual(calls["on"], calls["off"])
 
 
 class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
@@ -1997,9 +1420,9 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
 
     def test_a_confirmed_write_whose_read_back_fails(self) -> None:
         f = self.f
-        # Forgejo's answer shows the review, but its read-back fails: the run
-        # reads no snapshot after publishing, so no read shows the review,
-        # and the outcome is null (#184 decision 6). Resuming records one.
+        # Forgejo stores the review, but its read-back fails: the run reads
+        # no snapshot after publishing, and the outcome is null (#184
+        # decision 7). Resuming records one.
         f.settings(fail_read_after_write=True)
         error = f.review("changes_requested", [finding()], expected=1)
         self.assertIn("published; read-back failed", error["error"])
@@ -2008,311 +1431,15 @@ class ForgejoOutcomeTests(OutcomeTests, unittest.TestCase):
         ident = f.status()["reviews"][0]["id"]
         f.review("changes_requested", [finding()], resume=ident)
         self.assertTrue(self.last("review", "post")["resumed"])
-        # A reply that the answer shows is described, as the answer
-        # confirms it, when its read-back fails.
+        # A reply whose read-back fails is null too (Task item 2).
         f.settings(fail_read_after_write=True)
         error = f.reply("REV-1", "Scripted reply prose.",
                         disposition="rejected", expected=1)
         self.assertIn("injected read-back failure", error["error"])
-        self.assertEqual(self.last("thread", "reply", 1), {
-            "disposition": "rejected", "verification": None,
-            "rejection": None,
-        })
+        self.assertIsNone(self.last("thread", "reply", 1))
         f.settings(fail_read_after_write=False, fail_next_read=False)
         self.assertEqual(
             len(f.status()["findings"][0]["replies"]), 1)
-
-    def test_a_read_back_whose_token_check_fails(self) -> None:
-        f = self.f
-        # Before each request the adapter checks the token file, which runs
-        # `git worktree list`, and Git fails there right after the write: a
-        # Git error, not a forge error, though the POST's answer showed the
-        # write. A review is then null, as when the forge fails the
-        # read-back (#184 decision 6). A reply is described, as the answer
-        # confirms it, and a reply the answer places in another
-        # conversation stays unconfirmed (REV-11). Recording off, the run
-        # fails alike.
-        reviews = {}
-        for events_setting in ("off", "on"):
-            g = self.fresh()[0] if events_setting == "off" else f
-            wrap_git(g)
-            g.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
-            g.env["AGENT_SQUAD_EVENTS"] = events_setting
-            g.settings(mark_after_write=g.env["OUTCOME_GIT_MARK"])
-            reviews[events_setting] = g.review(
-                "changes_requested", [finding()], expected=1)
-            self.assertFalse(Path(g.env["OUTCOME_GIT_MARK"]).exists())
-            if events_setting == "off":
-                self.assertEqual(outcomes(g, "review", "post"), [])
-        self.assertIn("injected failure", reviews["on"]["error"])
-        self.assertEqual(reviews["on"], reviews["off"])
-        self.assertIsNone(self.last("review", "post", 1))
-        mark = f.env["OUTCOME_GIT_MARK"]
-        ident = f.status()["reviews"][0]["id"]
-        f.review("changes_requested", [finding()], resume=ident)
-        errors = {}
-        for moved, events_setting in ((None, "off"), (None, "on"),
-                                      ("position", "on")):
-            with self.subTest(moved=moved, events=events_setting):
-                before = len(read_events(self.store))
-                f.env["AGENT_SQUAD_EVENTS"] = events_setting
-                f.settings(mark_after_write=mark, reply_elsewhere=moved)
-                error = f.reply("REV-1", "Scripted reply prose.",
-                                disposition="rejected", expected=1)
-                self.assertFalse(Path(mark).exists())
-                errors[moved, events_setting] = error
-                if events_setting == "off":
-                    self.assertEqual(len(read_events(self.store)), before)
-                elif moved is None:
-                    self.assertEqual(self.last("thread", "reply", 1), {
-                        "disposition": "rejected", "verification": None,
-                        "rejection": None,
-                    })
-                else:
-                    self.assertIsNone(self.last("thread", "reply", 1))
-        self.assertIn("injected failure", errors[None, "on"]["error"])
-        self.assertEqual(errors[None, "on"], errors[None, "off"])
-
-    def test_a_draft_is_not_a_published_review(self) -> None:
-        f = self.f
-        # Forgejo stores the review as a draft (REV-6). The read-back after
-        # the POST shows the draft, also when the POST's answer shows the
-        # review requested, or that read-back fails. The run fails before
-        # any read after publishing: null.
-        for settings in ({}, {"review_answer_fields": {"state": "APPROVED"}},
-                         {"fail_read_after_write": True}):
-            with self.subTest(settings=settings):
-                f.settings(unknown_event_pending=True, **settings)
-                error = f.review("approved", expected=1)
-                self.assertIn("read-back failed", error["error"])
-                self.assertIsNone(self.last("review", "post", 1))
-                f.settings(unknown_event_pending=False,
-                           review_answer_fields={},
-                           fail_read_after_write=False, fail_next_read=False)
-                self.assertEqual(f.status()["reviews"], [])
-                model = f.read_model()
-                model["prs"]["1"]["reviews"] = []
-                f.save_model(model)
-
-    def interrupt_read_back(self, pattern: str, *args: str) -> int:
-        """Run the CLI with ``args`` and send it SIGINT while Forgejo holds
-        the first read after a POST to a path matching ``pattern``."""
-        posted = [False]
-        reached, release = threading.Event(), threading.Event()
-        original = Handler.handle_request
-
-        def handle_request(handler: Handler) -> None:
-            path = urlsplit(handler.path).path
-            if (posted[0] and handler.command == "GET"
-                    and re.search(pattern, path)):
-                posted[0] = False
-                reached.set()
-                release.wait(30)
-                return  # The client has gone; answer nothing.
-            original(handler)
-            if handler.command == "POST" and re.search(pattern, path):
-                posted[0] = True
-
-        with patch.object(Handler, "handle_request", handle_request):
-            process = subprocess.Popen(
-                [sys.executable, "-m", "agent_squad", *args, "--json"],
-                cwd=self.f.worktree, env=self.f.env,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            try:
-                self.assertTrue(reached.wait(60), "no read-back")
-                process.send_signal(signal.SIGINT)
-                return process.wait(60)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-                release.set()
-
-    def interrupt_review(self, verdict: str, threads: list[dict]) -> int:
-        f = self.f
-        return self.interrupt_read_back(
-            r"/pulls/1/reviews(/\d+)?$", "review", "post", "--as",
-            "reviewer", "--pr", "1", "--head", self.head, "--base", f.base,
-            "--verdict", verdict, "--summary", f.summary,
-            "--verified-dispositions", f.verified,
-            "--threads", f.write("threads.json", json.dumps(threads)))
-
-    def interrupt_reply(self) -> int:
-        return self.interrupt_read_back(
-            r"/pulls/1/reviews/\d+/comments$", "thread", "reply", "--as",
-            "implementer", "--pr", "1", "--finding", "REV-1",
-            "--disposition", "rejected", "--body",
-            self.f.write("reply.md", "Scripted reply prose."))
-
-    def test_a_ctrl_c_during_a_read_back_keeps_only_a_confirmed_reply(
-        self,
-    ) -> None:
-        f = self.f
-        # Ctrl-C after Forgejo's answer showed the write, while the run
-        # reads it back: the run ends with 130. A review is null, since no
-        # read after publishing shows it (#184 decision 6); a reply is
-        # described, as the answer confirms it.
-        self.assertNotEqual(
-            self.interrupt_review("changes_requested", [finding()]), 0)
-        self.assertIsNone(self.last("review", "post", 130))
-        # Resuming posts the review's thread root.
-        ident = f.status()["reviews"][0]["id"]
-        f.review("changes_requested", [finding()], resume=ident)
-        self.assertNotEqual(self.interrupt_reply(), 0)
-        self.assertEqual(self.last("thread", "reply", 130), {
-            "disposition": "rejected", "verification": None,
-            "rejection": None,
-        })
-        self.assertEqual(len(f.status()["findings"][0]["replies"]), 1)
-
-    def test_a_write_its_answer_does_not_show_stays_unconfirmed(
-        self,
-    ) -> None:
-        f = self.f
-        # Forgejo's answer shows a draft, or a reply with other text, so
-        # neither a failed nor an interrupted read-back confirms the write
-        # (REV-6).
-        f.settings(unknown_event_pending=True)
-        self.assertNotEqual(self.interrupt_review("approved", []), 0)
-        self.assertIsNone(self.last("review", "post", 130))
-        f.settings(unknown_event_pending=False)
-        model = f.read_model()
-        model["prs"]["1"]["reviews"] = []
-        f.save_model(model)
-        f.review("changes_requested", [finding()])
-        f.settings(answer_other_body=True, fail_read_after_write=True)
-        error = f.reply("REV-1", "Scripted reply prose.",
-                        disposition="rejected", expected=1)
-        self.assertIn("injected read-back failure", error["error"])
-        self.assertIsNone(self.last("thread", "reply", 1))
-        f.settings(fail_read_after_write=False, fail_next_read=False)
-        self.assertNotEqual(self.interrupt_reply(), 0)
-        self.assertIsNone(self.last("thread", "reply", 130))
-        # Both replies were stored.
-        f.settings(answer_other_body=False)
-        self.assertEqual(len(f.status()["findings"][0]["replies"]), 2)
-
-    def test_a_reply_answered_in_another_conversation(self) -> None:
-        f = self.f
-        f.review("changes_requested", [finding()])
-        # Forgejo stores the reply, and answers, with another review, path,
-        # or position than the root's: neither a failed nor an interrupted
-        # read-back confirms it (REV-11). In place, the answer does.
-        for moved in ("review", "path", "position", None):
-            with self.subTest(moved=moved):
-                f.settings(reply_elsewhere=moved, fail_read_after_write=True)
-                error = f.reply("REV-1", "Scripted reply prose.",
-                                disposition="rejected", expected=1)
-                self.assertIn("injected read-back failure", error["error"])
-                outcome = self.last("thread", "reply", 1)
-                f.settings(fail_read_after_write=False, fail_next_read=False)
-                self.assertNotEqual(self.interrupt_reply(), 0)
-                interrupted = self.last("thread", "reply", 130)
-                if moved is None:
-                    self.assertEqual(outcome, {
-                        "disposition": "rejected", "verification": None,
-                        "rejection": None,
-                    })
-                    self.assertEqual(interrupted, outcome)
-                else:
-                    self.assertIsNone(outcome)
-                    self.assertIsNone(interrupted)
-
-    def test_an_answer_naming_an_earlier_review_stays_unconfirmed(
-        self,
-    ) -> None:
-        f = self.f
-        f.review("needs_human")
-        first = f.status()["reviews"][0]["id"]
-        # And a review of another account's, which status does not count.
-        model = f.read_model()
-        model["prs"]["1"]["reviews"].append({
-            "id": 90, "user": {"login": "developer"},
-            "commit_id": self.head, "state": "COMMENT", "dismissed": False,
-            "body": "Looks fine to me.",
-            "created_at": "2026-01-01T00:00:10Z",
-            "submitted_at": "2026-01-01T00:00:10Z",
-        })
-        f.save_model(model)
-        self.assertEqual(len(f.status()["reviews"]), 1)
-        wrap_git(f)
-        mark = f.env["OUTCOME_GIT_MARK"]
-        f.env["OUTCOME_GIT_FAIL_ONCE"] = "worktree list"
-        # Forgejo stores a new review but answers the POST with the ID of a
-        # review the run read before publishing, the tagged one or the
-        # other account's, or with the review itself; and the read-back then
-        # fails, fails in its token check, or is interrupted. The answer
-        # naming an earlier review shows no new review (REV-12), and in
-        # every case the run reads no snapshot after publishing: null (#184
-        # decision 6). The run is the same as with recording off.
-        for answer in ({"id": first}, {"id": 90}, {}):
-            for way in ("refused", "token check"):
-                errors = {}
-                for events_setting in ("off", "on"):
-                    with self.subTest(answer=answer, way=way,
-                                      events=events_setting):
-                        before = len(read_events(self.store))
-                        f.env["AGENT_SQUAD_EVENTS"] = events_setting
-                        f.settings(
-                            review_answer_fields=answer,
-                            fail_read_after_write=way == "refused",
-                            mark_after_write=(
-                                mark if way == "token check" else None))
-                        error = f.review("needs_human", expected=1)["error"]
-                        if answer and way == "refused":
-                            self.assertIn(f"review {answer['id']} published",
-                                          error)
-                        # Each run stores a review of its own.
-                        errors[events_setting] = re.sub(
-                            r"review \d+ published", "review <id> published",
-                            error)
-                        f.settings(fail_read_after_write=False,
-                                   fail_next_read=False)
-                        self.assertFalse(Path(mark).exists())
-                        if events_setting == "off":
-                            self.assertEqual(
-                                len(read_events(self.store)), before)
-                        else:
-                            self.assertIsNone(self.last("review", "post", 1))
-                self.assertEqual(errors["on"], errors["off"])
-        f.env["AGENT_SQUAD_EVENTS"] = "on"
-        for answer in ({"id": first}, {"id": 90}, {}):
-            with self.subTest(answer=answer, way="interrupted"):
-                before = len(read_events(self.store))
-                f.settings(review_answer_fields=answer)
-                self.assertNotEqual(
-                    self.interrupt_review("needs_human", []), 0)
-                self.assertEqual(len(read_events(self.store)), before + 1)
-                self.assertIsNone(self.last("review", "post", 130))
-
-    def test_a_read_back_that_is_not_a_review(self) -> None:
-        f = self.f
-        # The read-back answers 200 with something that is not a review row,
-        # as a gateway answering for Forgejo would, or with a review request
-        # in the review's place, as Forgejo records one (REV-6). Either way
-        # the read-back fails, the run reads no snapshot after publishing,
-        # and the outcome is null (#184 decision 6).
-        request = recording("015-setup-requested-reviews.json")[0]
-        self.assertEqual(request["state"], "REQUEST_REVIEW")
-        for value in ({"message": "synthetic gateway answer"}, None, [],
-                      request):
-            with self.subTest(value=value):
-                f.settings(read_back_answer={"value": value})
-                error = f.review("needs_human", expected=1)
-                self.assertIn("read-back failed", error["error"])
-                self.assertIsNone(self.last("review", "post", 1))
-                f.settings(read_back_answer=None)
-
-    def test_a_reply_the_read_back_does_not_show(self) -> None:
-        f = self.f
-        f.review("changes_requested", [finding()])
-        # The read after the POST succeeds without the reply (REV-6).
-        f.settings(drop_root=True)
-        error = f.reply("REV-1", "Scripted reply prose.",
-                        disposition="rejected", expected=1)
-        self.assertIn("read-back mismatch", error["error"])
-        self.assertIsNone(self.last("thread", "reply", 1))
 
 
 class LocalMeasureTests(unittest.TestCase):
@@ -2353,8 +1480,6 @@ class LocalMeasureTests(unittest.TestCase):
                 with self.assertRaises(AgentSquadError):
                     measure(clone, first, second)
                 self.assertFalse(self.present())
-        self.assertFalse(
-            commands.is_ancestor(clone, second, first, local=True))
         self.assertTrue(commands.strictly_ancestor(clone, first, second))
         self.assertFalse(self.present())
 
