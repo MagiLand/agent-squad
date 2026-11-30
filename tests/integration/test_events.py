@@ -468,6 +468,27 @@ def strand_draft(f: ForgeFixture, head: str, verdict: str = "needs_human",
     f.save_model(model)
 
 
+# Wraps commands.record_value in each CLI process: logs every call to
+# RECORD_VALUE_LOG, and raises when RECORD_VALUE_FAIL is set (REV-20).
+RECORD_VALUE_HOOK = '''
+import os
+
+if os.environ.get("RECORD_VALUE_LOG"):
+    from agent_squad import commands
+
+    _original = commands.record_value
+
+    def _logged(value):
+        with open(os.environ["RECORD_VALUE_LOG"], "a") as stream:
+            stream.write("called\\n")
+        if os.environ.get("RECORD_VALUE_FAIL"):
+            raise commands.AgentSquadError("synthetic outcome error")
+        return _original(value)
+
+    commands.record_value = _logged
+'''
+
+
 class OutcomeTests:
     """Each command's outcome, on the fake forge ``fixture`` names."""
 
@@ -1201,6 +1222,39 @@ class OutcomeTests:
 
 class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     root_failure = {"reject_batch": True}
+
+    def test_a_reused_amendment_computes_its_outcome_only_when_recording(
+        self,
+    ) -> None:
+        # REV-20: the retry that repairs a failed Task mirror describes the
+        # reused amendment only inside the outcome, so an error there does
+        # not stop the repair, and recording off computes nothing.
+        f = self.f
+        hooks = f.root / "hooks"
+        hooks.mkdir()
+        (hooks / "sitecustomize.py").write_text(RECORD_VALUE_HOOK)
+        log = f.root / "record-value.log"
+        f.env.update(
+            PYTHONPATH=os.pathsep.join((str(hooks), f.env["PYTHONPATH"])),
+            RECORD_VALUE_LOG=str(log),
+        )
+        task = TASK.replace("Exercise", "Amend")
+        f.settings(fail_mirror=True)
+        f.decision(task=task, expected=3)
+        f.settings(fail_mirror=False)
+        self.assertTrue(f.status()["task_body_stale"])
+        log.write_text("")
+        f.env["RECORD_VALUE_FAIL"] = "1"
+        failed = f.decision(task=task)
+        self.assertEqual(log.read_text().count("called"), 1)
+        self.assertIsNone(self.last("decision", "post"))
+        self.assertFalse(f.status()["task_body_stale"])
+        del f.env["RECORD_VALUE_FAIL"]
+        log.write_text("")
+        f.env["AGENT_SQUAD_EVENTS"] = "off"
+        self.assertEqual(f.decision(task=task), failed)
+        self.assertEqual(log.read_text(), "")
+        self.assertEqual(len(f.status()["decisions"]), 1)
 
     def test_a_submitted_draft_counts_toward_the_pass(self) -> None:
         # review post submits a stranded tagged draft, then publishes. The

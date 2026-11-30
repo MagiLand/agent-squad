@@ -1410,22 +1410,26 @@ def post_decision(
             full_body += "\n\n" + task
         decision = asdict(forge.comment(number, full_body))
         reused = False
-    # A reused decision is described as the forge holds it, not as this run
-    # asked: by its accepted Decision record line, and null without one
-    # (REV-13). Its header holds its budget.
-    recorded = (
-        (record_value(latest["kind"]), latest["merge_directive"],
-         record_value(latest["recommendation"]), latest.get("budget"))
-        if reused else (kind, merge_instruction, recommendation, budget)
-    )
-    events.outcome(lambda: {
-        "kind": recorded[0],
-        "merge_instruction": recorded[1],
-        "recommendation": recorded[2],
-        "budget": recorded[3],
-        "task_amended": task is not None,
-        "reused": reused,
-    })
+
+    def outcome() -> dict:
+        # A reused decision is described as the forge holds it, not as this
+        # run asked: by its accepted Decision record line, and null without
+        # one (REV-13). Its header holds its budget. Only the recorder runs
+        # this, after the command (REV-20).
+        recorded = (
+            (record_value(latest["kind"]), latest["merge_directive"],
+             record_value(latest["recommendation"]), latest.get("budget"))
+            if reused else (kind, merge_instruction, recommendation, budget)
+        )
+        return {
+            "kind": recorded[0],
+            "merge_instruction": recorded[1],
+            "recommendation": recorded[2],
+            "budget": recorded[3],
+            "task_amended": task is not None,
+            "reused": reused,
+        }
+    events.outcome(outcome)
     if task is not None:
         try:
             # Re-read before mirroring so a newer report is retained.
