@@ -17,16 +17,21 @@ add_src_to_path()
 
 
 def quote_runs(text: bytes) -> list[bytes]:
-    """Every maximal run of quoted lines, so that text added before or
-    after a quoted block makes the run differ (REV-4 of #182)."""
+    """Every quoted block, from a quoted line to the next blank line.
+
+    An unmarked line that directly follows a quoted line continues the
+    quoted paragraph in Markdown, so it belongs to the run. Text added
+    before a block, after it, or as such a continuation line therefore
+    makes the run differ (REV-4 of #182).
+    """
     runs: list[bytes] = []
     run: list[bytes] = []
     for line in text.splitlines(keepends=True):
-        if line.lstrip().startswith(b">"):
-            run.append(line)
-        elif run:
+        if run and not line.strip():
             runs.append(b"".join(run))
             run = []
+        elif run or line.lstrip().startswith(b">"):
+            run.append(line)
     if run:
         runs.append(b"".join(run))
     return runs
