@@ -1345,6 +1345,14 @@ class GitHubLaunchFormTests(unittest.TestCase):
              "opus-c", None),
             ("claude", ["--model", "opus-d", "--worktree", "--tmux=other"],
              None, None),
+            # Codex reads a value joined to a short option as that
+            # option's; joined to -m, it is another spelling (REV-19).
+            ("codex", ["-C.", "-pfast", "--model", "c8", "-c",
+                       "model_reasoning_effort=high"], "c8", "high"),
+            ("codex", ["-C=--model=Synthetic-dir_50", "-m", "c9"],
+             "c9", None),
+            ("codex", ["-mSynthetic-model_51", "-c",
+                       "model_reasoning_effort=high"], None, None),
             # An argument that is not understood: nothing is recorded.
             ("claude", ["--model", "opus", "--unlisted-option"], None, None),
             ("codex", ["-m", "c7", "Synthetic-prompt_48"], None, None),

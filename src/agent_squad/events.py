@@ -198,7 +198,10 @@ def named_settings(
     The arguments are read once, left to right, as the harness reads them:
     an option of ``HARNESS_OPTIONS`` takes the arguments its row says, so
     its value is never read as a setting, and ``--`` ends the options
-    (REV-1, REV-9). Only the documented forms name a setting. One named
+    (REV-1, REV-9). A value joined to a Codex short option that takes one,
+    as in ``-C.``, is that option's whole value, as Codex reads it, except
+    for ``-m`` and ``-c`` (REV-19). Only the documented forms name a
+    setting. One named
     more than once, or with a value that fails ``SETTING_VALUE``, is None.
     Both are None for these arguments, after which the harness starts no
     session: a help or version option, an ``INTERCEPTED`` argument, or an
@@ -237,6 +240,15 @@ def named_settings(
         name, joined, attached = token.partition("=")
         if not (joined and name.startswith("--")):
             name, attached = token, None
+            if kind == "codex" and len(token) > 2 and (
+                takes.get(token[:2]) in ("value", "variadic")
+                and token[:2] not in names
+                and token[:2] not in CONFIG_OPTIONS
+            ):
+                # Codex reads -C. and -pfast as -C "." and -p "fast", and a
+                # value joined with "=" too (REV-19). Joined to -m or -c, a
+                # value is another spelling, which is not understood.
+                name, attached = token[:2], token[2:]
         arity = takes.get(name)
         if arity in (None, "exit") or (
             arity == "flag" and attached is not None

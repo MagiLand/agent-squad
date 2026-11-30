@@ -278,7 +278,9 @@ argument looks like an option when it starts with `-` and is not `-` alone.
 - **An option takes the arguments its row below says.** What an option
   takes is never read as a setting, whatever it looks like. A value joined
   to a long option with `=`, as in `--settings=X`, is that option's whole
-  value.
+  value. So, for Codex, is a value joined to a short option that takes
+  one, other than `-m` and `-c`, as in `-C.`, `-pfast` or `-C=.`, since
+  Codex reads it that way.
 - **Where a value is due, the harnesses differ.** Claude Code takes the
   next argument whatever it looks like, `--` included. Codex never takes
   one that looks like an option, `--` included: it reads it as an option or
@@ -301,8 +303,9 @@ argument looks like an option when it starts with `-` and is not `-` alone.
   arguments are options and which are values. That is the case for:
   - an option the table lacks, such as one the harness's `--help` does not
     list or one a later version adds;
-  - another spelling of an option: a value joined to a short option (`-mX`,
-    `-m=X`), grouped short options (`-pc`), or a value joined to an option
+  - another spelling of an option: a value joined to Codex's `-m` or `-c`
+    (`-mX`, `-m=X`) or to any short option of Claude Code (`-nX`), grouped
+    short options (`-pc`), or a value joined to an option
     that takes none, other than Claude Code's `--tmux=classic`, which its
     `--help` documents;
   - a positional argument, such as a prompt or a subcommand.

@@ -729,6 +729,22 @@ class StoreTests(unittest.TestCase):
                             self.assertEqual(
                                 events.named_settings(kind, joined),
                                 none if arity in ("flag", "exit") else real)
+                    if kind == "codex" and len(option) == 2 and (
+                        arity in ("value", "variadic")
+                    ):
+                        # REV-19: Codex reads a value joined to a short
+                        # option that takes one as its whole value.
+                        for arguments, expected in (
+                            ((option + "word", "--model", "real"), real),
+                            ((option + "=--model=Leak_1", "--model", "real"),
+                             real),
+                            ((option + "word", "word", "--model", "real"),
+                             none),
+                        ):
+                            with self.subTest(kind=kind, arguments=arguments):
+                                self.assertEqual(
+                                    events.named_settings(kind, arguments),
+                                    expected)
         # A joined value is the whole value: what follows is positional.
         self.assertEqual(events.named_settings(
             "claude", ("--add-dir=/a", "/b", "--model", "real")), none)
@@ -756,8 +772,11 @@ class StoreTests(unittest.TestCase):
             ("claude", ("--tmux=other", "--model", "opus")),
             ("claude", ("--tmux=", "--model", "opus")),
             ("codex", ("--search=classic", "-m", "o3")),
-            ("codex", ("-m", "o3", "-pfast")),
-            ("codex", ("-m", "o3", "-p=fast")),
+            # Joined to Codex's -m or -c, a value is another spelling
+            # (REV-19).
+            ("codex", ("-mo3", "-c", "model_reasoning_effort=high")),
+            ("codex", ("-m=o3",)),
+            ("codex", ("-cmodel_reasoning_effort=high", "-m", "o3")),
             ("codex", ("-m", "o3", "--search=1")),
             # An empty argument.
             ("claude", ("--model", "opus", "")),
