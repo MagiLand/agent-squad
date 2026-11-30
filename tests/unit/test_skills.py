@@ -1152,13 +1152,21 @@ class ReviewPassSkillTests(unittest.TestCase):
             "When a pass raises a new blocking finding in the diff since the "
             "previous reviewed head (section 5), and the previous pass did "
             "too, decide between stopping with `design` and continuing.",
+            # Only an ancestor pair has a fix diff, for this pass and for
+            # the previous one (REV-5).
+            "A pass has that diff only when its previous reviewed head is an "
+            "ancestor of its head: a first pass has none, and neither has a "
+            "pass that reviewed the whole PR because that head was not an "
+            "ancestor.",
             # Without the previous pass's list, its findings are classified
             # from the reviewed heads (REV-3).
             "The previous pass's Evidence lists its new blocking findings in "
-            "its diff. When it has no such list, check each new blocking "
+            "its diff. When it has no such list, apply the same check to "
+            "that review: when `git merge-base --is-ancestor <head of the "
+            "review before it> <its head>` succeeds, check each new blocking "
             "finding of that review, as `reviews` in `status --json` lists "
             "them, against `git diff <head of the review before it> <its "
-            "head>`; a first review has no such diff.",
+            "head>`; otherwise that review has no such diff.",
             "The review summary says which you chose and why. This is a "
             "prompt to decide, never an automatic stop.",
             "Optional findings alone never justify stopping.",
@@ -1169,11 +1177,18 @@ class ReviewPassSkillTests(unittest.TestCase):
             "the Reviewer decides between stopping with `design` and "
             "continuing, and the review summary says which it chose and why; "
             "this is a prompt to decide, never an automatic stop (#182).",
+            "A pass has that diff only when its previous reviewed head is an "
+            "ancestor of its head: a first pass has none, and neither has a "
+            "pass that reviewed the whole PR because that head was not an "
+            "ancestor.",
             "The previous pass's Evidence lists its new blocking findings in "
-            "its diff; when it has no such list, the Reviewer checks each new "
-            "blocking finding of that review, as `reviews` in `status --json` "
-            "lists them, against `git diff <head of the review before it> "
-            "<its head>`, and a first review has no such diff.",
+            "its diff; when it has no such list, the Reviewer applies the "
+            "same check to that review: when `git merge-base --is-ancestor "
+            "<head of the review before it> <its head>` succeeds, it checks "
+            "each new blocking finding of that review, as `reviews` in "
+            "`status --json` lists them, against `git diff <head of the "
+            "review before it> <its head>`; otherwise that review has no "
+            "such diff.",
         ), section(self.spec_reviewer, "9. **Early stop", "10. **"))
         self.assertIn(
             "| `design` | \"the implementation requires architectural or "

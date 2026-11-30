@@ -353,12 +353,16 @@ the corresponding reason on the PR:
 
 When a pass raises a new blocking finding in the diff since the previous
 reviewed head (section 5), and the previous pass did too, decide between
-stopping with `design` and continuing. The previous pass's Evidence lists its
-new blocking findings in its diff. When it has no such list, check each new
-blocking finding of that review, as `reviews` in `status --json` lists them,
-against `git diff <head of the review before it> <its head>`; a first review
-has no such diff. The review summary says which you chose and why. This is a
-prompt to decide, never an automatic stop.
+stopping with `design` and continuing. A pass has that diff only when its
+previous reviewed head is an ancestor of its head: a first pass has none, and
+neither has a pass that reviewed the whole PR because that head was not an
+ancestor. The previous pass's Evidence lists its new blocking findings in its
+diff. When it has no such list, apply the same check to that review: when
+`git merge-base --is-ancestor <head of the review before it> <its head>`
+succeeds, check each new blocking finding of that review, as `reviews` in
+`status --json` lists them, against `git diff <head of the review before it>
+<its head>`; otherwise that review has no such diff. The review summary says
+which you chose and why. This is a prompt to decide, never an automatic stop.
 
 Optional findings alone never justify stopping. Missing, pending, or
 unavailable CI results never justify stopping either: section 5 says how to
