@@ -88,6 +88,12 @@ if absent and draft a file there starting with `## Task`: objective,
 acceptance criteria, constraints, and non-goals. Present it once and wait for
 approval before coding. Do not silently change the Task.
 
+In a Task you draft, a criterion meant to cover input that a correctly working
+forge, Git, or environment does not produce, such as malformed or hostile forge
+data, or an implausible value or setting, says so explicitly. Otherwise the
+Reviewer reads it against the inputs that the documented operating conditions
+can produce.
+
 Deliver an issue in stages, one PR each, when the issue itself schedules its
 delivery in more than one PR or the Developer approves a staged delivery. A
 stage delivers only part of the issue, so draft its Task as above: which part

@@ -87,6 +87,8 @@ last verification, run the stated checks and inspect the cited evidence. Reply w
 file holds the exact commands and results as prose; the CLI writes the
 verification line and refuses a body that begins with protocol text. Never
 accept a reply on trust. Verify compliance with any relevant Developer decision.
+Before verifying a fix as `fixed`, check that it covers every site its finding
+named (section 5).
 
 ## 5. Two-axis review
 
@@ -102,6 +104,38 @@ Inspect correctness, regressions, relevant edge cases, maintainability, and
 compliance with repository standards and the Task. Verify material claims in
 the implementation report. Supply the axes to the published review through
 `--standards` and `--spec`. Publish substantive findings on the forge PR only.
+
+Survey the change before you prove any finding. Before writing any probe or
+trial fix for a candidate, read the whole diff and list candidate findings for
+every changed function, check, and document section:
+
+- For each function or check with a candidate, also examine the other kinds of
+  failure that the Task and the repository's specification make relevant:
+  absent, empty, or malformed data; boundary sizes; paged or partial reads;
+  forge errors and interruptions; reruns; text encoding and control
+  characters; and both forges when the change touches both adapters.
+- Look for the same defect at similar sites, such as the other forge adapter,
+  the other read path, or the other caller, and raise one finding that names
+  every site.
+
+Only then prove the candidates, trial-apply the suggestions, and publish them
+in one review. Drop a candidate that a probe disproves.
+
+In every pass after the first, also review the fixes, in addition to the
+whole PR. The previous reviewed head is the `head` of the latest tagged review
+in `reviews` of `status --json`.
+
+- When that head is an ancestor of `head` (`git merge-base --is-ancestor
+  <previous reviewed head> <head>` succeeds), apply the survey above to
+  `git diff <previous reviewed head> <head>`. When that review's `base`
+  differs from `base`, the base branch was merged into the PR in between, and
+  the diff also carries the base's own changes: they are not the PR's, so
+  leave them out. Check that each fix covers every site its finding named; a
+  fix that misses a named site is verified as NOT FIXED, with the site named.
+  List in Evidence each new blocking finding that lies in this diff, or say
+  that none does.
+- When it is not an ancestor, for example after a rewritten branch, review the
+  whole PR as you would in a first pass and say so in Evidence.
 
 CI results are necessary but not sufficient for approval. Read `ci` in
 `status --json` for the pinned head and list every check with its `result`
@@ -141,7 +175,7 @@ is always empty. Then:
 
    > A substantive actionable finding is one that reasonably requires resolution before the reviewed revision should be approved, such as a correctness defect, regression risk, security or reliability concern, meaningful maintainability problem, violated requirement, or other material engineering issue.
    >
-   > A finding that an acceptance criterion of the Task is unmet or not enforced is a substantive actionable finding and is blocking; it is never optional.
+   > A finding that an acceptance criterion of the Task is unmet or not enforced is a substantive actionable finding and is blocking; it is never optional. Read each criterion against the inputs that the documented operating conditions can produce, including forge errors, interruptions, reruns, and concurrent changes, and against any input the Task explicitly says must be handled. When a criterion is broken only by input that a correctly working forge, Git, or environment does not produce, or by an implausible value or setting, the finding is blocking only when the effect reaches credentials, secrets, tokens, or forge identities; lets untrusted text reach a terminal, a shell, an interpreter, a query, a file path, or a web page unescaped or unvalidated; changes what permits a review, an approval, a decision, or a merge; or deletes or irreversibly changes data, files, branches, or history. Otherwise it is optional, and it names the criterion and the input.
    >
    > Non-blocking and optional findings are advisory. They must not implicitly become approval requirements.
    >
@@ -171,8 +205,30 @@ is always empty. Then:
    > The goal is to determine whether the revision is correct, sufficiently maintainable, and ready to merge—not to continue refinement until no possible improvement remains.
 
 Substantive actionable findings become `blocking`; everything else is
-`optional`. Do not create a second finding ID for an existing defect: reply on
-its thread. Keep the review proportional to the Task and decided approach.
+`optional`. Tell them apart with these lists:
+
+Blocking findings SHOULD be limited to:
+
+- demonstrable correctness defects;
+- security or privacy defects;
+- data-loss risks;
+- explicit requirement violations;
+- regressions;
+- broken compatibility commitments;
+- missing tests necessary to establish required behavior;
+- unsafe behavior under documented operating conditions.
+
+Normally non-blocking:
+
+- naming preferences;
+- formatting preferences covered by tools;
+- optional refactors;
+- speculative future improvements;
+- personal architectural preference without demonstrated impact;
+- requests to expand the captured task.
+
+Do not create a second finding ID for an existing defect: reply on its thread.
+Keep the review proportional to the Task and decided approach.
 
 Apply the following rule to the whole PR on every pass, not only the latest
 changes:
@@ -211,7 +267,9 @@ Each threads-array entry contains `severity` (`blocking` or `optional`),
 `spec`, or `docs`), `title`, `path`, `line`, optional `start_line`, and `body`.
 Use a RIGHT-side line commentable in `git diff <base> <head>`. The body has
 paragraphs beginning `**Problem**:`, `**Evidence**:`, `**Impact**:`,
-`**Required change**:`, and `**Verification**:`. For a defect outside the diff,
+`**Required change**:`, and `**Verification**:`. The `**Required change**:`
+paragraph states the rule the code must follow and names every site it applies
+to, not only the anchored line. For a defect outside the diff,
 anchor to the most relevant changed line and explain the choice in Evidence.
 Trial-apply every suggestion in a disposable scratch copy, never this worktree.
 
@@ -289,6 +347,12 @@ the corresponding reason on the PR:
 - `ambiguity`: the reviewed revision or PR state is ambiguous enough that
   continuing risks reviewing or approving the wrong code. A moved request head
   specifically follows section 1: no publication, report in pane, stop.
+
+When a pass raises a new blocking finding in the diff since the previous
+reviewed head (section 5), and the previous pass did too, as its Evidence
+lists, decide between stopping with `design` and continuing. The review
+summary says which you chose and why. This is a prompt to decide, never an
+automatic stop.
 
 Optional findings alone never justify stopping. Missing, pending, or
 unavailable CI results never justify stopping either: section 5 says how to
