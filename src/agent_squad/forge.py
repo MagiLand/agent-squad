@@ -48,6 +48,87 @@ class MergeRefused(ForgeError):
     showed it still unmerged: a refusal whatever its status (#142)."""
 
 
+class ForgeUnavailable(ForgeError):
+    """A forge call that ended without an HTTP status or with a status from
+    500 to 599 (#180): the forge or the network may have failed rather than
+    the command. Its message names the forge and the call, and ``status``
+    is the 5xx code or None, as for any ``ForgeError``."""
+
+
+# The sentence that ends every ForgeUnavailable message (#180). It says
+# "may": a gh failure that is not the forge's has no status either.
+FAILURE_ADVICE = (
+    "The forge or the network may have failed rather than this command;"
+    " before repeating a command that writes, re-read the PR or issue to"
+    " see whether its write landed."
+)
+# What a GraphQL document begins with, after any ignored tokens: an
+# operation type and its optional name, or the shorthand query's brace.
+GRAPHQL_OPERATION = re.compile(
+    r"(?:[\s,﻿]|#[^\n\r]*)*"
+    r"(?:(query|mutation)\b(?:[\s,]|#[^\n\r]*)*([_A-Za-z][_0-9A-Za-z]*)?"
+    r"|(\{))"
+)
+
+
+@dataclass(frozen=True)
+class ForgeCall:
+    """One forge API call as a ForgeUnavailable message names it (#180)."""
+
+    name: str
+    write: bool
+
+    @classmethod
+    def rest(cls, method: str, endpoint: str) -> ForgeCall:
+        """The method and the API path without its query string; every
+        method other than GET may write."""
+        return cls(f"{method} {endpoint.partition('?')[0]}", method != "GET")
+
+    @classmethod
+    def graphql(cls, query: object) -> ForgeCall:
+        """The operation type and name read from the query text. A query,
+        sent with POST, is a read; a document whose type cannot be read
+        counts as a write, so the advice asks for a re-read first."""
+        match = (GRAPHQL_OPERATION.match(query)
+                 if isinstance(query, str) else None)
+        if match is None:
+            return cls("GraphQL", True)
+        kind, name, shorthand = match.groups()
+        if shorthand or not name:
+            return cls("GraphQL", kind == "mutation")
+        return cls(f"GraphQL {kind} {name}", kind == "mutation")
+
+
+def is_unavailable_status(status: int | None) -> bool:
+    """Whether a failed forge call is a ForgeUnavailable one by its status:
+    none at all, or one from 500 to 599 (#180)."""
+    return status is None or 500 <= status <= 599
+
+
+def unavailable(
+    forge: str, call: ForgeCall, status: int | None, text: str,
+    redact: Callable[[str], str],
+) -> ForgeUnavailable:
+    """The one-line error of a failed forge call without an HTTP status or
+    with a 5xx status, the same on both forges (#180): the forge, the call,
+    whether it was a read or a write, the status, the failure's text, and
+    FAILURE_ADVICE. ``redact`` removes the credentials from the whole
+    message; an empty ``text`` is left out."""
+    outcome = (
+        "without an HTTP status" if status is None else f"with HTTP {status}"
+    )
+    message = (
+        f"{forge} {call.name}, {'a write' if call.write else 'a read'},"
+        f" failed {outcome}"
+    )
+    text = " ".join(text.splitlines()).strip()
+    if text:
+        message += f": {text}"
+    if not message.endswith((".", "!", "?")):
+        message += "."
+    return ForgeUnavailable(redact(f"{message} {FAILURE_ADVICE}"), status)
+
+
 V = JsonValidator(ForgeError)
 
 

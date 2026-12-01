@@ -576,6 +576,18 @@ method = (
     if "--method" in arguments
     else "GET"
 )
+# settings["call_failures"] maps a call, "<METHOD> <endpoint>" without the
+# query or "graphql <operation>", to what gh prints on standard error before
+# it exits 1 with nothing on standard output and the model unchanged (#180).
+# gh 2.106.0 prints "unexpected end of JSON input" after a 5xx answer with a
+# JSON content type and an empty body, and "gh: HTTP 502" after one with an
+# HTML body.
+call = (f"graphql {payload['query'].split('(', 1)[0].split()[-1]}"
+        if endpoint == "graphql" else f"{method} {endpoint.split('?')[0]}")
+if call in settings.get("call_failures", {}):
+    save()
+    print(settings["call_failures"][call], file=sys.stderr)
+    raise SystemExit(1)
 # model["raw"] maps an endpoint below the repository, as sent and with its
 # query, to an answer for `forge get` (#172): "status" (200 by default),
 # "content_type" (a value, a list of values, or null for none; JSON by
@@ -629,6 +641,13 @@ if endpoint == "/user":
 if endpoint == "graphql":
     variables = payload["variables"]
     if "resolveReviewThread" in payload["query"]:
+        # settings["resolve_errors"] refuses the mutation as GitHub does,
+        # with HTTP 200 and GraphQL errors (#180).
+        if settings.get("resolve_errors"):
+            graphql_errors({"resolveReviewThread": None}, [{
+                "type": "FORBIDDEN", "path": ["resolveReviewThread"],
+                "message": "Resource not accessible by integration",
+            }])
         for pr in model.get("prs", {}).values():
             for thread in pr.get("threads", []):
                 if thread["id"] == variables["id"]:

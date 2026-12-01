@@ -30,3 +30,17 @@ class FakeClock:
         self.now += seconds
         if self.on_sleep is not None:
             self.on_sleep()
+
+
+def assert_parts_in_order(case, text, parts) -> None:
+    """Assert that ``text`` holds each of ``parts`` after the one before
+    it, whatever lies between them (#180); text and parts are all ``str``
+    or all ``bytes``."""
+    position = 0
+    for part in parts:
+        found = text.find(part, position)
+        case.assertNotEqual(
+            found, -1, f"{part!r} not found after position {position} in"
+            f" {text!r}",
+        )
+        position = found + len(part)

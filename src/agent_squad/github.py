@@ -14,13 +14,14 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .forge import (
     CHECK_REFUSALS, Anchor, Check, CheckResult, ChecksUnavailable,
-    ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeError,
-    IssueDependencies, IssueQuery, IssueRecord, JobLog, Label, ListedIssue,
-    MergeResult, Milestone, NoJobLog, PullRequest, RawAnswer, RelatedIssue,
-    Review, ReviewPublication, ReviewState, Role, Snapshot, ThreadState,
-    UnfinishedRun, V, array, boolean, branch_present, closing_order,
-    delete_and_confirm, exposed, milestone_title, object_value, oid,
-    parse_milestone, positive, related_issue, text_value, visible,
+    ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeCall,
+    ForgeError, IssueDependencies, IssueQuery, IssueRecord, JobLog, Label,
+    ListedIssue, MergeResult, Milestone, NoJobLog, PullRequest, RawAnswer,
+    RelatedIssue, Review, ReviewPublication, ReviewState, Role, Snapshot,
+    ThreadState, UnfinishedRun, V, array, boolean, branch_present,
+    closing_order, delete_and_confirm, exposed, is_unavailable_status,
+    milestone_title, object_value, oid, parse_milestone, positive,
+    related_issue, text_value, unavailable, visible,
 )
 from .initialization import Repository, decode_json
 
@@ -637,6 +638,29 @@ class CommandFailed(ForgeError):
         self.output = output
 
 
+def gh_call(arguments: list[str], body: object) -> ForgeCall | None:
+    """The forge call one ``gh api`` command makes (#180), or None for a
+    command that calls no forge API, such as ``gh auth token``."""
+    if arguments[:1] != ["api"] or "--method" not in arguments:
+        return None
+    if arguments[1] == "graphql":
+        query = body.get("query") if isinstance(body, dict) else None
+        return ForgeCall.graphql(query)
+    return ForgeCall.rest(
+        arguments[arguments.index("--method") + 1], arguments[1]
+    )
+
+
+def carries_graphql_errors(output: str) -> bool:
+    """Whether ``gh`` printed a GraphQL answer carrying ``errors``, which it
+    gives no status although the forge answered (#180)."""
+    try:
+        value = decode_json(output)
+    except ValueError:
+        return False
+    return isinstance(value, dict) and bool(value.get("errors"))
+
+
 RESOLVE_MUTATION = """mutation SquadResolve($id:ID!) {
   resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } }
 }"""
@@ -693,7 +717,7 @@ class GitHub:
             raise self._failure(
                 arguments, result.returncode,
                 result.stderr if raw else result.stderr or result.stdout,
-                result.stdout,
+                result.stdout, body,
             )
         return result.stdout
 
@@ -734,8 +758,15 @@ class GitHub:
                 input=None if body is None else json.dumps(body),
             )
         except subprocess.TimeoutExpired:
-            raise ForgeError(
-                "gh call timed out; re-read the PR before repeating a mutation"
+            call = gh_call(arguments, body)
+            if call is None:
+                # The token lookup and the version read call no forge.
+                raise ForgeError(
+                    "gh call timed out; re-read the PR before repeating a"
+                    " mutation"
+                ) from None
+            raise unavailable(
+                "GitHub", call, None, "timed out", self._redacted,
             ) from None
         except OSError as error:
             raise ForgeError(f"could not execute gh: {error}") from None
@@ -747,6 +778,7 @@ class GitHub:
 
     def _failure(
         self, arguments: list[str], code: int, message: str, output: str,
+        body: object = None,
     ) -> ForgeError:
         # Token-resolution output is never included, even on a failing
         # command.
@@ -757,12 +789,17 @@ class GitHub:
         detail = self._redacted(message).strip() or (
             f"gh exited with status {code}"
         )
-        status = re.search(r"HTTP (\d{3})", detail)
-        return CommandFailed(
-            " ".join(detail.splitlines()),
-            int(status[1]) if status else None,
-            output,
-        )
+        found = re.search(r"HTTP (\d{3})", detail)
+        status = int(found[1]) if found else None
+        text = " ".join(detail.splitlines())
+        call = gh_call(arguments, body)
+        # gh gives a GraphQL answer carrying errors no status, but the forge
+        # answered it, so it keeps gh's message (#180).
+        if (call is not None and is_unavailable_status(status) and not (
+            arguments[1] == "graphql" and carries_graphql_errors(output)
+        )):
+            return unavailable("GitHub", call, status, text, self._redacted)
+        return CommandFailed(text, status, output)
 
     def _redacted(self, text: str) -> str:
         return text.replace(self._token, "[redacted]") if self._token else text
@@ -868,11 +905,18 @@ class GitHub:
         if not result.returncode and 200 <= status < 300:
             return RawAnswer(types, content)
         detail = " ".join(result.stderr.split())
-        if f"HTTP {status}" not in detail:
-            detail = f"HTTP {status}" + (f": {detail}" if detail else "")
         # gh reads a message only from a JSON body; a text body is the
         # forge's own explanation (REV-7).
         explanation = RawAnswer(types, content).explanation(self._redacted)
+        if is_unavailable_status(status):
+            # A 5xx answer, as for any other GET (#180).
+            text = ": ".join(part for part in (detail, explanation) if part)
+            raise unavailable(
+                "GitHub", ForgeCall.rest("GET", endpoint), status,
+                visible(self._redacted(text)), self._redacted,
+            )
+        if f"HTTP {status}" not in detail:
+            detail = f"HTTP {status}" + (f": {detail}" if detail else "")
         if explanation:
             detail += ": " + explanation
         raise ForgeError(visible(self._redacted(detail)), status)

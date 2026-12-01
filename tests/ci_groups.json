@@ -7,7 +7,8 @@
     "tests/integration/test_forge_merged_cleanup.py"
   ],
   "reviewer": [
-    "tests/integration/test_reviewer.py"
+    "tests/integration/test_reviewer.py",
+    "tests/integration/test_forge_failures.py"
   ],
   "forge-commands": [
     "tests/integration/test_forge_commands.py",

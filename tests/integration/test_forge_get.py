@@ -5,7 +5,10 @@ import subprocess
 import sys
 import unittest
 
+from tests._support import assert_parts_in_order
 from tests.forge_support import ForgeFixture, ForgejoFixture
+
+from agent_squad.forge import FAILURE_ADVICE
 
 ZIP = "504b03041b000d0a00ff"
 REFUSED = (
@@ -287,12 +290,15 @@ class ForgeGetContract:
                 self.assertNotIn(b"\x1b", result.stderr)
         result = self.get("pulls/9")
         self.assertIn(b"Not Found [redacted]\\x1b", result.stderr)
+        # A 4xx answer keeps #172's form (#180).
+        self.assertNotIn(FAILURE_ADVICE.encode(), result.stderr)
         # A plain-text body is the forge's explanation (REV-7); no other
-        # type's body is shown.
+        # type's body is shown. A 5xx answer names the call (#180).
         result = self.get("pulls/10")
-        self.assertTrue(result.stderr.rstrip(b"\n").endswith(
-            b"HTTP 500: boom [redacted] \\x1b[31m"
-        ), result.stderr)
+        assert_parts_in_order(self, result.stderr, (
+            b"GET /repos/MagiLand/trial/pulls/10", b"a read", b"HTTP 500",
+            b"boom [redacted] \\x1b[31m", FAILURE_ADVICE.encode(),
+        ))
         for path in ("pulls/11", "pulls/12"):
             with self.subTest(path=path):
                 result = self.get(path)
@@ -301,9 +307,10 @@ class ForgeGetContract:
                 self.assertNotIn(b"boom", result.stderr)
         result = self.get("pulls/13")
         self.assertEqual((result.returncode, result.stdout), (1, b""))
-        self.assertTrue(result.stderr.rstrip(b"\n").endswith(
-            b"HTTP 503: a " + b"b" * 188 + b" [redacted"
-        ), result.stderr)
+        assert_parts_in_order(self, result.stderr, (
+            b"GET /repos/MagiLand/trial/pulls/13", b"a read", b"HTTP 503",
+            b": a " + b"b" * 188 + b" [redacted. ", FAILURE_ADVICE.encode(),
+        ))
         self.assertNotIn(b"fake-", result.stderr)
 
 

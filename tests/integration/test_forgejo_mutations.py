@@ -7,10 +7,13 @@ import unittest
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 
+from tests._support import assert_parts_in_order
 from tests.forge_support import (
     ForgeFixture, ForgejoFixture, REPORT, TASK, finding,
 )
 from tests.fixtures.fake_forgejo import Handler
+
+from agent_squad.forge import FAILURE_ADVICE
 
 
 class ForgejoMutationTests(unittest.TestCase):
@@ -588,8 +591,16 @@ class ForgejoMutationTests(unittest.TestCase):
         self.assertIs(result["merged"], True)
         self.assertEqual(result["merge_commit"],
                          f.read_model()["prs"]["1"]["merge_commit_sha"])
-        self.assertEqual(result["merge_answer"],
-                         {"status": status, "message": message})
+        if status < 500:
+            self.assertEqual(result["merge_answer"],
+                             {"status": status, "message": message})
+        else:
+            # A 5xx answer carries the message that names the call (#180).
+            self.assertEqual(result["merge_answer"]["status"], status)
+            assert_parts_in_order(self, result["merge_answer"]["message"], (
+                "Forgejo POST /repos/MagiLand/trial/pulls/1/merge",
+                "a write", f"HTTP {status}", message, FAILURE_ADVICE,
+            ))
         self.assertEqual(result["integration"], "verified by ancestry")
         self.assertEqual(f.git("rev-parse", "HEAD"), result["merge_commit"])
         return result
