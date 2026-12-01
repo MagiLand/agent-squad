@@ -309,12 +309,17 @@ def parse_pullrequest(value: object) -> PullRequest:
 
 
 def hunk_anchor(hunk: str, extra: int) -> tuple[int | None, int | None]:
-    """Decode the displayed head-side range, never the wire position."""
+    """Decode the displayed head-side range, never the wire position.
+
+    Only a line feed ends a line, as in Git's numbering, so a carriage
+    return, a form feed or U+2028 stays inside its line (#186). A final
+    line feed ends the last line.
+    """
     current = None
     displayed: list[int] = []
     ends_on_head = False
     remaining_old = remaining_new = 0
-    for line in hunk.splitlines():
+    for line in hunk.removesuffix("\n").split("\n"):
         header = HUNK.fullmatch(line)
         if header:
             current = int(header[3])

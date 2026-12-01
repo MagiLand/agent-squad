@@ -20,7 +20,9 @@ from tests.unit.test_conventions import config
 
 add_src_to_path()
 
-from tests.fixtures.fake_forgejo import Handler, recording  # noqa: E402
+from tests.fixtures.fake_forgejo import (  # noqa: E402
+    Handler, recorded_hunks, recording,
+)
 from agent_squad.initialization import (  # noqa: E402
     Configuration,
     ConfigurationError,
@@ -825,6 +827,22 @@ class RecordedParserTests(unittest.TestCase):
         ):
             with self.subTest(hunk=hunk):
                 self.assertEqual(hunk_anchor(hunk, 0), (24, None))
+
+    def test_recorded_hunks_decode_at_the_line_commented_on(self) -> None:
+        # Forgejo 17.0.1 keeps a carriage return, a form feed and U+2028
+        # inside a hunk's lines; only a line feed ends one (#186).
+        rows = recorded_hunks()
+        self.assertEqual(len(rows), 9)
+        for row in rows:
+            with self.subTest(comment=row["comment"]):
+                extra = row["line"] - (row["start_line"] or row["line"])
+                self.assertEqual(
+                    hunk_anchor(row["diff_hunk"], extra),
+                    tuple(row["decoded"]),
+                )
+        # A final line feed ends the last line rather than adding one.
+        self.assertEqual(hunk_anchor("@@ -0,0 +1,2 @@\n+a\n+b\n", 0),
+                         (2, None))
 
     def test_live_base_is_accepted_and_merge_base_is_validated(self) -> None:
         row = recording("017-setup-pr-after-base-push.json")

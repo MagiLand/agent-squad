@@ -7,7 +7,7 @@ import re
 import subprocess
 
 from .forge import Anchor
-from .initialization import AgentSquadError, git_output, local_git_environment
+from .initialization import AgentSquadError, local_git_environment
 
 # How Git draws a difference, fixed for an outcome's measures so that the
 # same two commits give the same counts whatever diff.algorithm,
@@ -15,6 +15,15 @@ from .initialization import AgentSquadError, git_output, local_git_environment
 # check keeps the repository's own settings for all three.
 MEASURE_OPTIONS = (
     "--diff-algorithm=myers", "--indent-heuristic", "--submodule=short",
+)
+# How Git prints a patch, fixed for the anchor check and the measures alike
+# whatever any Git configuration says (#186): paths are quoted, a blank
+# context line keeps its space prefix, and hunks are joined only by
+# ``--unified``. A ``-c`` option outranks every other configuration source.
+PATCH_SETTINGS = (
+    "-c", "core.quotePath=true",
+    "-c", "diff.suppressBlankEmpty=false",
+    "-c", "diff.interHunkContext=0",
 )
 
 
@@ -59,9 +68,11 @@ def unquote_path(value: str, errors: str = "strict") -> str:
 def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
     """Map each head-side path to its right-side lines.
 
-    With ``measure``, for an outcome, only ``+`` lines count, and a path
-    that is not UTF-8 is kept with its bytes escaped instead of failing:
-    anchor validation refuses such a path, so no finding is on it.
+    Only a line feed ends a line. Without ``measure``, for the anchor
+    check, a path that is not UTF-8 has no commentable lines, like a binary
+    file, so no anchor path names it (#186). With ``measure``, for an
+    outcome, only ``+`` lines count, and such a path is kept with its bytes
+    escaped: the anchor check refuses it, so no finding is on it.
     """
     result: dict[str, set[int]] = {}
     path = None
@@ -85,15 +96,24 @@ def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
                 raise AgentSquadError("invalid unified diff hunk")
         elif line.startswith("+++ "):
             header = line[4:]
-            if measure and header.endswith("\t"):
+            if header.endswith("\t"):
                 # Git ends the header with a tab when the name, quoted or
                 # not, holds a space; a name holding a tab is always quoted
-                # (REV-16). Anchor validation keeps its own reading (#186).
+                # (REV-16, #186).
                 header = header[:-1]
-            value = unquote_path(
-                header, "surrogateescape" if measure else "strict"
-            )
-            path = None if value == "/dev/null" else value.removeprefix("b/")
+            try:
+                value = unquote_path(
+                    header, "surrogateescape" if measure else "strict"
+                )
+            except UnicodeDecodeError:
+                # No forge can name a path that is not UTF-8, so the anchor
+                # check gives it no lines, like a binary file (#186).
+                path = None
+            else:
+                path = (
+                    None if value == "/dev/null"
+                    else value.removeprefix("b/")
+                )
             if path is not None:
                 result.setdefault(path, set())
         elif line.startswith("@@ "):
@@ -128,11 +148,17 @@ def patch_output(root: Path, *arguments: str, local: bool = False) -> str:
 
 
 def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
+    """Lines a finding may anchor to: added and context lines (§11.2).
+
+    The patch is read as bytes, so only a line feed ends a line, and is
+    printed with ``PATCH_SETTINGS``. The diff algorithm, the indent
+    heuristic and the submodule format follow the repository's settings,
+    and in a partial clone Git may fetch a missing object, as before (#186).
+    """
     return parse_diff(
-        git_output(
+        patch_output(
             root,
-            "-c",
-            "core.quotePath=true",
+            *PATCH_SETTINGS,
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -151,20 +177,14 @@ def commentable_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
 def changed_lines(root: Path, base: str, head: str) -> dict[str, set[int]]:
     """Lines added or changed on the head side, for an outcome's measures.
 
-    The patch has no context, is drawn with ``MEASURE_OPTIONS`` from local
-    objects only, and keeps its shape whatever the repository sets: a
-    blank context line keeps its space prefix, and hunks are joined only
-    by ``--unified``. Anchor validation keeps the repository's settings.
+    The patch has no context, is printed with ``PATCH_SETTINGS`` as the
+    anchor check's is, and is drawn with ``MEASURE_OPTIONS`` from local
+    objects only, whatever the repository sets.
     """
     return parse_diff(
         patch_output(
             root,
-            "-c",
-            "core.quotePath=true",
-            "-c",
-            "diff.suppressBlankEmpty=false",
-            "-c",
-            "diff.interHunkContext=0",
+            *PATCH_SETTINGS,
             "diff",
             "--no-ext-diff",
             "--no-textconv",

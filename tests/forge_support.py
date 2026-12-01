@@ -561,3 +561,36 @@ class ForgejoFixture(ForgeFixture):
         (control / "config.json").write_text(json.dumps(config.to_dict()))
         with (self.repo / ".git/info/exclude").open("a") as stream:
             stream.write("\n.agent-squad/\n.agent-squad-review/\n")
+
+
+def plumbing_commit(
+    f: ForgeFixture, parents: list[str], files: dict[bytes, bytes],
+    message: str,
+) -> str:
+    """A commit of the first parent's tree with ``files`` written in it.
+
+    Plumbing keeps a file name that is not UTF-8, which some file systems
+    refuse to check out.
+    """
+    index = f.root / "plumbing-index"
+
+    def git(*args: str, data: bytes | None = None) -> str:
+        result = subprocess.run(
+            ["git", *args], cwd=f.repo, input=data, capture_output=True,
+            env={**f.env, "GIT_INDEX_FILE": str(index)}, timeout=90,
+            shell=False,
+        )
+        if result.returncode:
+            raise AssertionError(result.stderr.decode(errors="replace"))
+        return result.stdout.decode().strip()
+
+    git("read-tree", parents[0])
+    for path, content in files.items():
+        blob = git("hash-object", "-w", "--stdin", data=content)
+        git("update-index", "-z", "--index-info",
+            data=b"100644 " + blob.encode() + b"\t" + path + b"\0")
+    tree = git("write-tree")
+    index.unlink()
+    return git("commit-tree", tree,
+               *(arg for parent in parents for arg in ("-p", parent)),
+               "-m", message)
