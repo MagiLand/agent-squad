@@ -626,7 +626,12 @@ class Forgejo:
                 pass
             finally:
                 error.close()
-            if raw and not explained:
+            covered = is_unavailable_status(error.code)
+            # A covered answer's message is its text whatever it says
+            # (REV-4); any other keeps its earlier form, in which a message
+            # that reads like the status gives way to the text body (REV-8).
+            if raw and (not explained if covered
+                        else detail == f"HTTP {error.code}"):
                 # Without a JSON message, a text body is the forge's own
                 # explanation (#172 REV-7).
                 explanation = RawAnswer(
@@ -638,7 +643,7 @@ class Forgejo:
             detail = redact(detail)
             if raw:
                 detail = visible(" ".join(detail.split()))
-            if is_unavailable_status(error.code):
+            if covered:
                 # An answer without a message has no text part (#180).
                 raise unavailable(
                     "Forgejo", call, error.code, detail if explained else "",

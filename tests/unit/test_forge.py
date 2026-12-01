@@ -853,12 +853,28 @@ class ForgeFailureMessageTests(unittest.TestCase):
         self.assertNotRegex(between(str(error), "HTTP 503", ADVICE), r"\w")
 
     def test_the_whole_message_is_redacted(self) -> None:
+        """The call as well as the text (REV-7)."""
         error = unavailable(
-            "GitHub", ForgeCall.rest("GET", "/user"), 502, "gh: secret-1",
+            "GitHub", ForgeCall.rest("GET", "/repos/o/secret-1/pulls"), 502,
+            "gh: secret-1",
             lambda text: text.replace("secret-1", "[redacted]"),
         )
         self.assertNotIn("secret-1", str(error))
-        self.assertIn("gh: [redacted]", str(error))
+        assert_parts_in_order(self, str(error), (
+            "/repos/o/[redacted]/pulls", "gh: [redacted]",
+        ))
+        self.assertNotIn("secret-1", error.call)
+
+    def test_control_characters_are_made_visible(self) -> None:
+        """Forge text may carry terminal sequences (REV-6)."""
+        error = unavailable(
+            "GitHub", ForgeCall.rest("GET", "/user"), 503,
+            "gh: \x1b[31mbusy\x07", lambda text: text,
+        )
+        self.assertNotRegex(str(error), "[\x00-\x1f\x7f]")
+        assert_parts_in_order(self, str(error), (
+            "HTTP 503", "\\x1b[31mbusy\\x07", ADVICE,
+        ))
 
     def test_statuses_that_give_the_message(self) -> None:
         for status, expected in ((None, True), (500, True), (502, True),
@@ -996,11 +1012,20 @@ class GitHubForgeFailureTests(unittest.TestCase):
                 'GitHub', 'GET', '/repos/o/r/pulls/1', 'a read', 'HTTP 503',
                 *texts, ADVICE,
             ))
-        # Without gh's text, only what separates the status from any text
-        # lies before the explanation: no empty part, whatever the
-        # separator is.
-        self.assertEqual(between(messages[0], 'HTTP 503', 'busy'),
-                         between(messages[1], 'HTTP 503', 'gh: HTTP 503'))
+        # Without gh's text, the explanation is the only text (REV-5).
+        self.assertNotIn('gh:', messages[0])
+
+    def test_a_raw_read_failing_without_an_answer_shows_controls(self):
+        """gh's text, when it included no answer, is made visible as on
+        every raw read (REV-6)."""
+        result = subprocess.CompletedProcess(
+            [], 1, b'', b'gh: \x1b[31mbusy (HTTP 503)\n')
+        with patch('agent_squad.github.subprocess.run', return_value=result), \
+                self.assertRaises(ForgeUnavailable) as caught:
+            self.forge.raw_get('pulls/1')
+        self.assertEqual(caught.exception.status, 503)
+        self.assertNotIn('\x1b', str(caught.exception))
+        self.assertIn('\\x1b[31mbusy', str(caught.exception))
 
     def test_a_graphql_read_without_status_is_not_parsed_as_errors(self):
         """graphql() raises the #180 error unchanged."""
@@ -1054,6 +1079,9 @@ class GitHubUndecodableOutputTests(unittest.TestCase):
             (b'', b'\xff gh: Service Unavailable (HTTP 503)\n', 503,
              'gh: Service Unavailable (HTTP 503)'),
             (b'\xff', b'', None, '\ufffd'),
+            # Control characters are made visible (REV-6).
+            (b'\xff', b'gh: \x1b[31mbusy (HTTP 503)\n', 503,
+             '\\x1b[31mbusy'),
         ):
             self.gh(1, stdout, stderr)
             with self.subTest(stdout=stdout, stderr=stderr):
@@ -1065,6 +1093,7 @@ class GitHubUndecodableOutputTests(unittest.TestCase):
                     f'HTTP {status}' if status else 'without an HTTP status',
                     text, ADVICE,
                 ))
+                self.assertNotIn('\x1b', str(error))
 
     def test_other_output_that_is_not_utf8_is_refused_as_before(self):
         for code, stderr in ((0, b''), (1, b'gh: Not Found (HTTP 404)\n')):

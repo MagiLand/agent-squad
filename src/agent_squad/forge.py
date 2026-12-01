@@ -52,7 +52,15 @@ class ForgeUnavailable(ForgeError):
     """A forge call that ended without an HTTP status or with a status from
     500 to 599 (#180): the forge or the network may have failed rather than
     the command. Its message names the forge and the call, and ``status``
-    is the 5xx code or None, as for any ``ForgeError``."""
+    is the 5xx code or None, as for any ``ForgeError``. ``call`` is the
+    forge and the call as the message begins with them, or "" when it does
+    not, so that a shortened log reason can keep them whole (REV-1)."""
+
+    def __init__(
+        self, message: str, status: int | None = None, call: str = "",
+    ) -> None:
+        super().__init__(message, status)
+        self.call = call
 
 
 # The sentence that ends every ForgeUnavailable message (#180). It says
@@ -113,7 +121,8 @@ def unavailable(
     with a 5xx status, the same on both forges (#180): the forge, the call,
     whether it was a read or a write, the status, the failure's text, and
     FAILURE_ADVICE. ``redact`` removes the credentials from the whole
-    message; an empty ``text`` is left out."""
+    message, whose control characters are then made visible, since the text
+    is the forge's (REV-6); an empty ``text`` is left out."""
     outcome = (
         "without an HTTP status" if status is None else f"with HTTP {status}"
     )
@@ -126,7 +135,11 @@ def unavailable(
         message += f": {text}"
     if not message.endswith((".", "!", "?")):
         message += "."
-    return ForgeUnavailable(redact(f"{message} {FAILURE_ADVICE}"), status)
+    message = visible(redact(f"{message} {FAILURE_ADVICE}"))
+    head = visible(redact(f"{forge} {call.name}"))
+    return ForgeUnavailable(
+        message, status, head if message.startswith(head) else "",
+    )
 
 
 V = JsonValidator(ForgeError)

@@ -444,6 +444,21 @@ class TransportTests(unittest.TestCase):
                 "HTTP 503", "HTTP 503", ADVICE,
             ))
 
+    def test_a_raw_4xx_message_like_its_status_keeps_its_form(self) -> None:
+        """REV-8: outside the covered statuses, a message that reads like
+        the status still gives way to the text body, as before #180."""
+        headers = Message()
+        headers["Content-Type"] = "text/plain"
+        self.open.side_effect = HTTPError(
+            "url", 404, "reason", headers,
+            self.response({"message": "HTTP 404"}),
+        )
+        with self.assertRaises(ForgeError) as caught:
+            self.forge.raw_get("pulls/1")
+        self.assertNotIsInstance(caught.exception, ForgeUnavailable)
+        self.assertEqual((str(caught.exception), caught.exception.status),
+                         ('HTTP 404: {"message": "HTTP 404"}', 404))
+
     def test_write_failing_without_status_is_sent_once(self) -> None:
         """#180: the CLI never repeats a call, a read or a write."""
         self.open.side_effect = [

@@ -941,8 +941,8 @@ class GitHub:
             # A 5xx answer, as for any other GET (#180).
             text = ": ".join(part for part in (detail, explanation) if part)
             raise unavailable(
-                "GitHub", ForgeCall.rest("GET", endpoint), status,
-                visible(self._redacted(text)), self._redacted,
+                "GitHub", ForgeCall.rest("GET", endpoint), status, text,
+                self._redacted,
             )
         if f"HTTP {status}" not in detail:
             detail = f"HTTP {status}" + (f": {detail}" if detail else "")
