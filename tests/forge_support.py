@@ -142,10 +142,14 @@ class ForgeFixture:
             HOME=str(self.root / "home"),
             # The CLI's event store, outside HOME (docs/events.md).
             XDG_STATE_HOME=str(self.root / "state"),
+            # Git's default attributes and ignore files live here, so the
+            # caller's never reach a fixture command (REV-3 of PR #191).
+            XDG_CONFIG_HOME=str(self.root / "config"),
             PYTHONPATH=str(SRC_ROOT),
             FAKE_FORGE_MODEL=str(self.model_path),
             FAKE_HERDR_MODEL=str(self.root / "herdr.json"),
             GIT_CONFIG_NOSYSTEM="1",
+            GIT_ATTR_NOSYSTEM="1",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_TERMINAL_PROMPT="0",
             GIT_AUTHOR_NAME="Squad fixture",

@@ -10,6 +10,8 @@ any anchor, so there the tests check the local check only.
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -215,6 +217,20 @@ class AnchorCases:
         self.assertEqual(self.anchored(), {
             "REV-1": ("my notes.txt", 1), "REV-2": ("cr.txt", 3),
         })
+
+
+class FixtureIsolationTests(unittest.TestCase):
+    def test_the_callers_git_attributes_stay_out(self) -> None:
+        # A caller's attributes file could mark the cases' files binary.
+        with tempfile.TemporaryDirectory() as config:
+            (Path(config) / "git").mkdir()
+            (Path(config) / "git/attributes").write_text("*.txt -diff\n")
+            with patch.dict(os.environ, XDG_CONFIG_HOME=config):
+                f = ForgeFixture()
+                self.addCleanup(f.close)
+            self.assertEqual(f.git("check-attr", "diff", "--", "cr.txt"),
+                             "cr.txt: diff: unspecified")
+        self.assertEqual(f.env["GIT_ATTR_NOSYSTEM"], "1")
 
 
 class GitHubAnchorTests(AnchorCases, unittest.TestCase):
