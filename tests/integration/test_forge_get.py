@@ -335,22 +335,37 @@ class GitHubForgeGetTests(ForgeGetContract, unittest.TestCase):
 
     def test_colour_and_terminal_settings_change_nothing(self) -> None:
         # The fake colours its output under either, like gh (REV-4).
-        for env in ({"CLICOLOR_FORCE": "1", "NO_COLOR": "1"},
+        target = self.scratch / "pull.json"
+        for env in ({"CLICOLOR_FORCE": "1", "NO_COLOR": "0"},
                     {"GH_FORCE_TTY": "100%", "CLICOLOR": "1"}):
             with self.subTest(env=env):
+                start = self.calls()
                 result = self.get("pulls/7", **env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     result.stdout, b'{"number": 7, "title": "t\\u001b"}\n'
                 )
+                result = self.get("pulls/7", "--output", str(target), **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(target.read_bytes(),
+                                 b'{"number": 7, "title": "t\\u001b"}\n')
+                calls = self.f.read_model()["calls"][start:]
+                self.assertEqual(
+                    {json.dumps(c["display"]) for c in calls},
+                    {'{"NO_COLOR": "1", "CLICOLOR": "0"}'},
+                )
 
     def test_gh_placeholders_travel_encoded(self) -> None:
         endpoint = (
-            "contents/%7Bowner%7D/%3Arepo?ref=%7Bbranch%7D&b=%3Abranch"
+            "contents/%7Bowner%7D/%3Arepo/%3Abranch/a:b"
+            "?ref=%7Bbranch%7D&b=%3Abranch&c=:branchx"
         )
         self.serve(**{endpoint: {"text": "{}"}})
         start = self.calls()
-        result = self.get("contents/{owner}/:repo?ref={branch}&b=:branch")
+        result = self.get(
+            "contents/{owner}/:repo/:branch/a:b"
+            "?ref={branch}&b=:branch&c=:branchx"
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         [request] = self.requests(start)
         self.assertEqual(request["arguments"][1],

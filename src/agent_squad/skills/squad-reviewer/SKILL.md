@@ -50,7 +50,7 @@ answer, such as a run's ZIP file of logs, with `--output` to a file in
 - Run it as your role's account, in a subshell that stops unless that account's
   token was found, so `gh` never falls back to another login: `(t=$(gh auth
   token --hostname github.com --user <account>) && test -n "$t" && GH_TOKEN=$t
-  exec gh <arguments>)`, where `<account>` is `reviewer.forge_account` in
+  gh <arguments>)`, where `<account>` is `reviewer.forge_account` in
   `<paths.primary>/.agent-squad/config.json`. Never run `gh auth switch` or `gh
   auth login`, and never print a token.
 - A read changes nothing on the forge and nothing in the managed worktrees or

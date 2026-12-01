@@ -931,8 +931,8 @@ class IssueListSkillTests(unittest.TestCase):
             "Run it as your role's account, in a subshell that stops unless "
             "that account's token was found, so `gh` never falls back to "
             "another login: `(t=$(gh auth token --hostname github.com --user "
-            "<account>) && test -n \"$t\" && GH_TOKEN=$t exec gh "
-            "<arguments>)`, where `<account>` is `<role>.forge_account`",
+            "<account>) && test -n \"$t\" && GH_TOKEN=$t gh <arguments>)`, "
+            "where `<account>` is `<role>.forge_account`",
             "Never run `gh auth switch` or `gh auth login`, and never print "
             "a token.",
             "A read changes nothing on the forge and nothing in the managed "
@@ -960,6 +960,52 @@ class IssueListSkillTests(unittest.TestCase):
         self.assertIn("Never switch forge identities. All forge mutations "
                       "below use `--as reviewer`; the CLI selects the "
                       "identity.", reviewer)
+
+    def test_a_gh_read_runs_only_once_the_token_was_found(self) -> None:
+        """#172 REV-3: the guarded form from each packaged skill, run by
+        /bin/sh against a stub `gh` that records every call: no read when
+        the lookup fails or prints nothing, one read with the token when it
+        succeeds, and none of the token in the calling shell."""
+        stub = (
+            "#!/bin/sh\n"
+            'if [ "$1" = auth ]; then\n'
+            '  echo "lookup $*" >> "$STUB_LOG"\n'
+            '  case "$STUB_MODE" in fail) exit 1 ;; ok) echo token-1 ;; esac\n'
+            "  exit 0\n"
+            "fi\n"
+            'echo "read $* as $GH_TOKEN" >> "$STUB_LOG"\n'
+        )
+        lookup = ("lookup auth token --hostname github.com --user "
+                  "role-account")
+        for name in ("squad-implementer", "squad-reviewer"):
+            text = flat(packaged_skill(name).decode())
+            [command] = re.findall(
+                r"`(\(t=\$\(gh auth token [^`]*<arguments>\))`", text
+            )
+            command = (command.replace("<account>", "role-account")
+                       .replace("<arguments>", "api --method GET user"))
+            for mode, calls in (
+                ("ok", [lookup, "read api --method GET user as token-1"]),
+                ("fail", [lookup]),
+                ("empty", [lookup]),
+            ):
+                with self.subTest(skill=name, mode=mode), \
+                        tempfile.TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    (folder / "gh").write_text(stub)
+                    (folder / "gh").chmod(0o755)
+                    log = folder / "log"
+                    log.touch()
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", command + '; echo "t=${t-unset}"'],
+                        env={"PATH": f"{folder}:/usr/bin:/bin",
+                             "STUB_LOG": str(log), "STUB_MODE": mode,
+                             "GH_TOKEN": "ambient"},
+                        capture_output=True, text=True, timeout=30,
+                        shell=False,
+                    )
+                    self.assertEqual(log.read_text().splitlines(), calls)
+                    self.assertEqual(result.stdout, "t=unset\n")
 
 
 class ReviewPassSkillTests(unittest.TestCase):

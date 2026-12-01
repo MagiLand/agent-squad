@@ -21,6 +21,10 @@ model.setdefault("calls", []).append(
         "GH_TOKEN": token,
         "account": account,
         "body": payload,
+        # The variables that decide how gh renders what it prints (#172).
+        "display": {key: os.environ[key] for key in (
+            "CLICOLOR_FORCE", "GH_FORCE_TTY", "NO_COLOR", "CLICOLOR",
+        ) if key in os.environ},
     }
 )
 
