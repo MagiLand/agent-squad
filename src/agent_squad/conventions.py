@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from datetime import datetime
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
 import re
 from typing import Callable
 
@@ -547,6 +547,40 @@ def newer(a: Evidence | dict | None, b: Evidence | dict | None) -> bool:
 
 def evidence_dict(evidence: Evidence) -> dict:
     return asdict(evidence)
+
+
+def with_submitted(snapshot: Snapshot, drafts: tuple[int, ...]) -> Snapshot:
+    """The read as it will be once the pending reviews ``drafts`` are
+    submitted as comments, in that order (§11.1, #187).
+
+    Each draft takes the ``commented`` state and a time after every record
+    in the read, one second after the previous draft, as a submission at
+    that moment would; every other record stays as read. ``derive`` then
+    counts a draft as it will count the submitted review.
+    """
+    if not drafts:
+        return snapshot
+    latest = max(
+        order(e)[0] for e in (
+            *(r.evidence for r in snapshot.reviews),
+            *(c.evidence for c in snapshot.comments),
+            *snapshot.conversation,
+        )
+    )
+    times = {
+        draft: (latest + timedelta(seconds=step)).isoformat()
+        for step, draft in enumerate(drafts, start=1)
+    }
+    return replace(snapshot, reviews=tuple(
+        replace(
+            review, state=ReviewState.COMMENTED, display_state=None,
+            evidence=replace(
+                review.evidence, created_at=times[review.evidence.id],
+            ),
+        )
+        if review.evidence.id in times else review
+        for review in snapshot.reviews
+    ))
 
 
 def approved_review_head(

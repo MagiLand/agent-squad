@@ -1235,23 +1235,25 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
             (outcome["pass"], outcome["diff_lines_since_previous"],
              outcome["findings_on_changed_lines"]), (2, 0, 0))
 
-    def test_a_review_a_submitted_draft_makes_invalid_has_no_pass(
+    def test_an_approval_a_stranded_draft_makes_invalid_is_refused(
         self,
     ) -> None:
-        # The stranded draft that review post submits first lists a blocking
-        # finding, so the approval it then publishes has unsettled blocking
-        # findings: status counts the draft and not the approval, and the
-        # approval has no pass. The next review is pass 2.
+        # The stranded draft lists a blocking finding, so review post
+        # refuses an approval it would make invalid once submitted (#187).
+        # The refused run records null; the draft stays pending, and the
+        # next review, which submits it first, is pass 2.
         f = self.f
         blocked = REVIEW.replace("## Findings\n\nnone\n",
                                  "## Findings\n\nREV-1 [blocking] Draft\n")
         self.assertNotEqual(blocked, REVIEW)
         strand_draft(f, self.head, "changes_requested", blocked)
-        f.review("approved")
-        self.assertEqual(
-            [(r["id"], r["verdict"]) for r in f.status()["reviews"]],
-            [(50, "changes_requested")])
+        error = f.review("approved", expected=4)["error"]
+        self.assertIn("stranded drafts this post would submit first", error)
+        self.assertEqual(f.status()["reviews"], [])
         f.review("needs_human")
+        self.assertEqual(
+            [(r["id"], r["verdict"]) for r in f.status()["reviews"]][0],
+            (50, "changes_requested"))
         passes = outcomes(f, "review", "post")
         self.assertIsNone(passes[0])
         self.assertEqual(passes[1]["pass"], 2)

@@ -9,7 +9,8 @@
   "reviewer": [
     "tests/integration/test_reviewer.py",
     "tests/integration/test_forge_failures.py",
-    "tests/integration/test_anchor_validation.py"
+    "tests/integration/test_anchor_validation.py",
+    "tests/integration/test_stranded_drafts.py"
   ],
   "forge-commands": [
     "tests/integration/test_forge_commands.py",

@@ -1,6 +1,7 @@
 """Protocol grammar and authority tests without network or Git."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 import unittest
 
@@ -31,6 +32,7 @@ from agent_squad.conventions import (  # noqa: E402
     validate_pr_body,
     validate_review_body,
     validate_section,
+    with_submitted,
 )
 from agent_squad.forge import (  # noqa: E402
     Comment,
@@ -955,6 +957,74 @@ class GrammarTests(unittest.TestCase):
                 AgentSquadError, "invalid or duplicate"
             ):
                 review_findings("## Findings\n\n" + listing)
+
+
+class SubmittedDraftTests(unittest.TestCase):
+    """The read as it will be once stranded drafts are submitted (#187)."""
+
+    def test_drafts_are_commented_and_ordered_after_every_record(
+        self,
+    ) -> None:
+        # Times compare as instants: 00:59-02:00 is the latest record,
+        # though the review's 01:00Z sorts later as text.
+        later = replace(review(10), evidence=replace(
+            review(10).evidence, created_at="2026-01-01T01:00:00Z"))
+        late = replace(decision(30), created_at="2026-01-01T00:59:00-02:00")
+        drafts = (
+            review(7, "needs_human", state=ReviewState.PENDING),
+            replace(review(5, state=ReviewState.PENDING),
+                    display_state="PENDING"),
+        )
+        s = snapshot(reviews=(drafts[1], later, drafts[0]),
+                     comments=(root(),), conversation=(late,))
+        self.assertIs(with_submitted(s, ()), s)
+        result = with_submitted(s, (7, 5))
+        self.assertEqual(result.comments, s.comments)
+        self.assertEqual(result.conversation, s.conversation)
+        self.assertEqual(result.pr, s.pr)
+        submitted = {r.evidence.id: r for r in result.reviews}
+        self.assertEqual(list(submitted), [5, 10, 7])
+        self.assertIs(submitted[10], later)
+        for ident, second in ((7, 1), (5, 2)):
+            with self.subTest(draft=ident):
+                draft = submitted[ident]
+                self.assertEqual(draft.state, ReviewState.COMMENTED)
+                self.assertIsNone(draft.display_state)
+                self.assertEqual(draft.state_label, "commented")
+                self.assertEqual(
+                    datetime.fromisoformat(draft.evidence.created_at),
+                    datetime(2026, 1, 1, 2, 59, second, tzinfo=timezone.utc))
+                original = next(r for r in s.reviews
+                                if r.evidence.id == ident)
+                self.assertEqual(
+                    replace(draft.evidence, created_at="x"),
+                    replace(original.evidence, created_at="x"))
+                self.assertEqual(draft.commit_id, original.commit_id)
+                self.assertFalse(draft.dismissed)
+
+    def test_derive_counts_a_submitted_draft_as_the_latest_review(
+        self,
+    ) -> None:
+        draft = review(5, "changes_requested", state=ReviewState.PENDING,
+                       findings="REV-1 [blocking] Finding")
+        s = snapshot(reviews=(draft, review(10)))
+        self.assertEqual(
+            [r["id"] for r in derive_state(s)["reviews"]], [10])
+        state = derive_state(with_submitted(s, (5,)))
+        self.assertEqual(
+            [(r["id"], r["state"]) for r in state["reviews"]],
+            [(10, "approved"), (5, "commented")])
+        self.assertEqual(
+            [(f["finding"], f["settled"]) for f in state["findings"]],
+            [("REV-1", False)])
+        # A draft that lists an earlier review's finding does not count.
+        listed = review(10, "changes_requested",
+                        findings="REV-1 [blocking] Finding")
+        s = snapshot(reviews=(draft, listed), comments=(root(),))
+        state = derive_state(with_submitted(s, (5,)))
+        self.assertEqual([r["id"] for r in state["reviews"]], [10])
+        self.assertIn("listed by more than one tagged review",
+                      " ".join(d["detail"] for d in state["diagnostics"]))
 
 
 class DerivedStateTests(unittest.TestCase):

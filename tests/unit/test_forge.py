@@ -316,6 +316,50 @@ class ForgeBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ForgeError, 'cannot publish'):
             review_event(ReviewState.PENDING)
 
+    def test_drafts_to_submit_are_the_acting_accounts_pending_reviews(
+        self,
+    ) -> None:
+        # #187: the drafts prepare_review submits, named before any write,
+        # in the order of the read; prepare_review submits exactly those.
+        from dataclasses import replace
+        from agent_squad.forge import Evidence, Review, ReviewState
+
+        def draft(ident, author='reviewer', state=ReviewState.PENDING):
+            return Review(Evidence(ident, author, '2026-01-01T00:00:00Z',
+                                   'draft'), H, state)
+
+        reviews = (
+            draft(7, 'REVIEWER'),
+            draft(3, 'other'),
+            draft(5, state=ReviewState.COMMENTED),
+            draft(4),
+            replace(draft(6), dismissed=True, state=ReviewState.COMMENTED),
+        )
+        with patch.object(GitHub, 'api') as transport:
+            self.assertEqual(self.forge.drafts_to_submit(reviews), (7, 4))
+            self.assertEqual(self.forge.drafts_to_submit(()), ())
+            # prepare_review refuses --discard-draft before submitting any
+            # draft (REV-1).
+            for discard in (7, 3, 99):
+                with self.subTest(discard_draft=discard):
+                    self.assertEqual(self.forge.drafts_to_submit(
+                        reviews, discard_draft=discard), ())
+            transport.assert_not_called()
+        with (
+            patch.object(GitHub, 'submit_pending') as submit,
+            self.assertRaisesRegex(ForgeError, 'not supported'),
+        ):
+            self.forge.prepare_review(1, reviews=reviews, discard_draft=7)
+        submit.assert_not_called()
+        with patch.object(GitHub, 'submit_pending') as submit:
+            self.forge.prepare_review(1, reviews=reviews)
+        self.assertEqual(
+            [c.args for c in submit.call_args_list], [(1, 7), (1, 4)])
+        implementer = GitHub(self.repo, 'implementer')
+        self.assertEqual(implementer.drafts_to_submit(reviews), ())
+        self.assertEqual(
+            implementer.drafts_to_submit((draft(8, 'Dev'),)), (8,))
+
     def test_single_and_range_anchors_build_exact_publication_payloads(
         self,
     ) -> None:

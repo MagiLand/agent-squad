@@ -1308,6 +1308,24 @@ class ReviewPassSkillTests(unittest.TestCase):
             "A " + self.DRAFTING + ". Otherwise " + self.READING, triage)
 
 
+class StrandedDraftSkillTests(unittest.TestCase):
+    def test_reviewer_reports_drafts_a_refusal_names_and_waits(self) -> None:
+        # #187: the skill quotes the CLI's own words for such a refusal.
+        from agent_squad.commands import DRAFTS_COUNTED
+
+        reviewer = flat(packaged_skill("squad-reviewer").decode())
+        rule = (
+            f"If `review post` refuses with `{DRAFTS_COUNTED} <ids>`, pending"
+            " drafts of your account would make this review invalid once the"
+            " CLI submits them. Report those IDs and the refusal to the"
+            " Developer and wait. Until the Developer instructs you, post no"
+            " review with another verdict and do not touch those drafts."
+        )
+        self.assertIn(rule, reviewer)
+        self.assertLess(reviewer.index("If exit 4 reports `pending_draft`"),
+                        reviewer.index(rule))
+
+
 class ForgeFailureSkillTests(unittest.TestCase):
     """Both skills say what to do after a forge failure (#180)."""
 
