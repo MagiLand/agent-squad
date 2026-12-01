@@ -9,7 +9,9 @@ any anchor, so there the tests check the local check only.
 
 from __future__ import annotations
 
+import os
 import unittest
+from unittest.mock import patch
 
 from tests.fixtures.fake_forgejo import recorded_hunks
 from tests.forge_support import (
@@ -168,9 +170,13 @@ class AnchorCases:
     def test_a_name_that_holds_a_space(self) -> None:
         # Git ends the file's +++ line with a tab, which is not its name.
         self.change({b"my notes.txt": b"one\n"})
-        # The anchor check and the measures name the file the same way.
-        for lines in (commentable_lines(self.f.repo, self.f.base, self.head),
-                      changed_lines(self.f.repo, self.f.base, self.head)):
+        # The anchor check and the measures name the file the same way. They
+        # run Git in the fixture's environment, as the CLI does, so no Git
+        # configuration of the caller reaches them.
+        with patch.dict(os.environ, self.f.env, clear=True):
+            read = [reader(self.f.repo, self.f.base, self.head)
+                    for reader in (commentable_lines, changed_lines)]
+        for lines in read:
             self.assertEqual(lines["my notes.txt"], {1})
             self.assertNotIn("my notes.txt\t", lines)
         error = self.refused([finding(), at("my notes.txt\t", 1)])
