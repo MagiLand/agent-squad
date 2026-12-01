@@ -6,11 +6,15 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests._support import FakeClock, add_src_to_path
+from tests._support import (
+    ADVICE, FakeClock, add_src_to_path, assert_parts_in_order, between,
+)
 
 add_src_to_path()
 
@@ -18,13 +22,17 @@ from agent_squad.commands import (  # noqa: E402
     OUTPUT_DIRECTORY_FLAGS, OutputTarget,
 )
 from agent_squad.forge import (  # noqa: E402
+    ForgeCall,
     ForgeError,
+    ForgeUnavailable,
     RawAnswer,
     ThreadState,
     boolean,
+    is_unavailable_status,
     media_type,
     oid,
     repository_path,
+    unavailable,
 )
 from agent_squad.github import (  # noqa: E402
     REVIEWS, CommandFailed, GitHub, actor, database_id, included_answer,
@@ -792,6 +800,313 @@ class GraphQLReadTests(unittest.TestCase):
                           return_value=graphql_pull(reviewThreads=[thread])):
             with self.assertRaisesRegex(ForgeError, 'no root comment'):
                 self.forge.snapshot(1)
+
+
+class ForgeFailureMessageTests(unittest.TestCase):
+    """The message of a call without an HTTP status or with a 5xx (#180)."""
+
+    def test_the_call_is_named_from_the_rest_path_or_graphql_text(self):
+        for call, name, write in (
+            (ForgeCall.rest("GET", "/repos/o/r/actions/runs?head_sha=a"),
+             "GET /repos/o/r/actions/runs", False),
+            (ForgeCall.rest("POST", "/repos/o/r/pulls/7/comments/11/replies"),
+             "POST /repos/o/r/pulls/7/comments/11/replies", True),
+            (ForgeCall.rest("DELETE", "/repos/o/r/git/refs/heads/b"),
+             "DELETE /repos/o/r/git/refs/heads/b", True),
+            (ForgeCall.graphql("query SquadSnapshot(\n  $owner:String!"),
+             "GraphQL query SquadSnapshot", False),
+            (ForgeCall.graphql("mutation SquadResolve($id:ID!) {"),
+             "GraphQL mutation SquadResolve", True),
+            (ForgeCall.graphql(" # note\n,query\nSquadPage { node }"),
+             "GraphQL query SquadPage", False),
+            # Without a name, the type still decides read or write.
+            (ForgeCall.graphql("query { viewer { login } }"),
+             "GraphQL", False),
+            (ForgeCall.graphql("{ viewer { login } }"), "GraphQL", False),
+            (ForgeCall.graphql("mutation{ x }"), "GraphQL", True),
+            # A type that cannot be read counts as a write.
+            (ForgeCall.graphql("queryX { a }"), "GraphQL", True),
+            (ForgeCall.graphql(None), "GraphQL", True),
+        ):
+            with self.subTest(name=name, write=write):
+                self.assertEqual((call.name, call.write), (name, write))
+
+    def test_parts_in_order_with_and_without_status_and_text(self) -> None:
+        call = ForgeCall.rest("POST", "/repos/o/r/issues/3/comments")
+        error = unavailable("GitHub", call, None, "line one\nline two",
+                            lambda text: text)
+        self.assertIsInstance(error, ForgeError)
+        self.assertIsNone(error.status)
+        assert_parts_in_order(self, str(error), (
+            "GitHub", "POST", "/repos/o/r/issues/3/comments", "a write",
+            "without an HTTP status", "line one line two", ADVICE,
+        ))
+        self.assertEqual(len(str(error).splitlines()), 1)
+        read = ForgeCall.graphql("query SquadIssues($a:Int) {")
+        error = unavailable("Forgejo", read, 503, "", lambda text: text)
+        self.assertEqual(error.status, 503)
+        assert_parts_in_order(self, str(error), (
+            "Forgejo", "GraphQL query SquadIssues", "a read", "HTTP 503",
+            ADVICE,
+        ))
+        # An empty text is left out.
+        self.assertNotRegex(between(str(error), "HTTP 503", ADVICE), r"\w")
+
+    def test_the_whole_message_is_redacted(self) -> None:
+        """The call as well as the text (REV-7)."""
+        error = unavailable(
+            "GitHub", ForgeCall.rest("GET", "/repos/o/secret-1/pulls"), 502,
+            "gh: secret-1",
+            lambda text: text.replace("secret-1", "[redacted]"),
+        )
+        self.assertNotIn("secret-1", str(error))
+        assert_parts_in_order(self, str(error), (
+            "/repos/o/[redacted]/pulls", "gh: [redacted]",
+        ))
+        self.assertNotIn("secret-1", error.call)
+
+    def test_control_characters_are_made_visible(self) -> None:
+        """Forge text may carry terminal sequences (REV-6)."""
+        error = unavailable(
+            "GitHub", ForgeCall.rest("GET", "/user"), 503,
+            "gh: \x1b[31mbusy\x07", lambda text: text,
+        )
+        self.assertNotRegex(str(error), "[\x00-\x1f\x7f]")
+        assert_parts_in_order(self, str(error), (
+            "HTTP 503", "\\x1b[31mbusy\\x07", ADVICE,
+        ))
+
+    def test_statuses_that_give_the_message(self) -> None:
+        for status, expected in ((None, True), (500, True), (502, True),
+                                 (599, True), (499, False), (404, False),
+                                 (600, False), (200, False)):
+            with self.subTest(status=status):
+                self.assertIs(is_unavailable_status(status), expected)
+
+
+class GitHubForgeFailureTests(unittest.TestCase):
+    """Which failing gh commands give the #180 message."""
+
+    def setUp(self) -> None:
+        path = Path('/repo')
+        with patch('agent_squad.github.shutil.which',
+                   return_value='/fake/gh'):
+            self.forge = GitHub(
+                Repository(path, path, path / '.git', config()), 'reviewer'
+            )
+        self.forge._token = 'secret-token'
+
+    def run_gh(self, arguments, stdout='', stderr='', body=None):
+        result = subprocess.CompletedProcess(arguments, 1, stdout, stderr)
+        with patch('agent_squad.github.subprocess.run', return_value=result):
+            return self.forge._run(arguments, authenticated=True, body=body)
+
+    def failure(self, arguments, **options) -> ForgeError:
+        with self.assertRaises(ForgeError) as caught:
+            self.run_gh(arguments, **options)
+        return caught.exception
+
+    def test_no_status_or_5xx_names_the_call(self) -> None:
+        post = GitHub.arguments('/repos/o/r/issues/1/comments', 'POST', True)
+        for stderr, status in (
+            ('unexpected end of JSON input', None),
+            ('Post "https://api.github.com/x": EOF', None),
+            ('unknown flag: --bogus', None),
+            ('gh: HTTP 502', 502),
+            ('gh: Service Unavailable (HTTP 503)', 503),
+        ):
+            with self.subTest(stderr=stderr):
+                error = self.failure(post, stderr=stderr)
+                self.assertIsInstance(error, ForgeUnavailable)
+                self.assertEqual(error.status, status)
+                assert_parts_in_order(self, str(error), (
+                    'GitHub', 'POST', '/repos/o/r/issues/1/comments',
+                    'a write', 'HTTP' if status else 'without an HTTP status',
+                    stderr, ADVICE,
+                ))
+        # gh printing nothing is described by its exit status.
+        error = self.failure(post)
+        assert_parts_in_order(self, str(error), (
+            'GitHub', 'without an HTTP status', 'gh exited with status 1',
+            ADVICE,
+        ))
+
+    def test_graphql_read_and_mutation_are_named_from_the_query(self):
+        graphql = GitHub.arguments('graphql', 'POST', True)
+        for query, name, kind in (
+            ('query SquadSnapshot($pr:Int!) {', 'GraphQL query SquadSnapshot',
+             'a read'),
+            ('mutation SquadResolve($id:ID!) {',
+             'GraphQL mutation SquadResolve', 'a write'),
+        ):
+            with self.subTest(name=name):
+                error = self.failure(
+                    graphql, stderr='unexpected end of JSON input',
+                    body={'query': query, 'variables': {}})
+                assert_parts_in_order(self, str(error), (
+                    'GitHub', name, kind, 'without an HTTP status',
+                ))
+
+    def test_other_failures_keep_their_message(self) -> None:
+        get = GitHub.arguments('/repos/o/r/pulls/1', 'GET', False)
+        graphql = GitHub.arguments('graphql', 'POST', True)
+        errors = json.dumps({'data': None, 'errors': [{'message': 'no'}]})
+        for arguments, options, message, status in (
+            (get, {'stderr': 'gh: Not Found (HTTP 404)'},
+             'gh: Not Found (HTTP 404)', 404),
+            (get, {'stderr': 'gh: Bad credentials (HTTP 401)'},
+             'gh: Bad credentials (HTTP 401)', 401),
+            # gh gives a GraphQL answer carrying errors no status.
+            (graphql, {'stderr': 'gh: no', 'stdout': errors,
+                       'body': {'query': 'mutation SquadResolve {'}},
+             'gh: no', None),
+            (['--version'], {'stderr': 'broken'}, 'broken', None),
+        ):
+            with self.subTest(arguments=arguments[:2], message=message):
+                error = self.failure(arguments, **options)
+                self.assertNotIsInstance(error, ForgeUnavailable)
+                self.assertIsInstance(error, CommandFailed)
+                self.assertEqual((str(error), error.status),
+                                 (message, status))
+
+    def test_timeout_of_a_forge_call_and_of_the_token_lookup(self) -> None:
+        timeout = subprocess.TimeoutExpired('gh', 45)
+        get = GitHub.arguments('/repos/o/r/pulls/1', 'GET', False)
+        with patch('agent_squad.github.subprocess.run',
+                   side_effect=timeout):
+            with self.assertRaises(ForgeUnavailable) as caught:
+                self.forge._run(get, authenticated=True)
+            self.assertIsNone(caught.exception.status)
+            assert_parts_in_order(self, str(caught.exception), (
+                'GitHub', 'GET', '/repos/o/r/pulls/1', 'a read',
+                'without an HTTP status', 'timed out', ADVICE,
+            ))
+            # The token lookup calls no forge and keeps its message.
+            with self.assertRaises(ForgeError) as caught:
+                self.forge._run(['auth', 'token', '--user', 'reviewer'])
+            self.assertNotIsInstance(caught.exception, ForgeUnavailable)
+            self.assertEqual(
+                str(caught.exception),
+                'gh call timed out; re-read the PR before repeating a'
+                ' mutation')
+
+    def test_a_raw_read_answered_5xx_names_the_call(self) -> None:
+        """forge get's GET gives the message with gh's text, the text
+        body's explanation, or both (#180)."""
+        self.forge.prefix = '/repos/o/r'
+        answer = (b'HTTP/2.0 503 Service Unavailable\n'
+                  b'Content-Type: text/plain\r\n\r\nbusy secret-token\n')
+        for stderr, texts in ((b'', ('busy [redacted]',)),
+                              (b'gh: HTTP 503\n',
+                               ('gh: HTTP 503', 'busy [redacted]'))):
+            result = subprocess.CompletedProcess([], 1, answer, stderr)
+            with self.subTest(stderr=stderr), \
+                    patch('agent_squad.github.subprocess.run',
+                          return_value=result), \
+                    self.assertRaises(ForgeUnavailable) as caught:
+                self.forge.raw_get('pulls/1?page=2')
+            self.assertEqual(caught.exception.status, 503)
+            message = str(caught.exception)
+            parts = ('HTTP 503', *texts, ADVICE)
+            assert_parts_in_order(self, message, (
+                'GitHub', 'GET', '/repos/o/r/pulls/1', 'a read', *parts,
+            ))
+            # Only punctuation separates the status, the texts, and the
+            # advice: no other text, whatever the separator (REV-5).
+            for before, after in zip(parts, parts[1:]):
+                with self.subTest(stderr=stderr, before=before):
+                    self.assertNotRegex(
+                        between(message, before, after), r'\w')
+
+    def test_a_raw_read_failing_without_an_answer_shows_controls(self):
+        """gh's text, when it included no answer, is made visible as on
+        every raw read (REV-6)."""
+        result = subprocess.CompletedProcess(
+            [], 1, b'', b'gh: \x1b[31mbusy (HTTP 503)\n')
+        with patch('agent_squad.github.subprocess.run', return_value=result), \
+                self.assertRaises(ForgeUnavailable) as caught:
+            self.forge.raw_get('pulls/1')
+        self.assertEqual(caught.exception.status, 503)
+        self.assertNotIn('\x1b', str(caught.exception))
+        self.assertIn('\\x1b[31mbusy', str(caught.exception))
+
+    def test_a_graphql_read_without_status_is_not_parsed_as_errors(self):
+        """graphql() raises the #180 error unchanged."""
+        query = 'query SquadChecks($sha:GitObjectID!) {'
+        result = subprocess.CompletedProcess(
+            [], 1, '', 'unexpected end of JSON input')
+        with patch('agent_squad.github.subprocess.run', return_value=result):
+            with self.assertRaises(ForgeUnavailable) as caught:
+                self.forge.graphql(query, {})
+        assert_parts_in_order(self, str(caught.exception), (
+            'GitHub', 'GraphQL query SquadChecks', 'a read',
+            'without an HTTP status', 'unexpected end of JSON input',
+        ))
+
+
+class GitHubUndecodableOutputTests(unittest.TestCase):
+    """A failed gh call whose output is not UTF-8 is still classified
+    (#180 REV-3); a successful one is refused as before."""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        with patch('agent_squad.github.shutil.which',
+                   return_value='/fake/gh'):
+            self.forge = GitHub(Repository(
+                self.root, self.root, self.root / '.git', config(),
+            ), 'reviewer')
+        self.forge._token = 'secret-token'
+
+    def gh(self, code: int, stdout: bytes, stderr: bytes) -> None:
+        """A real executable that prints these bytes and exits ``code``."""
+        script = self.root / 'gh'
+        script.write_text(
+            f'#!{sys.executable}\n'
+            'import sys\n'
+            f'sys.stdout.buffer.write({stdout!r})\n'
+            f'sys.stderr.buffer.write({stderr!r})\n'
+            f'raise SystemExit({code})\n'
+        )
+        script.chmod(0o755)
+        self.forge.executable = str(script)
+
+    def get(self) -> ForgeError:
+        with self.assertRaises(ForgeError) as caught:
+            self.forge.api('/repos/o/r/pulls/1')
+        return caught.exception
+
+    def test_a_failure_with_a_status_on_the_other_stream(self) -> None:
+        for stdout, stderr, status, text in (
+            (b'<html>\xff</html>', b'gh: HTTP 502\n', 502, 'gh: HTTP 502'),
+            (b'', b'\xff gh: Service Unavailable (HTTP 503)\n', 503,
+             'gh: Service Unavailable (HTTP 503)'),
+            (b'\xff', b'', None, '\ufffd'),
+            # Control characters are made visible (REV-6).
+            (b'\xff', b'gh: \x1b[31mbusy (HTTP 503)\n', 503,
+             '\\x1b[31mbusy'),
+        ):
+            self.gh(1, stdout, stderr)
+            with self.subTest(stdout=stdout, stderr=stderr):
+                error = self.get()
+                self.assertIsInstance(error, ForgeUnavailable)
+                self.assertEqual(error.status, status)
+                assert_parts_in_order(self, str(error), (
+                    'GitHub', 'GET', '/repos/o/r/pulls/1', 'a read',
+                    f'HTTP {status}' if status else 'without an HTTP status',
+                    text, ADVICE,
+                ))
+                self.assertNotIn('\x1b', str(error))
+
+    def test_other_output_that_is_not_utf8_is_refused_as_before(self):
+        for code, stderr in ((0, b''), (1, b'gh: Not Found (HTTP 404)\n')):
+            self.gh(code, b'\xff', stderr)
+            with self.subTest(code=code):
+                error = self.get()
+                self.assertNotIsInstance(error, ForgeUnavailable)
+                self.assertEqual((str(error), error.status),
+                                 ('gh answered bytes that are not UTF-8',
+                                  None))
 
 
 class GitHubBranchDeletionTests(unittest.TestCase):

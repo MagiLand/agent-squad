@@ -32,7 +32,9 @@ from .forge import (
     CommitChecks,
     DEPENDENCY_REFUSALS,
     Evidence,
+    ForgeCall,
     ForgeError,
+    ForgeUnavailable,
     IssueDependencies,
     IssueQuery,
     Label,
@@ -61,6 +63,7 @@ from .forge import (
     closing_order,
     delete_and_confirm,
     exposed,
+    is_unavailable_status,
     milestone_title,
     object_value,
     oid,
@@ -68,6 +71,7 @@ from .forge import (
     positive,
     related_issue,
     text_value,
+    unavailable,
     visible,
 )
 from .initialization import (
@@ -574,6 +578,14 @@ class Forgejo:
         and names the status in every error (#172)."""
         if not endpoint.startswith("/") or endpoint.startswith("//"):
             raise ForgeError("API endpoint must be an origin-relative path")
+        call = ForgeCall.rest(method, endpoint)
+
+        def redact(value: str) -> str:
+            value = value.replace(token, "[redacted]")
+            if self._verified_token:
+                value = value.replace(self._verified_token, "[redacted]")
+            return value
+
         request = Request(
             self.base_url + "/api/v1" + endpoint,
             data=None if body is None else json.dumps(body).encode("utf-8"),
@@ -596,7 +608,9 @@ class Forgejo:
                 media = (response.headers.get_all("Content-Type") or []
                          if text or raw else [])
         except HTTPError as error:
-            detail, failed = f"HTTP {error.code}", b""
+            # ``explained`` records whether the forge gave a message or an
+            # explanation, which may itself read ``HTTP <code>`` (#180).
+            detail, failed, explained = f"HTTP {error.code}", b"", False
             try:
                 # A failed text read's body may be the answer itself, such
                 # as part of a log, so only its status describes it.
@@ -607,37 +621,43 @@ class Forgejo:
                 if isinstance(payload, dict) and isinstance(
                     payload.get("message"), str
                 ):
-                    detail = payload["message"]
+                    detail, explained = payload["message"], True
             except (OSError, ValueError, HTTPException):
                 pass
             finally:
                 error.close()
-
-            def redact(text: str) -> str:
-                text = text.replace(token, "[redacted]")
-                if self._verified_token:
-                    text = text.replace(self._verified_token, "[redacted]")
-                return text
-
-            if raw and detail == f"HTTP {error.code}":
+            covered = is_unavailable_status(error.code)
+            # A covered answer's message is its text whatever it says
+            # (REV-4); any other keeps its earlier form, in which a message
+            # that reads like the status gives way to the text body (REV-8).
+            if raw and (not explained if covered
+                        else detail == f"HTTP {error.code}"):
                 # Without a JSON message, a text body is the forge's own
                 # explanation (#172 REV-7).
-                detail = RawAnswer(
+                explanation = RawAnswer(
                     tuple(error.headers.get_all("Content-Type") or ()),
                     failed,
-                ).explanation(redact) or detail
+                ).explanation(redact)
+                if explanation:
+                    detail, explained = explanation, True
             detail = redact(detail)
             if raw:
                 detail = visible(" ".join(detail.split()))
-                if detail != f"HTTP {error.code}":
-                    detail = f"HTTP {error.code}: {detail}"
+            if covered:
+                # An answer without a message has no text part (#180).
+                raise unavailable(
+                    "Forgejo", call, error.code, detail if explained else "",
+                    redact,
+                ) from None
+            if raw and detail != f"HTTP {error.code}":
+                detail = f"HTTP {error.code}: {detail}"
             raise ForgeError(
                 " ".join(detail.splitlines()), error.code
             ) from None
         except (TimeoutError, URLError, OSError, ValueError, HTTPException):
-            raise ForgeError(
-                "forge request failed or timed out; re-read the PR before"
-                " repeating a mutation"
+            # No answer arrived, or none that could be read (#180).
+            raise unavailable(
+                "Forgejo", call, None, "request failed or timed out", redact,
             ) from None
         if raw:
             return RawAnswer(tuple(media), content)
@@ -676,6 +696,9 @@ class Forgejo:
                 numeric = tuple(map(int, match.group(1, 2, 3)))
             except ValueError:
                 raise ForgeError("cannot read forge version") from None
+        except ForgeUnavailable:
+            # The forge or the network failed, not the version (#180).
+            raise
         except ForgeError as error:
             raise ForgeError(
                 "cannot read forge version", error.status

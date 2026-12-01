@@ -6,7 +6,9 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from tests._support import FakeClock, add_src_to_path
+from tests._support import (
+    FakeClock, add_src_to_path, assert_parts_in_order,
+)
 from tests.forge_support import ForgeFixture, ForgejoFixture
 
 add_src_to_path()
@@ -322,7 +324,23 @@ class GitHubFailedLogTests(LogFixtureMixin, unittest.TestCase):
         self.seed(github_run("test"))
         self.f.settings(log_cut_off=["12"])
         reason = self.failed_logs()["checks"][0]["log_reason"]
-        self.assertEqual(reason, "gh exited with status 1")
+        # gh printed nothing and no status, so the reason names the forge
+        # and the call first and stays within its limit (#180).
+        self.assertTrue(reason.startswith("GitHub"), reason)
+        assert_parts_in_order(self, reason, (
+            "GET", "/repos/MagiLand/trial/actions/jobs/12/logs", "a read",
+            "without an HTTP status", "gh exited with status 1"))
+        self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
+        self.f.settings(log_cut_off=[], call_failures={
+            "GET /repos/MagiLand/trial/actions/jobs/12/logs": "gh: HTTP 502",
+        })
+        reason = self.failed_logs()["checks"][0]["log_reason"]
+        self.assertTrue(reason.startswith("GitHub"), reason)
+        assert_parts_in_order(self, reason, (
+            "GET", "/repos/MagiLand/trial/actions/jobs/12/logs", "a read",
+            "HTTP 502", "gh: HTTP 502"))
+        self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
+        self.f.settings(call_failures={})
         self.f.settings(log_cut_off=[], job_bytes={"12": "7bff22"})
         reason = self.failed_logs()["checks"][0]["log_reason"]
         self.assertEqual(reason, "gh answered bytes that are not UTF-8")
@@ -802,7 +820,14 @@ class ForgejoFailedLogTests(LogFixtureMixin, unittest.TestCase):
         check = self.by_name(self.failed_logs())[
             "Tests / unit (pull_request)"]
         self.assertIsNone(check["log"])
-        self.assertEqual(check["log_reason"], "HTTP 500")
+        # A 5xx answer names the forge and the call first (#180).
+        reason = check["log_reason"]
+        self.assertTrue(reason.startswith("Forgejo"), reason)
+        assert_parts_in_order(self, reason, (
+            "GET", "/repos/MagiLand/trial/actions/jobs/21/logs", "a read",
+            "HTTP 500"))
+        self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
+        self.assertNotIn("secret log line", reason)
 
     def test_bytes_that_are_not_utf8_are_replaced(self) -> None:
         actions = self.actions()

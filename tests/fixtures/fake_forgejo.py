@@ -206,7 +206,25 @@ class Handler(BaseHTTPRequestHandler):
                     "body": body,
                 }
             )
-            status, result = self.dispatch(model, auth, body)
+            # settings["call_failures"] maps a call, "<METHOD> <path>" with
+            # the path below /api/v1 and without the query, to "drop", which
+            # closes the connection without an answer, or to an answer
+            # {"status": <code>, "message": <text, optional>}; either way
+            # the model is unchanged (#180).
+            api = urlsplit(self.path).path.removeprefix(
+                self.server.path_prefix + "/api/v1")
+            failure = model.get("settings", {}).get("call_failures", {}).get(
+                f"{self.command} {api}")
+            if failure == "drop":
+                self.server.model_path.write_text(json.dumps(model))
+                self.close_connection = True
+                return
+            if failure is not None:
+                status = failure["status"]
+                result = ({"message": failure["message"]}
+                          if "message" in failure else {})
+            else:
+                status, result = self.dispatch(model, auth, body)
             self.server.model_path.write_text(json.dumps(model))
         # A job log is the one text answer (#176).
         text = isinstance(result, bytes)

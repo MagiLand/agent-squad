@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from tests._support import FakeClock, add_src_to_path
+from tests._support import FakeClock, add_src_to_path, assert_parts_in_order
 from tests.unit.test_conventions import H, config
 
 add_src_to_path()
@@ -16,8 +16,8 @@ from agent_squad.commands import (  # noqa: E402
     log_excerpt, log_reason, pr_checks, summarize_checks,
 )
 from agent_squad.forge import (  # noqa: E402
-    Check, ChecksUnavailable, CommitChecks, ForgeError, NoJobLog,
-    UnfinishedRun, visible,
+    Check, ChecksUnavailable, CommitChecks, ForgeCall, ForgeError, NoJobLog,
+    UnfinishedRun, unavailable, visible,
 )
 from agent_squad.forgejo import (  # noqa: E402
     Forgejo, names_job, parse_status,
@@ -817,6 +817,44 @@ class LogReasonTests(unittest.TestCase):
             long, "x" * (LOG_REASON_LENGTH - 3) + "... (HTTP 404)")
         self.assertEqual(log_reason(ForgeError("refused (HTTP 403)", 403)),
                          "refused (HTTP 403)")
+
+    def test_a_forge_failure_keeps_its_status_within_the_limit(self) -> None:
+        """#180: a long job-log path still gives at most 200 characters
+        that begin with the forge and the whole call and hold the status
+        (REV-1)."""
+        # GitHub allows owners of 39 characters and repositories of 100.
+        for owner, repo in ((38, 98), (39, 100)):
+            path = (f"/repos/{'o' * owner}/{'r' * repo}"
+                    "/actions/jobs/123456789012/logs")
+            for status in (502, None):
+                error = unavailable(
+                    "GitHub", ForgeCall.rest("GET", path), status,
+                    "gh: HTTP 502" if status else "timed out",
+                    lambda text: text,
+                )
+                with self.subTest(owner=owner, repo=repo, status=status):
+                    self.assertGreater(len(str(error)), LOG_REASON_LENGTH)
+                    reason = log_reason(error)
+                    self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
+                    self.assertTrue(reason.startswith("GitHub"), reason)
+                    assert_parts_in_order(self, reason, ("GET", path))
+                    if status:
+                        self.assertIn("HTTP 502", reason)
+        # A call too long to fit beside the status is cut, and the status
+        # is still kept.
+        path = "/repos/o/" + "r" * 200
+        error = unavailable("GitHub", ForgeCall.rest("GET", path), 503, "",
+                            lambda text: text)
+        reason = log_reason(error)
+        self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
+        assert_parts_in_order(self, reason, ("GitHub", "GET", "/repos/o/r"))
+        self.assertIn("HTTP 503", reason)
+        # With a short call the status is kept in place and not repeated.
+        error = unavailable("Forgejo", ForgeCall.rest("GET", "/x"), 503, "",
+                            lambda text: text)
+        reason = log_reason(error)
+        self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
+        self.assertEqual(reason.count("HTTP 503"), 1)
 
 
 class ForgejoJobPositionTests(unittest.TestCase):

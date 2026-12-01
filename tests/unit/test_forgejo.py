@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from email.message import Message
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -12,7 +13,9 @@ import unittest
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
-from tests._support import add_src_to_path
+from tests._support import (
+    ADVICE, add_src_to_path, assert_parts_in_order, between,
+)
 from tests.unit.test_conventions import config
 
 add_src_to_path()
@@ -34,7 +37,9 @@ from agent_squad.forgejo import (  # noqa: E402
     parse_review,
     read_token,
 )
-from agent_squad.forge import ForgeError, MergeRefused  # noqa: E402
+from agent_squad.forge import (  # noqa: E402
+    ForgeError, ForgeUnavailable, MergeRefused,
+)
 
 
 def forgejo_config():
@@ -364,12 +369,15 @@ class TransportTests(unittest.TestCase):
             ValueError("synthetic-secret"),
         ):
             self.open.side_effect = error
-            with self.assertRaisesRegex(
-                ForgeError,
-                "failed or timed out",
-            ) as caught:
+            with self.assertRaises(ForgeUnavailable) as caught:
                 self.forge.api("/user")
             self.assertNotIn("synthetic-secret", str(caught.exception))
+            # No answer arrived: the call is named without a status (#180).
+            self.assertIsNone(caught.exception.status)
+            assert_parts_in_order(self, str(caught.exception), (
+                "Forgejo", "GET", "/user", "a read", "without an HTTP status",
+                "request failed or timed out", ADVICE,
+            ))
         self.open.side_effect = None
         for value in (
             b"bad json synthetic-secret",
@@ -379,6 +387,120 @@ class TransportTests(unittest.TestCase):
             self.open.return_value = BytesIO(value)
             with self.assertRaisesRegex(ForgeError, "invalid JSON"):
                 self.forge.api("/user")
+
+    def test_5xx_answers_name_the_call_and_keep_their_status(self) -> None:
+        """#180: the forge's message is the text; none without one."""
+        for status, body, text in (
+            (503, {"message": "Service Unavailable"}, "Service Unavailable"),
+            (500, {"message": "boom synthetic-secret"}, "boom [redacted]"),
+            (502, {}, None),
+            (599, b"<html>gateway</html>", None),
+        ):
+            self.open.side_effect = HTTPError(
+                "url", status, "reason", {},
+                BytesIO(body) if isinstance(body, bytes)
+                else self.response(body),
+            )
+            with self.subTest(status=status), \
+                    self.assertRaises(ForgeUnavailable) as caught:
+                self.forge.api("/repos/org/repo/pulls/1?page=2")
+            message = str(caught.exception)
+            self.assertEqual(caught.exception.status, status)
+            parts = ["Forgejo", "GET", "/repos/org/repo/pulls/1", "a read",
+                     f"HTTP {status}", ADVICE]
+            if text is not None:
+                parts.insert(5, text)
+            else:
+                self.assertNotRegex(
+                    between(message, f"HTTP {status}", ADVICE), r"\w")
+            assert_parts_in_order(self, message, parts)
+            self.assertNotIn("page=2", message)
+            self.assertNotIn("synthetic-secret", message)
+            self.assertNotIn("gateway", message)
+        # A 4xx answer keeps its message (#180).
+        self.open.side_effect = HTTPError(
+            "url", 499, "reason", {}, self.response({}))
+        with self.assertRaises(ForgeError) as caught:
+            self.forge.api("/user")
+        self.assertNotIsInstance(caught.exception, ForgeUnavailable)
+        self.assertEqual(str(caught.exception), "HTTP 499")
+
+    def test_a_message_that_reads_like_the_status_is_kept(self) -> None:
+        """#180 REV-4: whether the forge gave a message decides the text,
+        not what the message says, on an ordinary and a raw read."""
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        for read in (lambda: self.forge.api("/repos/org/repo/pulls/1"),
+                     lambda: self.forge.raw_get("pulls/1")):
+            self.open.side_effect = HTTPError(
+                "url", 503, "reason", headers,
+                self.response({"message": "HTTP 503"}),
+            )
+            with self.subTest(read=read), \
+                    self.assertRaises(ForgeUnavailable) as caught:
+                read()
+            assert_parts_in_order(self, str(caught.exception), (
+                "Forgejo", "GET", "/repos/org/repo/pulls/1", "a read",
+                "HTTP 503", "HTTP 503", ADVICE,
+            ))
+
+    def test_a_raw_4xx_message_like_its_status_keeps_its_form(self) -> None:
+        """REV-8: outside the covered statuses, a message that reads like
+        the status still gives way to the text body, as before #180."""
+        headers = Message()
+        headers["Content-Type"] = "text/plain"
+        self.open.side_effect = HTTPError(
+            "url", 404, "reason", headers,
+            self.response({"message": "HTTP 404"}),
+        )
+        with self.assertRaises(ForgeError) as caught:
+            self.forge.raw_get("pulls/1")
+        self.assertNotIsInstance(caught.exception, ForgeUnavailable)
+        self.assertEqual((str(caught.exception), caught.exception.status),
+                         ('HTTP 404: {"message": "HTTP 404"}', 404))
+
+    def test_write_failing_without_status_is_sent_once(self) -> None:
+        """#180: the CLI never repeats a call, a read or a write."""
+        self.open.side_effect = [
+            self.response({"login": "DEV"}),
+            self.response({"version": "16.0.3"}),
+            TimeoutError("timed out"),
+        ]
+        with self.assertRaises(ForgeUnavailable) as caught:
+            self.forge.api("/repos/org/repo/issues/1/comments",
+                           method="POST", body={"body": "x"})
+        assert_parts_in_order(self, str(caught.exception), (
+            "Forgejo", "POST", "/repos/org/repo/issues/1/comments", "a write",
+            "without an HTTP status",
+        ))
+        self.assertEqual(self.open.call_count, 3)
+
+    def test_version_read_failing_without_status_keeps_its_message(self):
+        """#180: the check before a write names the version read."""
+        for failure in (
+            TimeoutError("timed out"),
+            HTTPError("url", 503, "reason", {}, self.response({})),
+        ):
+            self.forge._verified_token = self.forge._version = None
+            self.open.side_effect = [self.response({"login": "DEV"}), failure]
+            with self.subTest(failure=type(failure).__name__), \
+                    self.assertRaises(ForgeUnavailable) as caught:
+                self.forge.api("/repos/org/repo/issues/1/comments",
+                               method="POST", body={"body": "x"})
+            assert_parts_in_order(self, str(caught.exception), (
+                "Forgejo", "GET", "/version", "a read", ADVICE,
+            ))
+        # Any other failure of that read is still reported as before.
+        self.forge._verified_token = self.forge._version = None
+        self.open.side_effect = [
+            self.response({"login": "DEV"}),
+            HTTPError("url", 404, "reason", {}, self.response({})),
+        ]
+        with self.assertRaises(ForgeError) as caught:
+            self.forge.api("/repos/org/repo/issues/1/comments",
+                           method="POST", body={"body": "x"})
+        self.assertEqual((str(caught.exception), caught.exception.status),
+                         ("cannot read forge version", 404))
 
     def test_mutation_verifies_once_checks_floor_and_never_retries(
         self,

@@ -249,7 +249,8 @@ the named gate to the Developer. On exit 3 report the exact pane that needs a
 human answer; after the Developer answers, run
 `agent-squad reviewer adopt --pr <PR>`. Never send keys or answer a trust or
 permission prompt. On other failures re-read the PR before considering a retry;
-report retained resources and do not loop blindly.
+after a forge failure (section 12), a successful read allows one more run.
+Report retained resources and do not loop blindly.
 
 ## 4. Asynchronous handoff
 
@@ -577,3 +578,37 @@ permission for that exact command once. Retry the CLI itself; never retrieve
 credentials directly. Report a failed escalation and retain resources instead
 of retrying blindly. Never weaken the sandbox or supply permission-bypass
 arguments on your own.
+
+## 12. Forge failures
+
+A forge call that ended without an HTTP status, or with a status from 500 to
+599, gives a one-line error that names the forge, the call, `a read` or `a
+write`, `without an HTTP status` or the status, the forge's text, and the
+sentence "The forge or the network may have failed rather than this command;
+before repeating a command that writes, re-read the PR or issue to see whether
+its write landed." When a command exits 1 with such an error:
+
+- A read-only command, such as `status`, `pr head`, `pr reviews`, `pr checks`,
+  `issue view`, `issue list`, or `forge get`: run it once more; if it fails
+  again, stop and report.
+- A command that writes, such as `pr report`, `thread reply`, `thread open`,
+  `decision post`, `issue comment`, `issue label`, or `pr merge`:
+  1. Re-read the PR with `agent-squad status --pr <N> --json`, or the issue
+     with `agent-squad issue view --issue <N> --json`.
+  2. If the read shows that the write landed, carry on as if the command had
+     succeeded.
+  3. If the read shows that it did not land, run the same command once more.
+  4. If the read fails, or the second run fails, stop. Report the failed
+     call, as the error names it, to the Developer in this conversation,
+     and wait.
+- `pr create` and `issue create` have no number to re-read, and they check
+  for their own earlier write, so skip step 1 and run the command once more.
+  When `issue create` refuses because an open issue has the same title, or
+  `pr create` refuses because the branch already has a PR, the first write
+  landed: report that to the Developer and wait. When `pr create` instead
+  adds the hold label to the existing PR, carry on with that PR.
+- When the command's own error names a recovery command, such as
+  `review post --resume`, `pr cleanup`, or the same `decision post --task`,
+  follow it instead.
+- Never repeat a write outside the CLI, whether with `gh`, `fj`, or a direct
+  forge API call.
