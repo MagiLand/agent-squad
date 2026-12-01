@@ -317,6 +317,8 @@ class IdentityConfigurationTests(unittest.TestCase):
                 if words == ("issue", "label"):
                     # Without an option the command exits 2 first.
                     args += ["--add", "ready-for-agent"]
+                if words == ("forge", "get"):
+                    args.append("pulls/1")
                 for action in command._actions:
                     if action.required and action.option_strings:
                         value = (
@@ -333,6 +335,6 @@ class IdentityConfigurationTests(unittest.TestCase):
                     )
                     self.assertIn(self.REMOVED, text)
                     commands += 1
-            self.assertEqual(commands, 28)
+            self.assertEqual(commands, 29)
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(len(f.read_model()["calls"]), calls)

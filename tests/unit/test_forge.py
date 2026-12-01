@@ -11,15 +11,20 @@ add_src_to_path()
 
 from agent_squad.forge import (  # noqa: E402
     ForgeError,
+    RawAnswer,
     ThreadState,
     boolean,
     oid,
+    repository_path,
 )
 from agent_squad.github import (  # noqa: E402
-    REVIEWS, CommandFailed, GitHub, actor, database_id, parse_comment,
-    parse_evidence, parse_pullrequest, parse_review, rest_pullrequest,
+    REVIEWS, CommandFailed, GitHub, actor, database_id, included_answer,
+    literal_endpoint, parse_comment, parse_evidence, parse_pullrequest,
+    parse_review, rest_pullrequest,
 )
-from agent_squad.initialization import Repository  # noqa: E402
+from agent_squad.initialization import (  # noqa: E402
+    AgentSquadError, Repository,
+)
 from tests.unit.test_conventions import (  # noqa: E402
     A,
     H,
@@ -1205,3 +1210,99 @@ class IssueListingTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ForgeError, message):
                     self.forge.issues(self.query('closed', None, ()))
+
+
+class ForgeGetBoundaryTests(unittest.TestCase):
+    """What `forge get` accepts before a request and reads from one (#172)."""
+
+    def test_repository_paths_inside_the_repository_are_accepted(self) -> None:
+        for path in (
+            "", "pulls/7", "actions/runs/1/logs", "commits/a1b2/check-runs",
+            "compare/main...owner:feature", "contents/a%20b.md?ref=main",
+            "contents/%2e%2e%2e", "pulls?state=all&per_page=100",
+            "issues?labels=secrets,hooks", "?", "pulls/1?q=..%2F..",
+            "branches/token-store/protection", "contents/tokens",
+            "git/refs/heads/x..y",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(repository_path(path), path)
+
+    def test_paths_that_could_leave_the_repository_are_refused(self) -> None:
+        for path, message in (
+            ("https://x/y", "not a URL"),
+            ("HTTP:x", "not a URL"),
+            ("a/b://c", "not a URL"),
+            ("/repos/o/r", "leading /"),
+            ("a\\b", "backslash"),
+            ("a#b", "fragment"),
+            ("a?b#c", "fragment"),
+            ("a/\x1b", "control character"),
+            ("a?\n", "control character"),
+            ("a%2fb", "percent-encoded"),
+            ("a%5Cb", "percent-encoded"),
+            (".", ". or .."),
+            ("a/%2E%2e/b", ". or .."),
+            ("a/.%2e", ". or .."),
+            ("SECRETS", "secrets"),
+            ("actions/Variables/x", "variables"),
+            ("hooks/1", "webhooks"),
+            ("keys", "deploy keys"),
+            ("actions/runners/registration-Token", "runner tokens"),
+            ("%68ooks", "webhooks"),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(AgentSquadError, message):
+                    repository_path(path)
+
+    def test_only_one_json_or_text_type_prints(self) -> None:
+        for types, body, printable in (
+            (("application/json; charset=utf-8",), b"{}", True),
+            (("Application/Vnd.GitHub+JSON",), b"{}", True),
+            (("text/plain",), b"x", True),
+            ((" text/x-diff ; charset=utf-8",), b"x", True),
+            (("application/zip",), b"PK", False),
+            (("application/octet-stream",), b"x", False),
+            (("application/jsonx",), b"x", False),
+            (("text/",), b"x", False),
+            ((), b"x", False),
+            (("text/plain", "text/plain"), b"x", False),
+            (("text/plain, application/zip",), b"x", False),
+            ((), b"", True),
+            (("application/zip",), b"", True),
+        ):
+            with self.subTest(types=types, body=body):
+                self.assertIs(RawAnswer(types, body).printable, printable)
+
+    def test_included_answer_splits_status_headers_and_body(self) -> None:
+        output = (
+            b"HTTP/2.0 200 OK\n"
+            b"Content-Type: application/json; charset=utf-8\r\n"
+            b"X-Body: Content-Type: text/plain\r\n"
+            b"content-type:\ttext/plain \r\n"
+            b"\r\n"
+            b"HTTP/1.1 500 x\r\nContent-Type: no\r\n\r\nbody"
+        )
+        self.assertEqual(
+            included_answer(output),
+            (200, ("application/json; charset=utf-8", "text/plain"),
+             b"HTTP/1.1 500 x\r\nContent-Type: no\r\n\r\nbody"),
+        )
+        self.assertEqual(included_answer(b"HTTP/1.1 204\n\r\n"),
+                         (204, (), b""))
+        for output, message in (
+            (b"", "no HTTP status"),
+            (b"HTTP/1.1 200 OK", "no HTTP status"),
+            (b"{}\n", "no HTTP status"),
+            (b"HTTP/1.1 2000 OK\n\r\n", "no HTTP status"),
+            (b"HTTP/1.1 200 OK\nA: b\r\n", "incomplete"),
+            (b"HTTP/1.1 200 OK\nnot a header\r\n\r\n", "without a name"),
+        ):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(ForgeError, message):
+                    included_answer(output)
+
+    def test_gh_placeholders_are_percent_encoded(self) -> None:
+        self.assertEqual(
+            literal_endpoint("/a/{owner}/:repo/:owner/x:y?b={branch}&c=:d"),
+            "/a/%7Bowner%7D/%3Arepo/%3Aowner/x:y?b=%7Bbranch%7D&c=:d",
+        )

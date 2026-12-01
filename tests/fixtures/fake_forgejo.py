@@ -161,6 +161,18 @@ def comment_wire(row: dict, pr: dict, settings: dict) -> dict:
     return template
 
 
+class Raw:
+    """An answer from model["raw"] for `forge get` (#172): its bytes and
+    its Content-Type values, none or several."""
+
+    def __init__(self, entry: dict) -> None:
+        self.body = (bytes.fromhex(entry["hex"]) if "hex" in entry
+                     else entry.get("text", "").encode("utf-8"))
+        media = entry.get("content_type", "application/json")
+        self.media = (media if isinstance(media, list)
+                      else [] if media is None else [media])
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args: object) -> None:
         pass
@@ -198,16 +210,22 @@ class Handler(BaseHTTPRequestHandler):
             self.server.model_path.write_text(json.dumps(model))
         # A job log is the one text answer (#176).
         text = isinstance(result, bytes)
-        content = result if text else json.dumps(result).encode("utf-8")
+        content = (result.body if isinstance(result, Raw) else result if text
+                   else json.dumps(result).encode("utf-8"))
         self.send_response(status)
         if status == 302:
             self.send_header("Location", model["settings"]["redirect_to"])
         # settings["log_content_type"] is the whole header a text answer
         # carries, or a list of fields to send in order; an empty one sends
         # none (REV-12).
-        media = (model["settings"].get(
-            "log_content_type", "text/plain; charset=utf-8"
-        ) if text else "application/json")
+        if isinstance(result, Raw):
+            media = result.media
+        elif text:
+            media = model["settings"].get(
+                "log_content_type", "text/plain; charset=utf-8"
+            )
+        else:
+            media = "application/json"
         for field in [media] if isinstance(media, str) else media:
             if field:
                 self.send_header("Content-Type", field)
@@ -338,6 +356,16 @@ class Handler(BaseHTTPRequestHandler):
             or account in settings.get("token_failure", [])
         ):
             return 401, {"message": "invalid token: " + (auth or "missing")}
+        # model["raw"] maps a path below the repository, as sent and with
+        # its query, to an answer for `forge get` (#172): "status" (200 by
+        # default), "content_type" (a value, a list of values, or null for
+        # none; JSON by default), and "text" or "hex" for the body.
+        raw_prefix = api_prefix + "/repos/MagiLand/trial"
+        if self.path.startswith(raw_prefix):
+            key = self.path[len(raw_prefix):].removeprefix("/")
+            if key in model.get("raw", {}):
+                entry = model["raw"][key]
+                return entry.get("status", 200), Raw(entry)
         if parts == ["user"]:
             if account in settings.get("user_failure", []):
                 return 401, {"message": "user unavailable: " + auth}

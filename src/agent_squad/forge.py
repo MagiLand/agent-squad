@@ -11,6 +11,8 @@ from typing import (
 import re
 import unicodedata
 
+from urllib.parse import unquote
+
 from .initialization import AgentSquadError, Repository
 from .validation import JsonValidator
 
@@ -266,6 +268,91 @@ def visible(text: str) -> str:
         if c not in "\n\t" and unicodedata.category(c) == "Cc" else c
         for c in text
     )
+
+
+# Path segments that ``forge get`` refuses, compared after percent-decoding
+# and without regard to case, although reading them changes nothing:
+# Actions secrets and variables, webhooks, and deploy keys; a segment that
+# ends in ``token``, such as ``registration-token``, is refused as well
+# (decision 7 of #172).
+EXCLUDED_SEGMENTS = ("secrets", "variables", "hooks", "keys")
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_ENCODED_SEPARATOR = re.compile(r"%(?:2f|5c)", re.IGNORECASE)
+
+
+def repository_path(path: str) -> str:
+    """Check a ``forge get`` path before any request is sent (#172).
+
+    The path is relative to the configured repository's API root, which the
+    adapter puts before it, with an optional query. The refusals keep the
+    read inside that repository and away from excluded data; the segment
+    rules apply to the part before the first ``?``.
+    """
+    if _SCHEME.match(path) or "://" in path:
+        raise AgentSquadError("forge get takes a path, not a URL or a scheme")
+    if path.startswith("/"):
+        raise AgentSquadError(
+            "forge get takes a path relative to the repository, without a"
+            " leading /"
+        )
+    if "\\" in path:
+        raise AgentSquadError("forge get refuses a path with a backslash")
+    if "#" in path:
+        raise AgentSquadError("forge get refuses a path with a fragment")
+    if any(unicodedata.category(c) == "Cc" for c in path):
+        raise AgentSquadError(
+            "forge get refuses a path with a control character"
+        )
+    route = path.split("?", 1)[0]
+    if _ENCODED_SEPARATOR.search(route):
+        raise AgentSquadError(
+            "forge get refuses a percent-encoded / or \\ in the path"
+        )
+    for segment in route.split("/"):
+        name = unquote(segment)
+        if name in (".", ".."):
+            raise AgentSquadError(
+                "forge get refuses a . or .. segment, plain or"
+                " percent-encoded"
+            )
+        folded = name.casefold()
+        if folded in EXCLUDED_SEGMENTS or folded.endswith("token"):
+            raise AgentSquadError(
+                "forge get does not read credentials, Actions secrets or"
+                " variables, webhooks, deploy keys, or runner tokens"
+            )
+    return path
+
+
+_MEDIA_TOKEN = r"[!#$%&'*+.^_`|~0-9a-z-]+"
+# ``text/<subtype>``, ``application/json``, or a JSON suffix type such as
+# ``application/vnd.github+json``, compared in lower case.
+PRINTABLE_MEDIA = re.compile(
+    rf"text/{_MEDIA_TOKEN}|application/(?:{_MEDIA_TOKEN}\+)?json"
+)
+
+
+@dataclass(frozen=True)
+class RawAnswer:
+    """A success answer to one ``forge get`` read, as served (#172).
+
+    ``content_types`` holds every ``Content-Type`` value the answer carried,
+    in order; ``body`` is the answer's bytes, unchanged.
+    """
+
+    content_types: tuple[str, ...]
+    body: bytes
+
+    @property
+    def printable(self) -> bool:
+        """Whether the answer is one JSON or text type, or empty."""
+        if not self.body:
+            return True
+        # One field naming one type: a comma means several (RFC 9110 §8.3).
+        if len(self.content_types) != 1 or "," in self.content_types[0]:
+            return False
+        media = self.content_types[0].split(";", 1)[0].strip(" \t").lower()
+        return PRINTABLE_MEDIA.fullmatch(media) is not None
 
 
 class IssueRecord(TypedDict):
@@ -539,6 +626,14 @@ class Forge(Protocol):
     def branch_rules(self, branch: str) -> dict[str, object]: ...
     def checks(self, sha: str) -> CommitChecks: ...
     def job_log(self, check: Check, sha: str) -> JobLog: ...
+
+    def raw_get(self, path: str) -> RawAnswer:
+        """Send one GET for ``path`` below the configured repository's API
+        root with the role's identity, after ``repository_path`` accepted
+        it, and return a success answer as served; any other answer raises
+        ``ForgeError`` with its status (#172)."""
+        ...
+
     def branch_head(self, branch: str) -> str | None: ...
     def delete_branch(self, branch: str, expected_head: str) -> None: ...
     def validate_anchors(self, anchors: tuple[Anchor, ...]) -> None: ...

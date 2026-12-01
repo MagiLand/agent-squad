@@ -72,7 +72,7 @@ Each event has exactly these keys, in this order:
 | `tool_version` | the package version, such as `0.7.0` |
 | `project` | 16 lowercase hexadecimal characters identifying the configured repository (below); `null` when the run read no configuration |
 | `forge` | `github` or `forgejo` from the configuration the run read; `null` when it read none |
-| `group` | the command group, one of `init`, `doctor`, `issue`, `skill`, `pr`, `review`, `thread`, `decision`, `stop`, `status`, `review-worktree`, `reviewer`, `handoff`; `null` for a usage error whose first argument is not one of them |
+| `group` | the command group, one of `init`, `doctor`, `issue`, `skill`, `pr`, `review`, `thread`, `decision`, `stop`, `forge`, `status`, `review-worktree`, `reviewer`, `handoff`; `null` for a usage error whose first argument is not one of them |
 | `command` | the subcommand within `group` as the CLI defines it, such as `merge` for `pr merge`; `null` for `init`, `doctor`, and `status`, which have none, and for a usage error whose second argument is not one |
 | `role` | the value given to `--as`, `implementer` or `reviewer`; `null` when `--as` was not given. The role a read command derives by default is not recorded |
 | `pr` | the number given to `--pr`, or `null` |

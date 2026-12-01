@@ -16,11 +16,11 @@ from .forge import (
     CHECK_REFUSALS, Anchor, Check, CheckResult, ChecksUnavailable,
     ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeError,
     IssueDependencies, IssueQuery, IssueRecord, JobLog, Label, ListedIssue,
-    MergeResult, Milestone, NoJobLog, PullRequest, RelatedIssue, Review,
-    ReviewPublication, ReviewState, Role, Snapshot, ThreadState,
+    MergeResult, Milestone, NoJobLog, PullRequest, RawAnswer, RelatedIssue,
+    Review, ReviewPublication, ReviewState, Role, Snapshot, ThreadState,
     UnfinishedRun, V, array, boolean, branch_present, closing_order,
     delete_and_confirm, exposed, milestone_title, object_value, oid,
-    parse_milestone, positive, related_issue, text_value,
+    parse_milestone, positive, related_issue, text_value, visible,
 )
 from .initialization import Repository, decode_json
 
@@ -580,6 +580,49 @@ def rest_status(node: dict) -> dict[str, object]:
     }
 
 
+# What ``gh api`` replaces in an endpoint with values from the current
+# directory's repository, in the path and the query alike: ``{owner}``,
+# ``{repo}`` and ``{branch}``, and the older ``:owner`` and ``:repo``
+# (probed with gh 2.106.0 for #172). ``forge get`` percent-encodes each
+# such brace and colon, which the forge decodes back, so the request holds
+# the path the CLI checked.
+GH_PLACEHOLDER = re.compile(r"[{}]|:(?=owner|repo)")
+INCLUDED_STATUS = re.compile(rb"HTTP/[0-9.]+ ([0-9]{3})(?: [^\r\n]*)?")
+
+
+def literal_endpoint(path: str) -> str:
+    """Encode what ``gh api`` would replace in a ``forge get`` path."""
+    return GH_PLACEHOLDER.sub(
+        lambda match: f"%{ord(match[0]):02X}", path
+    )
+
+
+def included_answer(output: bytes) -> tuple[int, tuple[str, ...], bytes]:
+    """Split what ``gh api --include`` printed into the status, every
+    ``Content-Type`` value, and the body (#172).
+
+    ``gh`` prints the status line ending in a line feed, each header line
+    ending in CR LF, an empty CR LF line, and then the body unchanged; of a
+    redirect it prints only the final answer.
+    """
+    line, found, rest = output.partition(b"\n")
+    status = INCLUDED_STATUS.fullmatch(line)
+    if not found or status is None:
+        raise ForgeError("gh printed no HTTP status line")
+    types = []
+    while True:
+        header, found, rest = rest.partition(b"\r\n")
+        if not found:
+            raise ForgeError("gh printed incomplete headers")
+        if not header:
+            return int(status[1]), tuple(types), rest
+        name, colon, value = header.partition(b":")
+        if not colon:
+            raise ForgeError("gh printed a header without a name")
+        if name.strip().lower() == b"content-type":
+            types.append(value.strip(b" \t").decode("latin-1"))
+
+
 class CommandFailed(ForgeError):
     """A failed ``gh`` command and what it printed on standard output."""
 
@@ -633,6 +676,30 @@ class GitHub:
         body: object = None,
         raw: bool = False,
     ) -> str:
+        result = self._execute(
+            arguments, authenticated=authenticated, body=body, raw=raw,
+        )
+        if raw:
+            result.stdout = result.stdout.decode("utf-8", "replace")
+        if result.returncode:
+            # A raw answer's output is the answer itself, such as part of a
+            # log, so only gh's own message describes the failure.
+            raise self._failure(
+                arguments, result.returncode,
+                result.stderr if raw else result.stderr or result.stdout,
+                result.stdout,
+            )
+        return result.stdout
+
+    def _execute(
+        self,
+        arguments: list[str],
+        *,
+        authenticated: bool,
+        body: object,
+        raw: bool,
+    ) -> subprocess.CompletedProcess:
+        """Run ``gh`` once; in ``raw`` mode standard output stays bytes."""
         env = os.environ.copy()
         for key in (
             "GH_TOKEN",
@@ -667,29 +734,30 @@ class GitHub:
         except UnicodeDecodeError:
             raise ForgeError("gh answered bytes that are not UTF-8") from None
         if raw:
-            result.stdout = result.stdout.decode("utf-8", "replace")
             result.stderr = result.stderr.decode("utf-8", "replace")
-        if result.returncode:
-            # Token-resolution output is never included, even on a failing
-            # command.
-            if arguments[:2] == ["auth", "token"]:
-                raise ForgeError(
-                    f"cannot resolve token for configured {self.role} account"
-                )
-            # A raw answer's output is the answer itself, such as part of a
-            # log, so only gh's own message describes the failure.
-            detail = (
-                result.stderr if raw else result.stderr or result.stdout
-            ).strip() or f"gh exited with status {result.returncode}"
-            if self._token:
-                detail = detail.replace(self._token, "[redacted]")
-            status = re.search(r"HTTP (\d{3})", detail)
-            raise CommandFailed(
-                " ".join(detail.splitlines()),
-                int(status[1]) if status else None,
-                result.stdout,
+        return result
+
+    def _failure(
+        self, arguments: list[str], code: int, message: str, output: str,
+    ) -> ForgeError:
+        # Token-resolution output is never included, even on a failing
+        # command.
+        if arguments[:2] == ["auth", "token"]:
+            return ForgeError(
+                f"cannot resolve token for configured {self.role} account"
             )
-        return result.stdout
+        detail = self._redacted(message).strip() or (
+            f"gh exited with status {code}"
+        )
+        status = re.search(r"HTTP (\d{3})", detail)
+        return CommandFailed(
+            " ".join(detail.splitlines()),
+            int(status[1]) if status else None,
+            output,
+        )
+
+    def _redacted(self, text: str) -> str:
+        return text.replace(self._token, "[redacted]") if self._token else text
 
     def token(self) -> str:
         if self._token is None:
@@ -761,6 +829,40 @@ class GitHub:
              "--allow-escape-sequences"],
             authenticated=True, raw=True,
         )
+
+    def raw_get(self, path: str) -> RawAnswer:
+        """GET one path below the repository for ``forge get`` (#172).
+
+        One ``gh api --method GET`` with the role's ``GH_TOKEN``, no field,
+        ``--include`` for the status and content type, and
+        ``--allow-escape-sequences``, without which ``gh`` refuses to print
+        an answer that holds terminal escape sequences; the command makes
+        control characters visible itself.
+        """
+        if path and not path.startswith("?"):
+            path = "/" + path
+        endpoint = self.prefix + literal_endpoint(path)
+        arguments = [
+            *self.arguments(endpoint, "GET", False),
+            "--include", "--allow-escape-sequences",
+        ]
+        result = self._execute(
+            arguments, authenticated=True, body=None, raw=True,
+        )
+        try:
+            status, types, content = included_answer(result.stdout)
+        except ForgeError:
+            if result.returncode:
+                raise self._failure(
+                    arguments, result.returncode, result.stderr, "",
+                ) from None
+            raise
+        if not result.returncode and 200 <= status < 300:
+            return RawAnswer(types, content)
+        detail = " ".join(self._redacted(result.stderr).split())
+        if f"HTTP {status}" not in detail:
+            detail = f"HTTP {status}" + (f": {detail}" if detail else "")
+        raise ForgeError(visible(detail), status)
 
     @staticmethod
     def arguments(endpoint: str, method: str, body: bool) -> list[str]:

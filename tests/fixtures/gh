@@ -30,14 +30,39 @@ def save():
         stream.write(json.dumps(model, indent=2) + "\n")
 
 
+REASONS = {200: "OK", 204: "No Content", 302: "Found", 401: "Unauthorized",
+           403: "Forbidden", 404: "Not Found", 422: "Unprocessable Entity"}
+
+
+def answer(status, content_type, body):
+    """Print one answer, under --include with its status line and headers
+    as gh 2.106.0 prints them (#172): the status line ends in a line feed,
+    each header line in CR LF, and an empty CR LF line ends them.
+    ``content_type`` is a value, a list of values, or None for none."""
+    if "--include" in arguments:
+        head = f"HTTP/2.0 {status} {REASONS.get(status, 'Status')}\n"
+        types = (content_type if isinstance(content_type, list)
+                 else [] if content_type is None else [content_type])
+        for value in types:
+            head += f"Content-Type: {value}\r\n"
+        head += f"Content-Length: {len(body)}\r\n\r\n"
+        sys.stdout.buffer.write(head.encode("latin-1"))
+    sys.stdout.buffer.write(body)
+    sys.stdout.flush()
+
+
 def output(value):
     save()
-    print(json.dumps(value))
+    answer(200, "application/json; charset=utf-8",
+           (json.dumps(value) + "\n").encode("utf-8"))
     raise SystemExit(0)
 
 
 def fail(message, status=422):
     save()
+    if "--include" in arguments:
+        answer(status, "application/json; charset=utf-8",
+               json.dumps({"message": message}).encode("utf-8"))
     print(f"gh: {message} (HTTP {status})", file=sys.stderr)
     raise SystemExit(1)
 
@@ -537,6 +562,39 @@ method = (
     if "--method" in arguments
     else "GET"
 )
+# model["raw"] maps an endpoint below the repository, as sent and with its
+# query, to an answer for `forge get` (#172): "status" (200 by default),
+# "content_type" (a value, a list of values, or null for none; JSON by
+# default), and "text" or "hex" for the body. Like gh 2.106.0, the fake
+# refuses to print an answer holding ESC without --allow-escape-sequences
+# and, for an error answer, prints the JSON message or the status alone.
+raw_prefix = "/repos/MagiLand/trial"
+raw = model.get("raw", {})
+if endpoint.startswith(raw_prefix):
+    key = endpoint[len(raw_prefix):].removeprefix("/")
+    if key in raw:
+        entry = raw[key]
+        status = entry.get("status", 200)
+        body = (bytes.fromhex(entry["hex"]) if "hex" in entry
+                else entry.get("text", "").encode("utf-8"))
+        save()
+        if b"\x1b" in body and "--allow-escape-sequences" not in arguments:
+            print("the response contains terminal escape sequences; pass"
+                  " --allow-escape-sequences to output it anyway",
+                  file=sys.stderr)
+            raise SystemExit(1)
+        content_type = entry.get("content_type",
+                                 "application/json; charset=utf-8")
+        answer(status, content_type, body)
+        if status >= 300:
+            try:
+                message = json.loads(body)["message"]
+            except (ValueError, KeyError, TypeError):
+                print(f"gh: HTTP {status}", file=sys.stderr)
+            else:
+                print(f"gh: {message} (HTTP {status})", file=sys.stderr)
+            raise SystemExit(1)
+        raise SystemExit(0)
 # settings["fail_snapshot_read"] = n fails the n-th SquadSnapshot query
 # counted from settings["snapshot_reads"], as a dropped connection would
 # (#184 REV-2).
@@ -796,7 +854,7 @@ if kind == "actions" and parts[4:5] == ["jobs"] and len(parts) in (6, 7):
               file=sys.stderr)
         raise SystemExit(1)
     save()
-    sys.stdout.buffer.write(text.encode("utf-8"))
+    answer(200, "text/plain", text.encode("utf-8"))
     raise SystemExit(0)
 if (kind == "commits" and parts[5:] in (["check-runs"], ["status"])) or (
     kind == "actions" and parts[4:] == ["runs"]
