@@ -27,6 +27,12 @@ def recording(name: str) -> object:
     return json.loads((RECORDINGS / name).read_text())["response"]["body"]
 
 
+def recorded_hunks() -> list[dict]:
+    """The comments' hunks Forgejo 17.0.1 returned in #186's triage."""
+    path = Path(__file__).parent / "forgejo/hunks-17.0.1.json"
+    return json.loads(path.read_text())["comments"]
+
+
 def review_wire(row: dict) -> dict:
     template = recording("022-e2-body-first.json")
     template.update(deepcopy(row))
@@ -140,6 +146,12 @@ def comment_wire(row: dict, pr: dict, settings: dict) -> dict:
             if start and end
             else ""
         ),
+    )
+    # A hunk recorded from a real Forgejo for a root at this anchor (#186):
+    # "<path>:<line>", or "<path>:<start>-<line>" for a range.
+    anchor = f"{start}-{end}" if start != end else f"{end}"
+    template["diff_hunk"] = settings.get("diff_hunks", {}).get(
+        f"{root['path']}:{anchor}", template["diff_hunk"]
     )
     if root["path"] in settings.get("empty_hunk_paths", []):
         template["diff_hunk"] = ""

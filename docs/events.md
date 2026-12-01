@@ -224,11 +224,15 @@ outcome.
   `diff.suppressBlankEmpty` and `diff.interHunkContext`, whatever the
   repository sets, and only a line feed ends a patch line, so a carriage
   return inside a source line does not split it. A file whose name holds a
-  space, or a character that Git quotes, counts like any other. A file
-  whose name is not valid UTF-8 still counts toward the line counts, and no
-  finding is counted on it. Anchor validation keeps the repository's diff
-  settings. This separates findings in fix code from findings in code an
-  earlier pass could have reviewed.
+  space, or a character that Git quotes, counts like any other, and the
+  anchor check names such a file the same way, without the tab Git adds
+  after the name (#186). A file whose name is not valid UTF-8 still counts
+  toward the line counts, and no finding is counted on it. Anchor
+  validation fixes the same two settings and ends a patch line only at a
+  line feed too (#186), but it still follows the repository's settings
+  for the diff algorithm, the indent heuristic, and the submodule format.
+  This separates findings in fix code from findings in code an earlier
+  pass could have reviewed.
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head

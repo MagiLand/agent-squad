@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.forge_support import (
-    REVIEW, TASK, ForgeFixture, ForgejoFixture, finding,
+    REVIEW, TASK, ForgeFixture, ForgejoFixture, finding, plumbing_commit,
 )
 from agent_squad import commands
 from agent_squad.anchors import (
@@ -326,39 +326,6 @@ def _opened(event, args):
 
 sys.addaudithook(_opened)
 '''
-
-
-def plumbing_commit(
-    f: ForgeFixture, parents: list[str], files: dict[bytes, bytes],
-    message: str,
-) -> str:
-    """A commit of the first parent's tree with ``files`` written in it.
-
-    Plumbing keeps a file name that is not UTF-8, which some file systems
-    refuse to check out.
-    """
-    index = f.root / "plumbing-index"
-
-    def git(*args: str, data: bytes | None = None) -> str:
-        result = subprocess.run(
-            ["git", *args], cwd=f.repo, input=data, capture_output=True,
-            env={**f.env, "GIT_INDEX_FILE": str(index)}, timeout=90,
-            shell=False,
-        )
-        if result.returncode:
-            raise AssertionError(result.stderr.decode(errors="replace"))
-        return result.stdout.decode().strip()
-
-    git("read-tree", parents[0])
-    for path, content in files.items():
-        blob = git("hash-object", "-w", "--stdin", data=content)
-        git("update-index", "-z", "--index-info",
-            data=b"100644 " + blob.encode() + b"\t" + path + b"\0")
-    tree = git("write-tree")
-    index.unlink()
-    return git("commit-tree", tree,
-               *(arg for parent in parents for arg in ("-p", parent)),
-               "-m", message)
 
 
 def read_events(store: Path) -> list[dict]:
@@ -874,7 +841,7 @@ class OutcomeTests:
         # literal carriage return, and a file name that is not UTF-8. They
         # reach the PR by merges of its base branch, so they lie between
         # the reviewed heads but outside each review's own diff, which
-        # anchor validation reads with the repository's settings.
+        # anchor validation could not read before #186.
         f.git("config", "diff.suppressBlankEmpty", "true")
         f.git("config", "diff.interHunkContext", "1")
         branch = "refs/heads/issue-1"
@@ -1311,9 +1278,8 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     def test_a_resumed_root_on_a_file_whose_name_holds_a_space(self) -> None:
         # Git ends a diff header with a tab when the name holds a space,
         # quoted or not. A published root on such a file still counts as on
-        # a changed line (REV-16). Anchor validation keeps its own reading
-        # of such a name, which #186 covers, so the root's path is set in
-        # the fake forge.
+        # a changed line (REV-16). Before #186 anchor validation kept the
+        # tab in such a name, so the root's path is set in the fake forge.
         names = ("sample with space.py", "na\u00efve space.py", "sample.py")
         f, _ = self.fresh()
         f.review("changes_requested", [finding()])

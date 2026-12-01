@@ -82,10 +82,10 @@ Binary files a/pic and b/pic differ
         )
         self.assertEqual(parse_diff(diff), {"file": {1, 2}})
 
-    def test_a_measure_reads_a_name_that_holds_a_space(self) -> None:
+    def test_a_name_that_holds_a_space_loses_the_tab_git_adds(self) -> None:
         # Git ends the header with a tab when the name holds a space,
-        # quoted or not (REV-16). A measure drops it; anchor validation
-        # keeps its reading, which #186 covers.
+        # quoted or not. The anchor check drops it as a measure does
+        # (REV-16, #186), so both name the file the same way.
         diff = (
             "diff --git a/sp ace.py b/sp ace.py\n--- a/sp ace.py\t\n"
             "+++ b/sp ace.py\t\n@@ -1 +1,2 @@\n a\n+b\n"
@@ -95,7 +95,46 @@ Binary files a/pic and b/pic differ
         )
         self.assertEqual(parse_diff(diff, measure=True),
                          {"sp ace.py": {2}, "naïve sp.py": {2}})
-        self.assertIn("sp ace.py\t", parse_diff(diff))
+        lines = parse_diff(diff)
+        self.assertEqual(lines, {"sp ace.py": {1, 2}, "naïve sp.py": {1, 2}})
+        validate_anchor(Anchor("sp ace.py", 2), lines)
+        with self.assertRaisesRegex(
+            AgentSquadError, "outside the right-side diff"
+        ):
+            validate_anchor(Anchor("sp ace.py\t", 2), lines)
+
+    def test_a_name_that_is_not_utf8_has_no_commentable_lines(self) -> None:
+        diff = (
+            'diff --git "a/caf\\351.txt" "b/caf\\351.txt"\n'
+            "new file mode 100644\n--- /dev/null\n"
+            '+++ "b/caf\\351.txt"\n@@ -0,0 +1,2 @@\n+one\n+two\n'
+            "diff --git a/other.txt b/other.txt\n--- a/other.txt\n"
+            "+++ b/other.txt\n@@ -1 +1,2 @@\n a\n+b\n"
+        )
+        lines = parse_diff(diff)
+        self.assertEqual(lines, {"other.txt": {1, 2}})
+        validate_anchor(Anchor("other.txt", 2), lines)
+        # Neither the escaped bytes nor a replacement character name it.
+        for path in ("caf\udce9.txt", "caf\ufffd.txt"):
+            with (
+                self.subTest(path=path),
+                self.assertRaisesRegex(
+                    AgentSquadError, "outside the right-side diff"
+                ),
+            ):
+                validate_anchor(Anchor(path, 1), lines)
+        # A measure keeps counting the file's lines (#184).
+        self.assertEqual(
+            parse_diff(diff, measure=True),
+            {"caf\udce9.txt": {1, 2}, "other.txt": {2}},
+        )
+
+    def test_only_a_line_feed_ends_a_patch_line(self) -> None:
+        diff = (
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n"
+            " a\r\n-x\ry\n+x\x0cy\n x\u2028y\n b\n"
+        )
+        self.assertEqual(parse_diff(diff), {"f": {1, 2, 3, 4}})
 
     def test_malformed_diff_hunks_and_headers_are_refused(self) -> None:
         for diff, error in [
