@@ -1347,8 +1347,23 @@ class ForgeGetBoundaryTests(unittest.TestCase):
         ):
             with self.subTest(types=types, body=body):
                 self.assertEqual(
-                    RawAnswer(types, body).explanation(), explanation
+                    RawAnswer(types, body).explanation(str), explanation
                 )
+
+    def test_an_explanation_is_redacted_before_it_is_shortened(self) -> None:
+        """#172 REV-7: a credential across the length limit leaves no part
+        of itself, because the whole decoded body is redacted first."""
+        seen = []
+
+        def redact(text: str) -> str:
+            seen.append(text)
+            return text.replace("SECRET-VALUE-1", "[redacted]")
+
+        body = "é\r\n" + "x" * 192 + " SECRET-VALUE-1 tail"
+        answer = RawAnswer(("text/plain; charset=utf-8",), body.encode())
+        self.assertEqual(answer.explanation(redact),
+                         "é " + "x" * 192 + " [reda")
+        self.assertEqual(seen, [body])
 
     def target(self, scratch: Path, directory: Path) -> OutputTarget:
         """An open --output target named ``out`` in ``directory``."""

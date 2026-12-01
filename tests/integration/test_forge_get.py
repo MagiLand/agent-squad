@@ -271,6 +271,11 @@ class ForgeGetContract:
                 "status": 500, "content_type": "application/octet-stream",
                 "hex": "626f6f6d",
             },
+            # The token lies across the length limit (REV-7).
+            "pulls/13": {
+                "status": 503, "content_type": "text/plain",
+                "text": "a\r\n" + "b" * 188 + " fake-token-reviewer end",
+            },
         })
         for path, status in (("pulls/9", b"404"), ("pulls/10", b"500")):
             with self.subTest(path=path):
@@ -294,6 +299,12 @@ class ForgeGetContract:
                 self.assertEqual(result.returncode, 1)
                 self.assertNotIn(b"gateway", result.stderr)
                 self.assertNotIn(b"boom", result.stderr)
+        result = self.get("pulls/13")
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertTrue(result.stderr.rstrip(b"\n").endswith(
+            b"HTTP 503: a " + b"b" * 188 + b" [redacted"
+        ), result.stderr)
+        self.assertNotIn(b"fake-", result.stderr)
 
 
 class GitHubForgeGetTests(ForgeGetContract, unittest.TestCase):

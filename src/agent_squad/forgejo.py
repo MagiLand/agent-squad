@@ -612,16 +612,21 @@ class Forgejo:
                 pass
             finally:
                 error.close()
+
+            def redact(text: str) -> str:
+                text = text.replace(token, "[redacted]")
+                if self._verified_token:
+                    text = text.replace(self._verified_token, "[redacted]")
+                return text
+
             if raw and detail == f"HTTP {error.code}":
                 # Without a JSON message, a text body is the forge's own
                 # explanation (#172 REV-7).
                 detail = RawAnswer(
                     tuple(error.headers.get_all("Content-Type") or ()),
                     failed,
-                ).explanation() or detail
-            detail = detail.replace(token, "[redacted]")
-            if self._verified_token:
-                detail = detail.replace(self._verified_token, "[redacted]")
+                ).explanation(redact) or detail
+            detail = redact(detail)
             if raw:
                 detail = visible(" ".join(detail.split()))
                 if detail != f"HTTP {error.code}":

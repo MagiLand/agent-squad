@@ -872,7 +872,7 @@ class GitHub:
             detail = f"HTTP {status}" + (f": {detail}" if detail else "")
         # gh reads a message only from a JSON body; a text body is the
         # forge's own explanation (REV-7).
-        explanation = RawAnswer(types, content).explanation()
+        explanation = RawAnswer(types, content).explanation(self._redacted)
         if explanation:
             detail += ": " + explanation
         raise ForgeError(visible(self._redacted(detail)), status)

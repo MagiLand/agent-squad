@@ -424,11 +424,13 @@ class RawAnswer:
                 " which the CLI does not decode; read it with --output <file>"
             ) from None
 
-    def explanation(self) -> str:
+    def explanation(self, redact: Callable[[str], str]) -> str:
         """A failed answer's ``text/plain`` body on one line, at most
         ERROR_TEXT_LENGTH characters, or "" when it carries none: the forge's
         message when it gave no structured one (#172 REV-7). Any other type,
-        such as an HTML page or a binary file, is never shown."""
+        such as an HTML page or a binary file, is never shown. ``redact``
+        removes credentials from the whole decoded body before it is put on
+        one line and shortened, so shortening never leaves part of one."""
         media = self.media
         if not self.body or media is None or media[:2] != ("text", "plain"):
             return ""
@@ -436,7 +438,7 @@ class RawAnswer:
             text = self.text()
         except ForgeError:
             return ""
-        return " ".join(text.split())[:ERROR_TEXT_LENGTH]
+        return " ".join(redact(text).split())[:ERROR_TEXT_LENGTH]
 
 
 class IssueRecord(TypedDict):
