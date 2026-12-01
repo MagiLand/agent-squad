@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from email.message import Message
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -12,7 +13,9 @@ import unittest
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
-from tests._support import add_src_to_path, assert_parts_in_order
+from tests._support import (
+    ADVICE, add_src_to_path, assert_parts_in_order, between,
+)
 from tests.unit.test_conventions import config
 
 add_src_to_path()
@@ -35,7 +38,7 @@ from agent_squad.forgejo import (  # noqa: E402
     read_token,
 )
 from agent_squad.forge import (  # noqa: E402
-    FAILURE_ADVICE, ForgeError, ForgeUnavailable, MergeRefused,
+    ForgeError, ForgeUnavailable, MergeRefused,
 )
 
 
@@ -373,7 +376,7 @@ class TransportTests(unittest.TestCase):
             self.assertIsNone(caught.exception.status)
             assert_parts_in_order(self, str(caught.exception), (
                 "Forgejo", "GET", "/user", "a read", "without an HTTP status",
-                "request failed or timed out", FAILURE_ADVICE,
+                "request failed or timed out", ADVICE,
             ))
         self.open.side_effect = None
         for value in (
@@ -404,11 +407,12 @@ class TransportTests(unittest.TestCase):
             message = str(caught.exception)
             self.assertEqual(caught.exception.status, status)
             parts = ["Forgejo", "GET", "/repos/org/repo/pulls/1", "a read",
-                     f"HTTP {status}", FAILURE_ADVICE]
+                     f"HTTP {status}", ADVICE]
             if text is not None:
                 parts.insert(5, text)
             else:
-                self.assertNotIn(f"HTTP {status}:", message)
+                self.assertNotRegex(
+                    between(message, f"HTTP {status}", ADVICE), r"\w")
             assert_parts_in_order(self, message, parts)
             self.assertNotIn("page=2", message)
             self.assertNotIn("synthetic-secret", message)
@@ -420,6 +424,25 @@ class TransportTests(unittest.TestCase):
             self.forge.api("/user")
         self.assertNotIsInstance(caught.exception, ForgeUnavailable)
         self.assertEqual(str(caught.exception), "HTTP 499")
+
+    def test_a_message_that_reads_like_the_status_is_kept(self) -> None:
+        """#180 REV-4: whether the forge gave a message decides the text,
+        not what the message says, on an ordinary and a raw read."""
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        for read in (lambda: self.forge.api("/repos/org/repo/pulls/1"),
+                     lambda: self.forge.raw_get("pulls/1")):
+            self.open.side_effect = HTTPError(
+                "url", 503, "reason", headers,
+                self.response({"message": "HTTP 503"}),
+            )
+            with self.subTest(read=read), \
+                    self.assertRaises(ForgeUnavailable) as caught:
+                read()
+            assert_parts_in_order(self, str(caught.exception), (
+                "Forgejo", "GET", "/repos/org/repo/pulls/1", "a read",
+                "HTTP 503", "HTTP 503", ADVICE,
+            ))
 
     def test_write_failing_without_status_is_sent_once(self) -> None:
         """#180: the CLI never repeats a call, a read or a write."""
@@ -450,7 +473,7 @@ class TransportTests(unittest.TestCase):
                 self.forge.api("/repos/org/repo/issues/1/comments",
                                method="POST", body={"body": "x"})
             assert_parts_in_order(self, str(caught.exception), (
-                "Forgejo", "GET", "/version", "a read", FAILURE_ADVICE,
+                "Forgejo", "GET", "/version", "a read", ADVICE,
             ))
         # Any other failure of that read is still reported as before.
         self.forge._verified_token = self.forge._version = None

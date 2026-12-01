@@ -608,7 +608,9 @@ class Forgejo:
                 media = (response.headers.get_all("Content-Type") or []
                          if text or raw else [])
         except HTTPError as error:
-            detail, failed = f"HTTP {error.code}", b""
+            # ``explained`` records whether the forge gave a message or an
+            # explanation, which may itself read ``HTTP <code>`` (#180).
+            detail, failed, explained = f"HTTP {error.code}", b"", False
             try:
                 # A failed text read's body may be the answer itself, such
                 # as part of a log, so only its status describes it.
@@ -619,26 +621,28 @@ class Forgejo:
                 if isinstance(payload, dict) and isinstance(
                     payload.get("message"), str
                 ):
-                    detail = payload["message"]
+                    detail, explained = payload["message"], True
             except (OSError, ValueError, HTTPException):
                 pass
             finally:
                 error.close()
-            if raw and detail == f"HTTP {error.code}":
+            if raw and not explained:
                 # Without a JSON message, a text body is the forge's own
                 # explanation (#172 REV-7).
-                detail = RawAnswer(
+                explanation = RawAnswer(
                     tuple(error.headers.get_all("Content-Type") or ()),
                     failed,
-                ).explanation(redact) or detail
+                ).explanation(redact)
+                if explanation:
+                    detail, explained = explanation, True
             detail = redact(detail)
             if raw:
                 detail = visible(" ".join(detail.split()))
             if is_unavailable_status(error.code):
                 # An answer without a message has no text part (#180).
                 raise unavailable(
-                    "Forgejo", call, error.code,
-                    "" if detail == f"HTTP {error.code}" else detail, redact,
+                    "Forgejo", call, error.code, detail if explained else "",
+                    redact,
                 ) from None
             if raw and detail != f"HTTP {error.code}":
                 detail = f"HTTP {error.code}: {detail}"

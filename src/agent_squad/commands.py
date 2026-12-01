@@ -55,6 +55,7 @@ from .forge import (
     ChecksUnavailable,
     CommitChecks,
     ForgeError,
+    ForgeUnavailable,
     Forge,
     IssueQuery,
     IssueState,
@@ -336,13 +337,19 @@ def log_reason(error: ForgeError) -> str:
     """One short, nonempty line saying why a check has no log (REV-9).
 
     The reason may echo forge text, such as a long URL, so it is cut to
-    ``LOG_REASON_LENGTH`` characters; the HTTP status is always kept.
+    ``LOG_REASON_LENGTH`` characters; the HTTP status is always kept. The
+    message of a forge failure (#180) keeps the status within that length,
+    after the forge and the call it begins with.
     """
     reason = " ".join(str(error).split()) or type(error).__name__
+    status = "" if error.status is None else f" (HTTP {error.status})"
     if len(reason) > LOG_REASON_LENGTH:
-        reason = reason[:LOG_REASON_LENGTH - 3] + "..."
-    if error.status is not None and f"HTTP {error.status}" not in reason:
-        reason += f" (HTTP {error.status})"
+        room = LOG_REASON_LENGTH - (
+            len(status) if isinstance(error, ForgeUnavailable) else 0
+        )
+        reason = reason[:room - 3] + "..."
+    if status and f"HTTP {error.status}" not in reason:
+        reason += status
     return reason
 
 

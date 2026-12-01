@@ -6,10 +6,10 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from tests._support import assert_parts_in_order
+from tests._support import ADVICE, assert_parts_in_order, between
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
 
-from agent_squad.forge import FAILURE_ADVICE, ForgeUnavailable
+from agent_squad.forge import ForgeUnavailable
 from agent_squad.github import GitHub
 from agent_squad.initialization import load_initialized_repository
 
@@ -47,7 +47,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
         error = self.reply()
         assert_parts_in_order(self, error, (
             "error: GitHub", "POST", self.replies, "a write",
-            "without an HTTP status", LOST, FAILURE_ADVICE,
+            "without an HTTP status", LOST, ADVICE,
         ))
         self.assertEqual(len(error.splitlines()), 1)
         # Sent once and never repeated; the fake wrote nothing.
@@ -62,7 +62,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
         error = self.reply()
         assert_parts_in_order(self, error, (
             "error: GitHub", "GraphQL query SquadSnapshot", "a read",
-            "without an HTTP status", LOST, FAILURE_ADVICE,
+            "without an HTTP status", LOST, ADVICE,
         ))
         self.assertEqual(self.calls_to(self.replies, start), [])
 
@@ -71,7 +71,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
         f.settings(call_failures={f"POST {self.replies}": "gh: HTTP 502"})
         assert_parts_in_order(self, self.reply(), (
             "error: GitHub", "POST", self.replies, "a write", "HTTP 502",
-            "gh: HTTP 502", FAILURE_ADVICE,
+            "gh: HTTP 502", ADVICE,
         ))
 
     def test_status_is_kept_on_the_error(self) -> None:
@@ -99,7 +99,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
         self.assertNotIn("fake-token-developer", error)
         assert_parts_in_order(self, error, (
             "error: GitHub", "a write", "Post failed for [redacted]",
-            FAILURE_ADVICE,
+            ADVICE,
         ))
 
     def test_4xx_answer_keeps_its_message(self) -> None:
@@ -150,7 +150,7 @@ class ForgejoForgeFailureTests(unittest.TestCase):
         assert_parts_in_order(self, error, (
             "error: Forgejo", "POST", self.replies, "a write",
             "without an HTTP status", "request failed or timed out",
-            FAILURE_ADVICE,
+            ADVICE,
         ))
         self.assertEqual(len(self.posts(len(before["calls"]))), 1)
         self.assertEqual(f.read_model()["prs"], before["prs"])
@@ -160,7 +160,7 @@ class ForgejoForgeFailureTests(unittest.TestCase):
         error = self.reply({"status": 503, "message": "Service Unavailable"})
         assert_parts_in_order(self, error, (
             "error: Forgejo", "POST", self.replies, "a write", "HTTP 503",
-            "Service Unavailable", FAILURE_ADVICE,
+            "Service Unavailable", ADVICE,
         ))
         self.assertEqual(len(self.posts(start)), 1)
 
@@ -168,9 +168,9 @@ class ForgejoForgeFailureTests(unittest.TestCase):
         error = self.reply({"status": 502})
         assert_parts_in_order(self, error, (
             "error: Forgejo", "POST", self.replies, "a write", "HTTP 502",
-            FAILURE_ADVICE,
+            ADVICE,
         ))
-        self.assertNotIn("HTTP 502:", error)
+        self.assertNotRegex(between(error, "HTTP 502", ADVICE), r"\w")
 
     def test_4xx_answer_keeps_its_message(self) -> None:
         self.assertEqual(

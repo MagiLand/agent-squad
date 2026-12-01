@@ -2,7 +2,8 @@
 
 from pathlib import Path
 import sys
-from typing import Callable
+from typing import AnyStr, Callable, Iterable
+import unittest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = PROJECT_ROOT / "src"
@@ -32,10 +33,20 @@ class FakeClock:
             self.on_sleep()
 
 
-def assert_parts_in_order(case, text, parts) -> None:
+# The advice that ends the message of a forge failure (#180), written out
+# here so that a test never takes its expectation from the code under test.
+ADVICE = (
+    "The forge or the network may have failed rather than this command;"
+    " before repeating a command that writes, re-read the PR or issue to see"
+    " whether its write landed."
+)
+
+
+def assert_parts_in_order(
+    case: unittest.TestCase, text: AnyStr, parts: Iterable[AnyStr],
+) -> None:
     """Assert that ``text`` holds each of ``parts`` after the one before
-    it, whatever lies between them (#180); text and parts are all ``str``
-    or all ``bytes``."""
+    it, whatever lies between them (#180)."""
     position = 0
     for part in parts:
         found = text.find(part, position)
@@ -44,3 +55,11 @@ def assert_parts_in_order(case, text, parts) -> None:
             f" {text!r}",
         )
         position = found + len(part)
+
+
+def between(text: str, before: str, after: str) -> str:
+    """What lies between the first ``before`` and the next ``after``, so a
+    test can check that no other part lies there whatever separates parts
+    (#180)."""
+    start = text.index(before) + len(before)
+    return text[start:text.index(after, start)]

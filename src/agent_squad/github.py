@@ -15,13 +15,14 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from .forge import (
     CHECK_REFUSALS, Anchor, Check, CheckResult, ChecksUnavailable,
     ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeCall,
-    ForgeError, IssueDependencies, IssueQuery, IssueRecord, JobLog, Label,
-    ListedIssue, MergeResult, Milestone, NoJobLog, PullRequest, RawAnswer,
-    RelatedIssue, Review, ReviewPublication, ReviewState, Role, Snapshot,
-    ThreadState, UnfinishedRun, V, array, boolean, branch_present,
-    closing_order, delete_and_confirm, exposed, is_unavailable_status,
-    milestone_title, object_value, oid, parse_milestone, positive,
-    related_issue, text_value, unavailable, visible,
+    ForgeError, ForgeUnavailable, IssueDependencies, IssueQuery, IssueRecord,
+    JobLog, Label, ListedIssue, MergeResult, Milestone, NoJobLog,
+    PullRequest, RawAnswer, RelatedIssue, Review, ReviewPublication,
+    ReviewState, Role, Snapshot, ThreadState, UnfinishedRun, V, array,
+    boolean, branch_present, closing_order, delete_and_confirm, exposed,
+    is_unavailable_status, milestone_title, object_value, oid,
+    parse_milestone, positive, related_issue, text_value, unavailable,
+    visible,
 )
 from .initialization import Repository, decode_json
 
@@ -638,6 +639,9 @@ class CommandFailed(ForgeError):
         self.output = output
 
 
+UNDECODABLE = re.compile("[\udc80-\udcff]")
+
+
 def gh_call(arguments: list[str], body: object) -> ForgeCall | None:
     """The forge call one ``gh api`` command makes (#180), or None for a
     command that calls no forge API, such as ``gh auth token``."""
@@ -649,6 +653,17 @@ def gh_call(arguments: list[str], body: object) -> ForgeCall | None:
     return ForgeCall.rest(
         arguments[arguments.index("--method") + 1], arguments[1]
     )
+
+
+def undecodable(text: str) -> bool:
+    """Whether ``gh`` output read with ``surrogateescape`` held bytes that
+    are not UTF-8, which become lone surrogates that UTF-8 cannot encode."""
+    return UNDECODABLE.search(text) is not None
+
+
+def replaced(text: str) -> str:
+    """``gh`` output with each byte that is not UTF-8 replaced by U+FFFD."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def carries_graphql_errors(output: str) -> bool:
@@ -753,6 +768,9 @@ class GitHub:
                 # would turn every bare carriage return into a newline.
                 text=not raw,
                 encoding=None if raw else "utf-8",
+                # Bytes that are not UTF-8 are kept as escapes, so a failed
+                # call is still classified before they are refused (#180).
+                errors=None if raw else "surrogateescape",
                 capture_output=True,
                 timeout=self.timeout,
                 input=None if body is None else json.dumps(body),
@@ -770,10 +788,21 @@ class GitHub:
             ) from None
         except OSError as error:
             raise ForgeError(f"could not execute gh: {error}") from None
-        except UnicodeDecodeError:
-            raise ForgeError("gh answered bytes that are not UTF-8") from None
         if raw:
             result.stderr = result.stderr.decode("utf-8", "replace")
+        elif undecodable(result.stdout) or undecodable(result.stderr):
+            if result.returncode:
+                # A forge failure keeps its message whatever its answer
+                # held; any other output is refused as before (#180).
+                stdout, stderr = replaced(result.stdout), replaced(
+                    result.stderr)
+                failure = self._failure(
+                    arguments, result.returncode, stderr or stdout, stdout,
+                    body,
+                )
+                if isinstance(failure, ForgeUnavailable):
+                    raise failure
+            raise ForgeError("gh answered bytes that are not UTF-8")
         return result
 
     def _failure(

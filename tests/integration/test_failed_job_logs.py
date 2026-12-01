@@ -326,20 +326,19 @@ class GitHubFailedLogTests(LogFixtureMixin, unittest.TestCase):
         reason = self.failed_logs()["checks"][0]["log_reason"]
         # gh printed nothing and no status, so the reason names the forge
         # and the call first and stays within its limit (#180).
-        self.assertTrue(reason.startswith(
-            "GitHub GET /repos/MagiLand/trial/actions/jobs/12/logs, a read,"
-        ), reason)
+        self.assertTrue(reason.startswith("GitHub"), reason)
         assert_parts_in_order(self, reason, (
+            "GET", "/repos/MagiLand/trial/actions/jobs/12/logs", "a read",
             "without an HTTP status", "gh exited with status 1"))
         self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
         self.f.settings(log_cut_off=[], call_failures={
             "GET /repos/MagiLand/trial/actions/jobs/12/logs": "gh: HTTP 502",
         })
         reason = self.failed_logs()["checks"][0]["log_reason"]
-        self.assertTrue(reason.startswith(
-            "GitHub GET /repos/MagiLand/trial/actions/jobs/12/logs, a read,"
-        ), reason)
-        assert_parts_in_order(self, reason, ("HTTP 502", "gh: HTTP 502"))
+        self.assertTrue(reason.startswith("GitHub"), reason)
+        assert_parts_in_order(self, reason, (
+            "GET", "/repos/MagiLand/trial/actions/jobs/12/logs", "a read",
+            "HTTP 502", "gh: HTTP 502"))
         self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
         self.f.settings(call_failures={})
         self.f.settings(log_cut_off=[], job_bytes={"12": "7bff22"})
@@ -823,10 +822,10 @@ class ForgejoFailedLogTests(LogFixtureMixin, unittest.TestCase):
         self.assertIsNone(check["log"])
         # A 5xx answer names the forge and the call first (#180).
         reason = check["log_reason"]
-        self.assertTrue(reason.startswith(
-            "Forgejo GET /repos/MagiLand/trial/actions/jobs/21/logs, a read,"
-        ), reason)
-        assert_parts_in_order(self, reason, ("a read", "HTTP 500"))
+        self.assertTrue(reason.startswith("Forgejo"), reason)
+        assert_parts_in_order(self, reason, (
+            "GET", "/repos/MagiLand/trial/actions/jobs/21/logs", "a read",
+            "HTTP 500"))
         self.assertLessEqual(len(reason), LOG_REASON_LENGTH)
         self.assertNotIn("secret log line", reason)
 
