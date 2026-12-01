@@ -1337,8 +1337,11 @@ class ForgeFailureSkillTests(unittest.TestCase):
     def test_each_skill_carries_every_part_of_the_rule(self) -> None:
         common = (
             "A forge call that ended without an HTTP status, or with a status"
-            " from 500 to 599, gives a one-line error that names the forge",
+            " from 500 to 599, gives a one-line error that names the forge,"
+            " the call, `a read` or `a write`, `without an HTTP status` or the"
+            " status, the forge's text, and the sentence",
             self.ADVICE,
+            "When a command exits 1 with such an error:",
             "A read-only command, such as `status`, `pr head`, `pr reviews`,"
             " `pr checks`, `issue view`, `issue list`, or `forge get`: run it"
             " once more; if it fails again, stop and report.",
@@ -1357,8 +1360,9 @@ class ForgeFailureSkillTests(unittest.TestCase):
         )
         for name, text, own in (
             ("implementer", self.implementer, (
-                "such as `pr report`, `thread reply`, `thread open`, `decision"
-                " post`, `issue comment`, `issue label`, or `pr merge`:",
+                "A command that writes, such as `pr report`, `thread reply`,"
+                " `thread open`, `decision post`, `issue comment`, `issue"
+                " label`, or `pr merge`:",
                 "to the Developer in this conversation, and wait.",
                 "`pr create` and `issue create` have no number to re-read, and"
                 " they check for their own earlier write, so skip step 1 and"
@@ -1373,8 +1377,8 @@ class ForgeFailureSkillTests(unittest.TestCase):
                 " post --task`, follow it instead.",
             )),
             ("reviewer", self.reviewer, (
-                "such as `review post`, `thread reply`, `thread open`, `thread"
-                " resolve`, or `stop post`:",
+                "A command that writes, such as `review post`, `thread"
+                " reply`, `thread open`, `thread resolve`, or `stop post`:",
                 "in your pane, post nothing more, and wait.",
                 # The create branch, as the Implementer's (REV-2).
                 "The Implementer alone creates PRs and issues. Those commands"
@@ -1387,6 +1391,9 @@ class ForgeFailureSkillTests(unittest.TestCase):
                 " before waiting;",
                 "when the command instead adds the hold label to the existing"
                 " PR, the Implementer carries on with that PR.",
+                # The Reviewer's own recovery command (REV-9).
+                "When the command's own error names a recovery command, such"
+                " as `review post --resume`, follow it instead.",
             )),
         ):
             for rule in common + own:

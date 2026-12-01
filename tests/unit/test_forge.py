@@ -996,7 +996,6 @@ class GitHubForgeFailureTests(unittest.TestCase):
         self.forge.prefix = '/repos/o/r'
         answer = (b'HTTP/2.0 503 Service Unavailable\n'
                   b'Content-Type: text/plain\r\n\r\nbusy secret-token\n')
-        messages = []
         for stderr, texts in ((b'', ('busy [redacted]',)),
                               (b'gh: HTTP 503\n',
                                ('gh: HTTP 503', 'busy [redacted]'))):
@@ -1007,13 +1006,17 @@ class GitHubForgeFailureTests(unittest.TestCase):
                     self.assertRaises(ForgeUnavailable) as caught:
                 self.forge.raw_get('pulls/1?page=2')
             self.assertEqual(caught.exception.status, 503)
-            messages.append(str(caught.exception))
-            assert_parts_in_order(self, messages[-1], (
-                'GitHub', 'GET', '/repos/o/r/pulls/1', 'a read', 'HTTP 503',
-                *texts, ADVICE,
+            message = str(caught.exception)
+            parts = ('HTTP 503', *texts, ADVICE)
+            assert_parts_in_order(self, message, (
+                'GitHub', 'GET', '/repos/o/r/pulls/1', 'a read', *parts,
             ))
-        # Without gh's text, the explanation is the only text (REV-5).
-        self.assertNotIn('gh:', messages[0])
+            # Only punctuation separates the status, the texts, and the
+            # advice: no other text, whatever the separator (REV-5).
+            for before, after in zip(parts, parts[1:]):
+                with self.subTest(stderr=stderr, before=before):
+                    self.assertNotRegex(
+                        between(message, before, after), r'\w')
 
     def test_a_raw_read_failing_without_an_answer_shows_controls(self):
         """gh's text, when it included no answer, is made visible as on
