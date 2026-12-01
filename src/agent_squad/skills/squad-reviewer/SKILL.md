@@ -469,6 +469,13 @@ its write landed." When a command exits 1 with such an error:
   4. If the read fails, or the second run fails, stop. Report the failed
      call, as the error names it, in your pane, post nothing more, and
      wait.
+- The Implementer alone creates PRs and issues. Those commands have no
+  number to re-read and check for their own earlier write, so the
+  Implementer skips step 1 and runs the command once more. A refusal because
+  an open issue has the same title, or because the branch already has a PR,
+  means the first write landed, which the Implementer reports to the
+  Developer before waiting; when the command instead adds the hold label to
+  the existing PR, the Implementer carries on with that PR.
 - When the command's own error names a recovery command, such as
   `review post --resume`, follow it instead.
 - Never repeat a write outside the CLI, whether with `gh`, `fj`, or a direct

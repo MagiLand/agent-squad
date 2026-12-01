@@ -1376,15 +1376,26 @@ class ForgeFailureSkillTests(unittest.TestCase):
                 "such as `review post`, `thread reply`, `thread open`, `thread"
                 " resolve`, or `stop post`:",
                 "in your pane, post nothing more, and wait.",
+                # The create branch, as the Implementer's (REV-2).
+                "The Implementer alone creates PRs and issues. Those commands"
+                " have no number to re-read and check for their own earlier"
+                " write, so the Implementer skips step 1 and runs the command"
+                " once more.",
+                "A refusal because an open issue has the same title, or"
+                " because the branch already has a PR, means the first write"
+                " landed, which the Implementer reports to the Developer"
+                " before waiting;",
+                "when the command instead adds the hold label to the existing"
+                " PR, the Implementer carries on with that PR.",
             )),
         ):
             for rule in common + own:
                 with self.subTest(skill=name, rule=rule):
                     self.assertIn(rule, text)
-        # The Reviewer never addresses the Developer's conversation, and it
-        # runs neither create command, so it never names them.
+        # The Reviewer never addresses the Developer's conversation, and the
+        # create commands stay the Implementer's (IssueCreateSkillTests).
         self.assertNotIn("in this conversation", self.reviewer)
-        self.assertNotIn("pr create", self.reviewer)
+        self.assertNotIn("issue create", self.reviewer)
 
     def test_reviewer_launch_failure_is_consistent_with_the_rule(self):
         self.assertIn(
@@ -1435,9 +1446,9 @@ class ForgeFailureSkillTests(unittest.TestCase):
             "A recovery command named in the command's own error, such as"
             " `review post --resume`, comes first, and a write is never"
             " repeated outside the CLI",
-            "The Reviewer runs neither `pr create` nor `issue create`, both"
-            " Implementer commands (§10.2), so its skill leaves out that"
-            " branch of the rule",
+            "The skill also carries the rule's `pr create` and `issue create`"
+            " branch, stated as the Implementer's, because only the"
+            " Implementer runs those commands (§10.2)",
         ):
             with self.subTest(rule=rule):
                 self.assertIn(rule, self.spec_reviewer)
