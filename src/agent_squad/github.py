@@ -582,11 +582,17 @@ def rest_status(node: dict) -> dict[str, object]:
 
 # What ``gh api`` replaces in an endpoint with values from the current
 # directory's repository, in the path and the query alike: ``{owner}``,
-# ``{repo}`` and ``{branch}``, and the older ``:owner`` and ``:repo``
-# (probed with gh 2.106.0 for #172). ``forge get`` percent-encodes each
-# such brace and colon, which the forge decodes back, so the request holds
-# the path the CLI checked.
-GH_PLACEHOLDER = re.compile(r"[{}]|:(?=owner|repo)")
+# ``{repo}`` and ``{branch}``, and the older ``:owner``, ``:repo`` and
+# ``:branch`` where a word ends after them (probed with gh 2.106.0 for
+# #172, REV-2). ``forge get`` percent-encodes each brace and each such
+# colon, which the forge decodes back, so the request holds the path the
+# CLI checked; any other colon stays as written.
+GH_PLACEHOLDER = re.compile(r"[{}]|:(?=(?:owner|repo|branch)\b)", re.ASCII)
+# Variables that make gh colour or lay out what it prints as for a
+# terminal, which would change the headers and body the CLI reads (#172
+# REV-4): CLICOLOR_FORCE overrides NO_COLOR, and GH_FORCE_TTY also starts
+# a pager.
+GH_RENDERING = ("CLICOLOR_FORCE", "GH_FORCE_TTY")
 INCLUDED_STATUS = re.compile(rb"HTTP/[0-9.]+ ([0-9]{3})(?: [^\r\n]*)?")
 
 
@@ -710,7 +716,9 @@ class GitHub:
             env.pop(key, None)
         if authenticated:
             env["GH_TOKEN"] = self.token()
-        env["GH_PROMPT_DISABLED"] = "1"
+        for key in GH_RENDERING:
+            env.pop(key, None)
+        env.update(GH_PROMPT_DISABLED="1", NO_COLOR="1", CLICOLOR="0")
         try:
             result = subprocess.run(
                 [self.executable, *arguments],
@@ -859,10 +867,15 @@ class GitHub:
             raise
         if not result.returncode and 200 <= status < 300:
             return RawAnswer(types, content)
-        detail = " ".join(self._redacted(result.stderr).split())
+        detail = " ".join(result.stderr.split())
         if f"HTTP {status}" not in detail:
             detail = f"HTTP {status}" + (f": {detail}" if detail else "")
-        raise ForgeError(visible(detail), status)
+        # gh reads a message only from a JSON body; a text body is the
+        # forge's own explanation (REV-7).
+        explanation = RawAnswer(types, content).explanation()
+        if explanation:
+            detail += ": " + explanation
+        raise ForgeError(visible(self._redacted(detail)), status)
 
     @staticmethod
     def arguments(endpoint: str, method: str, body: bool) -> list[str]:

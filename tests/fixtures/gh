@@ -34,19 +34,29 @@ REASONS = {200: "OK", 204: "No Content", 302: "Found", 401: "Unauthorized",
            403: "Forbidden", 404: "Not Found", 422: "Unprocessable Entity"}
 
 
+# Like gh, the fake colours what it prints when CLICOLOR_FORCE (other than
+# "0") or GH_FORCE_TTY asks for a terminal's output, even into a pipe and
+# whatever NO_COLOR says: each header name, and a JSON body (#172 REV-4).
+COLOUR = (os.environ.get("CLICOLOR_FORCE", "0") != "0"
+          or bool(os.environ.get("GH_FORCE_TTY")))
+
+
 def answer(status, content_type, body):
     """Print one answer, under --include with its status line and headers
     as gh 2.106.0 prints them (#172): the status line ends in a line feed,
     each header line in CR LF, and an empty CR LF line ends them.
     ``content_type`` is a value, a list of values, or None for none."""
+    types = (content_type if isinstance(content_type, list)
+             else [] if content_type is None else [content_type])
     if "--include" in arguments:
         head = f"HTTP/2.0 {status} {REASONS.get(status, 'Status')}\n"
-        types = (content_type if isinstance(content_type, list)
-                 else [] if content_type is None else [content_type])
+        name = "\x1b[1;34mContent-Type\x1b[m" if COLOUR else "Content-Type"
         for value in types:
-            head += f"Content-Type: {value}\r\n"
+            head += f"{name}: {value}\r\n"
         head += f"Content-Length: {len(body)}\r\n\r\n"
         sys.stdout.buffer.write(head.encode("latin-1"))
+    if COLOUR and any("json" in value for value in types):
+        body = b"\x1b[1;38m" + body + b"\x1b[m"
     sys.stdout.buffer.write(body)
     sys.stdout.flush()
 

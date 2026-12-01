@@ -64,11 +64,11 @@ class ForgeGetContract:
         model.setdefault("raw", {}).update(raw)
         self.f.save_model(model)
 
-    def get(self, *args: str, role: str = "reviewer"):
+    def get(self, *args: str, role: str = "reviewer", **env: str):
         return subprocess.run(
             [sys.executable, "-m", "agent_squad", "forge", "get",
              "--as", role, *args],
-            cwd=self.f.repo, env=self.f.env, capture_output=True,
+            cwd=self.f.repo, env={**self.f.env, **env}, capture_output=True,
             timeout=90, shell=False,
         )
 
@@ -110,11 +110,20 @@ class ForgeGetContract:
         )
 
     def test_output_writes_the_bytes_unchanged(self) -> None:
+        # The earlier file shares its data with an entry outside
+        # scratch_root, which keeps its content (REV-1).
+        outside = self.f.root / "outside"
+        outside.mkdir()
+        (outside / "shared").write_bytes(b"older and longer content")
         target = self.scratch / "logs.zip"
-        target.write_bytes(b"older and longer content")
+        target.hardlink_to(outside / "shared")
         result = self.get("actions/runs/1/logs", "--output", str(target))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(target.read_bytes(), bytes.fromhex(ZIP))
+        self.assertEqual((outside / "shared").read_bytes(),
+                         b"older and longer content")
+        self.assertEqual(sorted(p.name for p in self.scratch.iterdir()),
+                         ["logs.zip"])
         self.assertIn(b"Wrote 10 bytes (application/zip)", result.stdout)
         # A relative path, and a text answer, are written as served.
         nested = self.scratch / "nested"
@@ -175,8 +184,45 @@ class ForgeGetContract:
                          ["fifo-free"])
         self.assertFalse((self.f.repo / "x.zip").exists())
 
+    def test_each_declared_json_or_text_type_prints(self) -> None:
+        self.serve(**{
+            "issues/1": {"content_type": 'text/plain; title="a, b"',
+                         "text": "quoted\n"},
+            "issues/2": {"content_type": "application/problem+json",
+                         "text": '{"title": "t"}'},
+            "issues/3": {"content_type": "text/plain; charset=ISO-8859-1",
+                         "hex": "636166e90a"},
+            "issues/4": {"content_type": "text/plain; charset=utf-8",
+                         "hex": "61ff620a"},
+        })
+        for path, printed in (
+            ("issues/1", b"quoted\n"),
+            ("issues/2", b'{"title": "t"}'),
+            ("issues/3", "café\n".encode()),
+            # A byte the charset cannot decode is shown, never replaced.
+            ("issues/4", b"a\\xffb\n"),
+        ):
+            with self.subTest(path=path):
+                result = self.get(path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, printed)
+
+    def test_text_in_a_charset_the_cli_cannot_decode_is_refused(
+        self,
+    ) -> None:
+        self.serve(**{"issues/5": {
+            "content_type": "text/plain; charset=x-unknown", "text": "x",
+        }})
+        result = self.get("issues/5")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"charset x-unknown", result.stderr)
+        self.assertIn(b"--output", result.stderr)
+
     def test_a_binary_answer_without_output_prints_nothing(self) -> None:
         self.serve(**{
+            "actions/runs/5/logs": {"content_type": "application/zip",
+                                    "text": ""},
             "actions/runs/2/logs": {"content_type": None, "text": "{}"},
             "actions/runs/3/logs": {
                 "content_type": ["application/json", "application/json"],
@@ -188,6 +234,8 @@ class ForgeGetContract:
         })
         for path, named in (
             ("actions/runs/1/logs", b"application/zip"),
+            # Empty, but declared binary (REV-5).
+            ("actions/runs/5/logs", b"application/zip"),
             ("actions/runs/2/logs", b"content type none"),
             ("actions/runs/3/logs", b"application/json, application/json"),
             ("actions/runs/4/logs", b"application/json, text/plain"),
@@ -213,7 +261,15 @@ class ForgeGetContract:
             },
             "pulls/10": {
                 "status": 500, "content_type": "text/plain",
-                "text": "boom fake-token-reviewer",
+                "text": "boom\r\n fake-token-reviewer \x1b[31m\n",
+            },
+            "pulls/11": {
+                "status": 502, "content_type": "text/html",
+                "text": "<p>gateway</p>",
+            },
+            "pulls/12": {
+                "status": 500, "content_type": "application/octet-stream",
+                "hex": "626f6f6d",
             },
         })
         for path, status in (("pulls/9", b"404"), ("pulls/10", b"500")):
@@ -226,6 +282,18 @@ class ForgeGetContract:
                 self.assertNotIn(b"\x1b", result.stderr)
         result = self.get("pulls/9")
         self.assertIn(b"Not Found [redacted]\\x1b", result.stderr)
+        # A plain-text body is the forge's explanation (REV-7); no other
+        # type's body is shown.
+        result = self.get("pulls/10")
+        self.assertTrue(result.stderr.rstrip(b"\n").endswith(
+            b"HTTP 500: boom [redacted] \\x1b[31m"
+        ), result.stderr)
+        for path in ("pulls/11", "pulls/12"):
+            with self.subTest(path=path):
+                result = self.get(path)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn(b"gateway", result.stderr)
+                self.assertNotIn(b"boom", result.stderr)
 
 
 class GitHubForgeGetTests(ForgeGetContract, unittest.TestCase):
@@ -265,11 +333,24 @@ class GitHubForgeGetTests(ForgeGetContract, unittest.TestCase):
         self.assertEqual(result.stdout, b"")
         self.assertIn(b"HTTP 200: gh: scripted failure", result.stderr)
 
+    def test_colour_and_terminal_settings_change_nothing(self) -> None:
+        # The fake colours its output under either, like gh (REV-4).
+        for env in ({"CLICOLOR_FORCE": "1", "NO_COLOR": "1"},
+                    {"GH_FORCE_TTY": "100%", "CLICOLOR": "1"}):
+            with self.subTest(env=env):
+                result = self.get("pulls/7", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout, b'{"number": 7, "title": "t\\u001b"}\n'
+                )
+
     def test_gh_placeholders_travel_encoded(self) -> None:
-        endpoint = "contents/%7Bowner%7D/%3Arepo?ref=%7Bbranch%7D"
+        endpoint = (
+            "contents/%7Bowner%7D/%3Arepo?ref=%7Bbranch%7D&b=%3Abranch"
+        )
         self.serve(**{endpoint: {"text": "{}"}})
         start = self.calls()
-        result = self.get("contents/{owner}/:repo?ref={branch}")
+        result = self.get("contents/{owner}/:repo?ref={branch}&b=:branch")
         self.assertEqual(result.returncode, 0, result.stderr)
         [request] = self.requests(start)
         self.assertEqual(request["arguments"][1],

@@ -1,7 +1,12 @@
 """Forge response boundaries, including values produced by the browser."""
 
+import errno
 import json
+import os
 from pathlib import Path
+import shutil
+import stat
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -9,11 +14,15 @@ from tests._support import FakeClock, add_src_to_path
 
 add_src_to_path()
 
+from agent_squad.commands import (  # noqa: E402
+    OUTPUT_DIRECTORY_FLAGS, OutputTarget,
+)
 from agent_squad.forge import (  # noqa: E402
     ForgeError,
     RawAnswer,
     ThreadState,
     boolean,
+    media_type,
     oid,
     repository_path,
 )
@@ -1268,11 +1277,139 @@ class ForgeGetBoundaryTests(unittest.TestCase):
             (("text/plain", "text/plain"), b"x", False),
             (("text/plain, application/zip",), b"x", False),
             (("text/plain; charset=utf-8, application/zip",), b"x", False),
+            # A comma inside a quoted value belongs to that value (REV-5).
+            (('text/plain; title="a, b"',), b"x", True),
+            (('text/plain; title="a, b", application/zip',), b"x", False),
+            (('text/plain; title="a, b',), b"x", False),
+            (("text/plain; charset=utf-8; charset=latin1",), b"x", False),
+            # A JSON suffix under any type (RFC 6839 §3.1).
+            (("application/problem+json",), b"{}", True),
+            (("model/x+JSON; v=1",), b"{}", True),
+            (("application/json-seq",), b"x", False),
             ((), b"", True),
-            (("application/zip",), b"", True),
+            (("text/plain",), b"", True),
+            # An empty body that declares a binary type is still that type.
+            (("application/zip",), b"", False),
+            (("application/zip", "text/plain"), b"", False),
         ):
             with self.subTest(types=types, body=body):
                 self.assertIs(RawAnswer(types, body).printable, printable)
+
+    def test_a_media_type_parses_into_its_parts(self) -> None:
+        for field, parsed in (
+            ("Text/Plain", ("text", "plain", {})),
+            (' text/plain ; Charset="UTF-8" ;; x=\t', None),
+            (' text/plain ; Charset="UTF-8" ;; x=y ',
+             ("text", "plain", {"charset": "UTF-8", "x": "y"})),
+            ('text/plain; q="a\\"b,c"', ("text", "plain", {"q": 'a"b,c'})),
+            ("text/plain;", ("text", "plain", {})),
+            ("text", None),
+            ("text/plain; charset", None),
+            ("text/plain, text/html", None),
+            ("tëxt/plain", None),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(media_type(field), parsed)
+
+    def test_text_decodes_in_its_declared_charset(self) -> None:
+        for types, body, text in (
+            (("text/plain; charset=ISO-8859-1",), b"caf\xe9", "caf\xe9"),
+            (('text/plain; charset="latin1"',), b"caf\xe9", "caf\xe9"),
+            (("text/plain",), "café".encode(), "café"),
+            (("application/json",), "é".encode(), "é"),
+            ((), b"", ""),
+            # A byte the charset cannot decode is shown, never replaced.
+            (("text/plain; charset=utf-8",), b"a\xffb", "a\\xffb"),
+            (("text/plain; charset=us-ascii",), b"caf\xe9", "caf\\xe9"),
+        ):
+            with self.subTest(types=types, body=body):
+                self.assertEqual(RawAnswer(types, body).text(), text)
+        for charset in ("x-unknown", "unicode_escape", "idna", "base64",
+                        "rot13", "undefined", "raw-unicode-escape"):
+            with self.subTest(charset=charset):
+                with self.assertRaisesRegex(
+                    ForgeError, f"charset {charset}, which the CLI does not"
+                ):
+                    RawAnswer((f"text/plain; charset={charset}",),
+                              b"x").text()
+
+    def test_a_failed_plain_text_answer_explains_itself(self) -> None:
+        for types, body, explanation in (
+            (("text/plain",), b"  rate\r\nlimit \x1b ", "rate limit \x1b"),
+            (("Text/Plain; charset=latin1",), b"\xe9t\xe9", "\xe9t\xe9"),
+            (("text/plain",), b"x" * 300, "x" * 200),
+            (("text/html",), b"<p>no</p>", ""),
+            (("application/zip",), b"PK", ""),
+            (("text/plain", "text/plain"), b"x", ""),
+            ((), b"x", ""),
+            (("text/plain; charset=x-unknown",), b"x", ""),
+            (("text/plain",), b"", ""),
+        ):
+            with self.subTest(types=types, body=body):
+                self.assertEqual(
+                    RawAnswer(types, body).explanation(), explanation
+                )
+
+    def target(self, scratch: Path, directory: Path) -> OutputTarget:
+        """An open --output target named ``out`` in ``directory``."""
+        target = OutputTarget(
+            os.open(directory, OUTPUT_DIRECTORY_FLAGS), "out", scratch,
+            os.stat(scratch),
+        )
+        self.addCleanup(target.close)
+        target.check()
+        return target
+
+    def scratch(self) -> tuple[Path, Path]:
+        """A scratch_root, and a directory outside it."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "scratch").mkdir()
+        (root / "outside").mkdir()
+        return root / "scratch", root / "outside"
+
+    def test_output_replaces_the_entry_and_never_writes_a_shared_file(
+        self,
+    ) -> None:
+        scratch, outside = self.scratch()
+        (outside / "shared").write_bytes(b"older and longer")
+        os.link(outside / "shared", scratch / "out")
+        self.target(scratch, scratch).publish(b"answer")
+        self.assertEqual((scratch / "out").read_bytes(), b"answer")
+        self.assertEqual(stat.S_IMODE((scratch / "out").stat().st_mode),
+                         0o600)
+        self.assertEqual((outside / "shared").read_bytes(),
+                         b"older and longer")
+        self.assertEqual(os.listdir(scratch), ["out"])
+
+    def test_a_failed_publication_keeps_the_earlier_file(self) -> None:
+        scratch, _ = self.scratch()
+        (scratch / "out").write_bytes(b"earlier")
+        target = self.target(scratch, scratch)
+        failure = OSError(errno.EIO, "Input/output error")
+        for error, raised in ((failure, AgentSquadError),
+                              (KeyboardInterrupt(), KeyboardInterrupt)):
+            for place in ("replace", "fdopen"):
+                with self.subTest(error=error, place=place):
+                    with patch(f"agent_squad.commands.os.{place}",
+                               side_effect=error):
+                        with self.assertRaises(raised) as caught:
+                            target.publish(b"answer")
+                    if raised is AgentSquadError:
+                        self.assertIn("cannot write --output",
+                                      str(caught.exception))
+                    self.assertEqual((scratch / "out").read_bytes(),
+                                     b"earlier")
+                    self.assertEqual(os.listdir(scratch), ["out"])
+
+    def test_publication_checks_the_directory_again(self) -> None:
+        scratch, outside = self.scratch()
+        (scratch / "moved").mkdir()
+        target = self.target(scratch, scratch / "moved")
+        (scratch / "moved").rename(outside / "moved")
+        with self.assertRaisesRegex(AgentSquadError, "inside scratch_root"):
+            target.publish(b"answer")
+        self.assertEqual(os.listdir(outside / "moved"), [])
 
     def test_included_answer_splits_status_headers_and_body(self) -> None:
         output = (
@@ -1306,4 +1443,13 @@ class ForgeGetBoundaryTests(unittest.TestCase):
         self.assertEqual(
             literal_endpoint("/a/{owner}/:repo/:owner/x:y?b={branch}&c=:d"),
             "/a/%7Bowner%7D/%3Arepo/%3Aowner/x:y?b=%7Bbranch%7D&c=:d",
+        )
+        # As gh 2.106.0 matches them: a whole word, in lower case (REV-2).
+        self.assertEqual(
+            literal_endpoint("/a:branch?b=:branch-x&c=:branch.json&d=:branch"),
+            "/a%3Abranch?b=%3Abranch-x&c=%3Abranch.json&d=%3Abranch",
+        )
+        self.assertEqual(
+            literal_endpoint("/a?b=:branch_x&c=:branchx&d=:repos&e=:Owner"),
+            "/a?b=:branch_x&c=:branchx&d=:repos&e=:Owner",
         )

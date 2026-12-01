@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import (
@@ -324,17 +325,57 @@ def repository_path(path: str) -> str:
     return path
 
 
-_MEDIA_TOKEN = r"[!#$%&'*+.^_`|~0-9a-z-]+"
-# ``text/<subtype>``, ``application/json``, or a JSON suffix type such as
-# ``application/vnd.github+json``, compared in lower case.
-PRINTABLE_MEDIA = re.compile(
-    rf"text/{_MEDIA_TOKEN}|application/(?:{_MEDIA_TOKEN}\+)?json"
+# One Content-Type field (RFC 9110 §8.3.1, §5.6): a type, a subtype, and
+# parameters whose values are tokens or quoted strings, so a comma outside
+# a quoted value means several types (REV-12 of #176). Every repetition is
+# possessive, so a field that fails is refused in linear time (REV-15).
+MEDIA_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]++"
+MEDIA_QUOTED = (
+    r'"(?:[\t \x21\x23-\x5b\x5d-\x7e\x80-\xff]'
+    r'|\\[\t \x21-\x7e\x80-\xff])*+"'
 )
+MEDIA_PARAMETERS = (
+    rf"(?:[ \t]*+;"
+    rf"(?:[ \t]*+{MEDIA_TOKEN}=(?:{MEDIA_TOKEN}|{MEDIA_QUOTED}))?+)*+"
+)
+_MEDIA_TYPE = re.compile(
+    rf"({MEDIA_TOKEN})/({MEDIA_TOKEN})({MEDIA_PARAMETERS})", re.ASCII
+)
+_MEDIA_PARAMETER = re.compile(
+    rf";[ \t]*+(?:({MEDIA_TOKEN})=({MEDIA_TOKEN}|{MEDIA_QUOTED}))?", re.ASCII
+)
+# Codecs Python offers that are not a character set a forge can name: they
+# would reinterpret the text rather than decode it.
+PYTHON_CODECS = frozenset({
+    "unicode-escape", "raw-unicode-escape", "idna", "punycode", "undefined",
+})
+# How much of a failed answer's text body an error names (#172).
+ERROR_TEXT_LENGTH = 200
+
+
+def media_type(field: str) -> tuple[str, str, dict[str, str]] | None:
+    """Parse one Content-Type field into its type and subtype, in lower
+    case, and its parameters by lower-case name, unquoted; None when the
+    field is not exactly one media type or names a parameter twice."""
+    match = _MEDIA_TYPE.fullmatch(field.strip(" \t"))
+    if match is None:
+        return None
+    parameters: dict[str, str] = {}
+    for parameter in _MEDIA_PARAMETER.finditer(match[3]):
+        if parameter[1] is None:
+            continue
+        name, value = parameter[1].lower(), parameter[2]
+        if value.startswith('"'):
+            value = re.sub(r"\\(.)", r"\1", value[1:-1], flags=re.DOTALL)
+        if name in parameters:
+            return None
+        parameters[name] = value
+    return match[1].lower(), match[2].lower(), parameters
 
 
 @dataclass(frozen=True)
 class RawAnswer:
-    """A success answer to one ``forge get`` read, as served (#172).
+    """An answer to one ``forge get`` read, as served (#172).
 
     ``content_types`` holds every ``Content-Type`` value the answer carried,
     in order; ``body`` is the answer's bytes, unchanged.
@@ -344,15 +385,58 @@ class RawAnswer:
     body: bytes
 
     @property
+    def media(self) -> tuple[str, str, dict[str, str]] | None:
+        """The one media type the answer declares, or None."""
+        if len(self.content_types) != 1:
+            return None
+        return media_type(self.content_types[0])
+
+    @property
     def printable(self) -> bool:
-        """Whether the answer is one JSON or text type, or empty."""
-        if not self.body:
+        """Whether the answer declares one JSON or text type, or is empty
+        and declares none, such as a 204 answer."""
+        if not self.content_types and not self.body:
             return True
-        # One field naming one type: a comma means several (RFC 9110 §8.3).
-        if len(self.content_types) != 1 or "," in self.content_types[0]:
+        media = self.media
+        if media is None:
             return False
-        media = self.content_types[0].split(";", 1)[0].strip(" \t").lower()
-        return PRINTABLE_MEDIA.fullmatch(media) is not None
+        kind, subtype, _ = media
+        return (
+            kind == "text" or (kind, subtype) == ("application", "json")
+            or subtype.endswith("+json")
+        )
+
+    def text(self) -> str:
+        """The body decoded in its declared charset, UTF-8 by default. A
+        byte sequence the charset cannot decode appears as ``\\xNN``, never
+        as a replacement character; a charset the CLI cannot decode raises
+        ``ForgeError``."""
+        media = self.media
+        charset = media[2].get("charset", "utf-8") if media else "utf-8"
+        try:
+            codec = codecs.lookup(charset).name
+            if codec in PYTHON_CODECS:
+                raise LookupError(codec)
+            return self.body.decode(codec, "backslashreplace")
+        except LookupError:
+            raise ForgeError(
+                f"forge answered text in the charset {visible(charset)},"
+                " which the CLI does not decode; read it with --output <file>"
+            ) from None
+
+    def explanation(self) -> str:
+        """A failed answer's ``text/plain`` body on one line, at most
+        ERROR_TEXT_LENGTH characters, or "" when it carries none: the forge's
+        message when it gave no structured one (#172 REV-7). Any other type,
+        such as an HTML page or a binary file, is never shown."""
+        media = self.media
+        if not self.body or media is None or media[:2] != ("text", "plain"):
+            return ""
+        try:
+            text = self.text()
+        except ForgeError:
+            return ""
+        return " ".join(text.split())[:ERROR_TEXT_LENGTH]
 
 
 class IssueRecord(TypedDict):
