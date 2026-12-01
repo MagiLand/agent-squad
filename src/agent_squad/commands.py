@@ -1256,7 +1256,9 @@ def post_review(
     )
     if existing is None:
         refusal = verdict_refusal(verdict, inputs, state)
-        drafts = forge.drafts_to_submit(snapshot.reviews)
+        drafts = forge.drafts_to_submit(
+            snapshot.reviews, discard_draft=discard_draft,
+        )
         if refusal is None and drafts:
             # The rules hold on the read; check them again as status will
             # once prepare_review has submitted the drafts (#187).

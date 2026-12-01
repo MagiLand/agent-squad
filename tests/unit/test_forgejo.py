@@ -1148,6 +1148,7 @@ class MutationContractTests(unittest.TestCase):
                                   (22, "other"))
         )
         self.assertEqual(forge.drafts_to_submit(drafts), ())
+        self.assertEqual(forge.drafts_to_submit(drafts, discard_draft=20), ())
         forge.api.assert_not_called()
         forge.reviews.assert_not_called()
 

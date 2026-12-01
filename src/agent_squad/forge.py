@@ -835,12 +835,15 @@ class Forge(Protocol):
 
     def update_body(self, number: int, body: str) -> PullRequest: ...
 
-    def drafts_to_submit(self, reviews: tuple[Review, ...]) -> tuple[int, ...]:
+    def drafts_to_submit(
+        self, reviews: tuple[Review, ...], *,
+        discard_draft: int | None = None,
+    ) -> tuple[int, ...]:
         """The IDs of the pending reviews among ``reviews`` that
-        ``prepare_review`` submits as comments before a new review is
-        published, in the order it submits them; none on a forge whose
-        ``prepare_review`` refuses a pending draft instead. Reads and writes
-        nothing (#187)."""
+        ``prepare_review`` called with the same ``discard_draft`` submits
+        as comments before a new review is published, in the order it
+        submits them; none when it would refuse or submit no draft. Reads
+        and writes nothing (#187)."""
         ...
 
     def prepare_review(

@@ -25,6 +25,7 @@ COUNTED = (
     "; counting the stranded drafts this post would submit first: review"
     " IDs 50"
 )
+UNSUPPORTED = "error: --discard-draft is not supported on this forge"
 BLOCKING = "REV-1 [blocking] Draft"
 # A second head; the fixture's first head holds "value = 1".
 FIX = "value = 10\nsecond = 2\nthird = 3\n"
@@ -84,11 +85,13 @@ class StrandedDraftTests(unittest.TestCase):
         return f, head
 
     def refused(self, f: ForgeFixture, verdict: str, expected: int,
-                threads: list[dict] | None = None) -> str:
+                threads: list[dict] | None = None,
+                discard_draft: int | None = None) -> str:
         """Run a ``review post`` that must change nothing; its message."""
         before = f.status()
         start = len(f.read_model()["calls"])
-        error = f.review(verdict, threads, expected=expected)["error"]
+        error = f.review(verdict, threads, expected=expected,
+                         discard_draft=discard_draft)["error"]
         self.assertEqual(writes(f, start), [])
         self.assertEqual(f.status(), before)
         return error
@@ -106,6 +109,12 @@ class StrandedDraftTests(unittest.TestCase):
                                  APPROVAL + COUNTED)
                 self.assertEqual(draft_state(f), "PENDING")
                 self.assertEqual(f.status()["reviews"], [])
+                # GitHub refuses --discard-draft before it would submit the
+                # draft, so that refusal stands (REV-1).
+                self.assertEqual(
+                    self.refused(f, "approved", 1, discard_draft=50),
+                    UNSUPPORTED)
+                self.assertEqual(draft_state(f), "PENDING")
 
     def test_changes_requested_after_not_fixed_and_a_draft_is_refused(
         self,
@@ -120,6 +129,9 @@ class StrandedDraftTests(unittest.TestCase):
         strand(f, fixed)
         self.assertEqual(self.refused(f, "changes_requested", 1),
                          CHANGES + COUNTED)
+        self.assertEqual(
+            self.refused(f, "changes_requested", 1, discard_draft=50),
+            UNSUPPORTED)
         self.assertEqual(draft_state(f), "PENDING")
         model = f.read_model()
         model["prs"]["1"]["reviews"] = [

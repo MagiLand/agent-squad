@@ -338,7 +338,19 @@ class ForgeBoundaryTests(unittest.TestCase):
         with patch.object(GitHub, 'api') as transport:
             self.assertEqual(self.forge.drafts_to_submit(reviews), (7, 4))
             self.assertEqual(self.forge.drafts_to_submit(()), ())
+            # prepare_review refuses --discard-draft before submitting any
+            # draft (REV-1).
+            for discard in (7, 3, 99):
+                with self.subTest(discard_draft=discard):
+                    self.assertEqual(self.forge.drafts_to_submit(
+                        reviews, discard_draft=discard), ())
             transport.assert_not_called()
+        with (
+            patch.object(GitHub, 'submit_pending') as submit,
+            self.assertRaisesRegex(ForgeError, 'not supported'),
+        ):
+            self.forge.prepare_review(1, reviews=reviews, discard_draft=7)
+        submit.assert_not_called()
         with patch.object(GitHub, 'submit_pending') as submit:
             self.forge.prepare_review(1, reviews=reviews)
         self.assertEqual(

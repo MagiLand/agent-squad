@@ -1673,8 +1673,15 @@ class GitHub:
             )
         )
 
-    def drafts_to_submit(self, reviews: tuple[Review, ...]) -> tuple[int, ...]:
-        # The acting account's stranded drafts, in the order of the read.
+    def drafts_to_submit(
+        self, reviews: tuple[Review, ...], *,
+        discard_draft: int | None = None,
+    ) -> tuple[int, ...]:
+        # prepare_review refuses --discard-draft before it submits a draft
+        # (REV-1); otherwise the acting account's stranded drafts, in the
+        # order of the read.
+        if discard_draft is not None:
+            return ()
         return tuple(
             review.evidence.id for review in reviews
             if review.state == ReviewState.PENDING
