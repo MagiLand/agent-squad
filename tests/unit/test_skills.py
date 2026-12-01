@@ -1306,3 +1306,141 @@ class ReviewPassSkillTests(unittest.TestCase):
             (PROJECT_ROOT / "docs/agents/issue-tracker.md").read_text())
         self.assertIn(
             "A " + self.DRAFTING + ". Otherwise " + self.READING, triage)
+
+
+class ForgeFailureSkillTests(unittest.TestCase):
+    """Both skills say what to do after a forge failure (#180)."""
+
+    ADVICE = (
+        "The forge or the network may have failed rather than this command;"
+        " before repeating a command that writes, re-read the PR or issue to"
+        " see whether its write landed."
+    )
+
+    def setUp(self) -> None:
+        implementer = flat(packaged_skill("squad-implementer").decode())
+        reviewer = flat(packaged_skill("squad-reviewer").decode())
+        self.implementer = section(implementer, "## 12. Forge failures", "\0")
+        self.reviewer = section(reviewer, "## 13. Forge failures", "\0")
+        self.launch = section(implementer, "## 3. Request review", "## 4.")
+        spec = flat((PROJECT_ROOT / "docs/agent-squad-spec.md").read_text())
+        self.spec_implementer = section(
+            section(spec, "### 12.2 `squad-implementer`: mandatory rules",
+                    "### 12.3"),
+            "12. **Forge failure [new].**", "\0")
+        self.spec_reviewer = section(
+            section(spec, "### 12.3 `squad-reviewer`: mandatory rules",
+                    "### 12.4"),
+            "13. **Forge failure [new].**", "\0")
+        self.recovery = section(spec, "## 14. Failure and Recovery", "## 15.")
+
+    def test_each_skill_carries_every_part_of_the_rule(self) -> None:
+        common = (
+            "A forge call that ended without an HTTP status, or with a status"
+            " from 500 to 599, gives a one-line error that names the forge",
+            self.ADVICE,
+            "A read-only command, such as `status`, `pr head`, `pr reviews`,"
+            " `pr checks`, `issue view`, `issue list`, or `forge get`: run it"
+            " once more; if it fails again, stop and report.",
+            "Re-read the PR with `agent-squad status --pr <N> --json`, or the"
+            " issue with `agent-squad issue view --issue <N> --json`.",
+            "If the read shows that the write landed, carry on as if the"
+            " command had succeeded.",
+            "If the read shows that it did not land, run the same command once"
+            " more.",
+            "If the read fails, or the second run fails, stop. Report the"
+            " failed call, as the error names it,",
+            "When the command's own error names a recovery command, such as"
+            " `review post --resume`",
+            "Never repeat a write outside the CLI, whether with `gh`, `fj`, or"
+            " a direct forge API call.",
+        )
+        for name, text, own in (
+            ("implementer", self.implementer, (
+                "such as `pr report`, `thread reply`, `thread open`, `decision"
+                " post`, `issue comment`, `issue label`, or `pr merge`:",
+                "to the Developer in this conversation, and wait.",
+                "`pr create` and `issue create` have no number to re-read, and"
+                " they check for their own earlier write, so skip step 1 and"
+                " run the command once more.",
+                "When `issue create` refuses because an open issue has the"
+                " same title, or `pr create` refuses because the branch"
+                " already has a PR, the first write landed: report that to the"
+                " Developer and wait.",
+                "When `pr create` instead adds the hold label to the existing"
+                " PR, carry on with that PR.",
+                "`review post --resume`, `pr cleanup`, or the same `decision"
+                " post --task`, follow it instead.",
+            )),
+            ("reviewer", self.reviewer, (
+                "such as `review post`, `thread reply`, `thread open`, `thread"
+                " resolve`, or `stop post`:",
+                "in your pane, post nothing more, and wait.",
+            )),
+        ):
+            for rule in common + own:
+                with self.subTest(skill=name, rule=rule):
+                    self.assertIn(rule, text)
+        # The Reviewer never addresses the Developer's conversation, and it
+        # runs neither create command, so it never names them.
+        self.assertNotIn("in this conversation", self.reviewer)
+        self.assertNotIn("pr create", self.reviewer)
+
+    def test_reviewer_launch_failure_is_consistent_with_the_rule(self):
+        self.assertIn(
+            "On other failures re-read the PR before considering a retry;"
+            " after a forge failure (section 12), a successful read allows"
+            " one more run. Report retained resources and do not loop"
+            " blindly.", self.launch)
+
+    def test_the_specification_mirrors_the_rule(self) -> None:
+        for rule in (
+            "the message of §11.0 for a forge call without an HTTP status or"
+            " with a 5xx status (#180)",
+            "a read-only command, such as `status`, `pr head`, `pr reviews`,"
+            " `pr checks`, `issue view`, `issue list`, or `forge get`, is run"
+            " once more, and if it fails again the Implementer stops and"
+            " reports.",
+            "the Implementer re-reads the PR with `status --pr <N> --json`,"
+            " or the issue with `issue view`; if the read shows that the write"
+            " landed, it carries on as if the command had succeeded; if the"
+            " read shows that it did not land, it runs the same command once"
+            " more; if the read fails, or the second run fails, it stops,"
+            " reports the failed call, as the error names it, to the Developer"
+            " in its conversation, and waits.",
+            "`pr create` and `issue create` have no number to re-read",
+            "the first write landed, which the Implementer reports to the"
+            " Developer before waiting",
+            "when `pr create` instead adds the hold label to the existing PR,"
+            " the Implementer carries on with that PR.",
+            "When the command's own error names a recovery command, such as"
+            " `review post --resume`, `pr cleanup`, or the same `decision post"
+            " --task`, the Implementer follows it instead.",
+            "A write is never repeated outside the CLI, whether with `gh`,"
+            " `fj`, or a direct forge API call.",
+            "allows one more run after a successful read of the PR",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.spec_implementer)
+        for rule in (
+            "As §12.2 rule 12, for the Reviewer's commands (#180): a read-only"
+            " command is run once more and, if it fails again, the Reviewer"
+            " stops and reports;",
+            "such as `review post`, `thread reply`, `thread open`, `thread"
+            " resolve`, or `stop post`, the Reviewer re-reads the PR",
+            "carries on when the write landed, runs the same command once more"
+            " when it did not, and when the read or the second run fails"
+            " stops, reports the failed call, as the error names it, in its"
+            " pane, posts nothing more, and waits.",
+            "A recovery command named in the command's own error, such as"
+            " `review post --resume`, comes first, and a write is never"
+            " repeated outside the CLI",
+            "The Reviewer runs neither `pr create` nor `issue create`, both"
+            " Implementer commands (§10.2), so its skill leaves out that"
+            " branch of the rule",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.spec_reviewer)
+        self.assertIn(
+            "the caller follows the forge-failure rule (§12.2 rule 12, §12.3"
+            " rule 13)", self.recovery)
