@@ -1134,6 +1134,23 @@ class MutationContractTests(unittest.TestCase):
         self.assertEqual(payload["event"], "COMMENT")
         self.assertEqual(payload["body"], "durable")
 
+    def test_no_draft_is_submitted_before_a_review(self):
+        # #187: prepare_review refuses a pending draft, so the verdict rules
+        # count none as submitted, whoever owns it.
+        from agent_squad.forge import Evidence, Review, ReviewState
+
+        forge = self.forge()
+        forge.reviews = Mock()
+        drafts = tuple(
+            Review(Evidence(ident, author, "time", "draft"), "a" * 40,
+                   ReviewState.PENDING)
+            for ident, author in ((20, "REVIEWER"), (21, "reviewer"),
+                                  (22, "other"))
+        )
+        self.assertEqual(forge.drafts_to_submit(drafts), ())
+        forge.api.assert_not_called()
+        forge.reviews.assert_not_called()
+
     def test_pending_gate_and_named_discard_recheck(self):
         from agent_squad.forge import Evidence, Review, ReviewState
         from agent_squad.initialization import GateError

@@ -1335,6 +1335,10 @@ class Forgejo:
                 raise ForgeError("duplicate finding conversation anchor")
             seen.add(location)
 
+    def drafts_to_submit(self, reviews: tuple[Review, ...]) -> tuple[int, ...]:
+        # prepare_review refuses a pending draft and never submits one (#187).
+        return ()
+
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,

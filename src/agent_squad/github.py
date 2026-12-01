@@ -1673,6 +1673,14 @@ class GitHub:
             )
         )
 
+    def drafts_to_submit(self, reviews: tuple[Review, ...]) -> tuple[int, ...]:
+        # The acting account's stranded drafts, in the order of the read.
+        return tuple(
+            review.evidence.id for review in reviews
+            if review.state == ReviewState.PENDING
+            and review.evidence.author.casefold() == self.account.casefold()
+        )
+
     def prepare_review(
         self, number: int, *, reviews: tuple[Review, ...],
         discard_draft: int | None = None,
@@ -1680,14 +1688,10 @@ class GitHub:
         if discard_draft is not None:
             raise ForgeError("--discard-draft is not supported on this forge")
         # Preserve stranded drafts and replies before publishing a new review.
-        # Reuse the command's snapshot to preserve the existing read sequence.
-        for review in reviews:
-            if (
-                review.state == ReviewState.PENDING
-                and review.evidence.author.casefold()
-                == self.account.casefold()
-            ):
-                self.submit_pending(number, review.evidence.id)
+        # Reuse the command's snapshot to preserve the existing read sequence;
+        # the command counted exactly these drafts in its verdict rules (#187).
+        for review in self.drafts_to_submit(reviews):
+            self.submit_pending(number, review)
 
     def post_review(
         self, number: int, publication: ReviewPublication,

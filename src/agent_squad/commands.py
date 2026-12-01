@@ -49,6 +49,7 @@ from .conventions import (
     validate_pr_body,
     validate_review_body,
     validate_section,
+    with_submitted,
 )
 from .forge import (
     Check,
@@ -1142,6 +1143,46 @@ def review_outcome(
     return compute
 
 
+# Ends a verdict refusal that only the drafts counted as submitted cause,
+# before their IDs (#187).
+DRAFTS_COUNTED = (
+    "counting the stranded drafts this post would submit first: review IDs"
+)
+
+
+def verdict_refusal(
+    verdict: str, inputs: list[FindingInput], state: dict,
+) -> AgentSquadError | None:
+    """The error with which ``review post`` refuses a new review against
+    ``state`` under the §7.3 verdict rules, or none when they hold."""
+    if verdict == "approved" and (
+        any(f.severity == "blocking" for f in inputs)
+        or any(
+            f["severity"] == "blocking" and not f["settled"]
+            for f in state["findings"]
+        )
+    ):
+        return GateError(
+            "approval requires all earlier blocking findings settled and"
+            " no new blocking finding"
+        )
+    if verdict == "changes_requested" and not any(
+        f.severity == "blocking" for f in inputs
+    ):
+        latest = state["reviews"][-1] if state["reviews"] else None
+        if not any(
+            f["latest_verification"]
+            and f["latest_verification"]["value"] == "NOT FIXED"
+            and newer(f["latest_verification"], latest)
+            for f in state["findings"]
+        ):
+            return AgentSquadError(
+                "changes_requested requires a blocking finding or NOT"
+                " FIXED during this pass"
+            )
+    return None
+
+
 def post_review(
     repository: Repository,
     forge: Forge,
@@ -1214,31 +1255,25 @@ def post_review(
         repository.root, base, head, inputs, ids, existing is not None, basis,
     )
     if existing is None:
-        if verdict == "approved" and (
-            any(f.severity == "blocking" for f in inputs)
-            or any(
-                f["severity"] == "blocking" and not f["settled"]
-                for f in state["findings"]
+        refusal = verdict_refusal(verdict, inputs, state)
+        drafts = forge.drafts_to_submit(snapshot.reviews)
+        if refusal is None and drafts:
+            # The rules hold on the read; check them again as status will
+            # once prepare_review has submitted the drafts (#187).
+            submitted = derive(
+                with_submitted(snapshot, drafts), repository.configuration,
+                (), state["target"]["base"],
+                lambda a, b: is_ancestor(repository.root, a, b),
+                base_tip=state["target"]["base_tip"],
             )
-        ):
-            raise GateError(
-                "approval requires all earlier blocking findings settled and"
-                " no new blocking finding"
-            )
-        if verdict == "changes_requested" and not any(
-            f.severity == "blocking" for f in inputs
-        ):
-            latest = state["reviews"][-1] if state["reviews"] else None
-            if not any(
-                f["latest_verification"]
-                and f["latest_verification"]["value"] == "NOT FIXED"
-                and newer(f["latest_verification"], latest)
-                for f in state["findings"]
-            ):
-                raise AgentSquadError(
-                    "changes_requested requires a blocking finding or NOT"
-                    " FIXED during this pass"
+            refusal = verdict_refusal(verdict, inputs, submitted)
+            if refusal is not None:
+                refusal = type(refusal)(
+                    f"{refusal}; {DRAFTS_COUNTED}"
+                    f' {", ".join(str(d) for d in drafts)}'
                 )
+        if refusal is not None:
+            raise refusal
         forge.prepare_review(
             number, reviews=snapshot.reviews, discard_draft=discard_draft,
         )
