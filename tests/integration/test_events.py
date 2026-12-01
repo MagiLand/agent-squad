@@ -841,7 +841,7 @@ class OutcomeTests:
         # literal carriage return, and a file name that is not UTF-8. They
         # reach the PR by merges of its base branch, so they lie between
         # the reviewed heads but outside each review's own diff, which
-        # anchor validation reads with the repository's settings.
+        # anchor validation could not read before #186.
         f.git("config", "diff.suppressBlankEmpty", "true")
         f.git("config", "diff.interHunkContext", "1")
         branch = "refs/heads/issue-1"
@@ -1278,9 +1278,8 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
     def test_a_resumed_root_on_a_file_whose_name_holds_a_space(self) -> None:
         # Git ends a diff header with a tab when the name holds a space,
         # quoted or not. A published root on such a file still counts as on
-        # a changed line (REV-16). Anchor validation keeps its own reading
-        # of such a name, which #186 covers, so the root's path is set in
-        # the fake forge.
+        # a changed line (REV-16). Before #186 anchor validation kept the
+        # tab in such a name, so the root's path is set in the fake forge.
         names = ("sample with space.py", "na\u00efve space.py", "sample.py")
         f, _ = self.fresh()
         f.review("changes_requested", [finding()])

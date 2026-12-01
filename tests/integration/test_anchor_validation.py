@@ -15,6 +15,7 @@ from tests.fixtures.fake_forgejo import recorded_hunks
 from tests.forge_support import (
     ForgeFixture, ForgejoFixture, finding, plumbing_commit,
 )
+from agent_squad.anchors import changed_lines, commentable_lines
 
 OUTSIDE = "anchor is outside the right-side diff"
 # Thirty numbered lines; a case changes lines 2 and 20, so that Git's
@@ -137,14 +138,18 @@ class AnchorCases:
         lines = LONG.splitlines(keepends=True)
         lines[1], lines[19] = "TWO\n", "TWENTY\n"
         self.change({b"long.txt": "".join(lines).encode()})
+
+        def environment() -> None:
+            # Only the environment sets it now.
+            f.git("config", "--unset", "diff.interHunkContext")
+            f.env.update(GIT_CONFIG_COUNT="1",
+                         GIT_CONFIG_KEY_0="diff.interHunkContext",
+                         GIT_CONFIG_VALUE_0="20")
+
         sources = {
             "repository": lambda: f.git(
                 "config", "diff.interHunkContext", "20"),
-            "environment": lambda: f.env.update(
-                GIT_CONFIG_COUNT="1",
-                GIT_CONFIG_KEY_0="diff.interHunkContext",
-                GIT_CONFIG_VALUE_0="20",
-            ),
+            "environment": environment,
         }
         for source, configure in sources.items():
             configure()
@@ -163,6 +168,11 @@ class AnchorCases:
     def test_a_name_that_holds_a_space(self) -> None:
         # Git ends the file's +++ line with a tab, which is not its name.
         self.change({b"my notes.txt": b"one\n"})
+        # The anchor check and the measures name the file the same way.
+        for lines in (commentable_lines(self.f.repo, self.f.base, self.head),
+                      changed_lines(self.f.repo, self.f.base, self.head)):
+            self.assertEqual(lines["my notes.txt"], {1})
+            self.assertNotIn("my notes.txt\t", lines)
         error = self.refused([finding(), at("my notes.txt\t", 1)])
         self.assertTrue(error.endswith(": my notes.txt\t:1"))
         self.post("changes_requested", [finding(), at("my notes.txt", 1)])
@@ -175,7 +185,7 @@ class AnchorCases:
         self.post("approved")
         # The threads file holds the escaped byte as "caf\udce9.txt". The
         # finding on example.py comes first, so it passed the check.
-        for path in ("caf\udce9.txt", "caf�.txt"):
+        for path in ("caf\udce9.txt", "caf\ufffd.txt"):
             with self.subTest(path=path):
                 error = self.refused([finding(), at(path, 1)])
                 self.assertTrue(error.endswith(".txt:1"))
