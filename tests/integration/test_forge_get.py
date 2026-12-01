@@ -258,6 +258,13 @@ class GitHubForgeGetTests(ForgeGetContract, unittest.TestCase):
             [["auth", "token"]],
         )
 
+    def test_a_success_status_counts_only_when_gh_succeeded(self) -> None:
+        self.serve(**{"pulls/8": {"text": "{}", "exit": 1}})
+        result = self.get("pulls/8")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(b"HTTP 200: gh: scripted failure", result.stderr)
+
     def test_gh_placeholders_travel_encoded(self) -> None:
         endpoint = "contents/%7Bowner%7D/%3Arepo?ref=%7Bbranch%7D"
         self.serve(**{endpoint: {"text": "{}"}})

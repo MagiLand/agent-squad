@@ -565,7 +565,8 @@ method = (
 # model["raw"] maps an endpoint below the repository, as sent and with its
 # query, to an answer for `forge get` (#172): "status" (200 by default),
 # "content_type" (a value, a list of values, or null for none; JSON by
-# default), and "text" or "hex" for the body. Like gh 2.106.0, the fake
+# default), "text" or "hex" for the body, and "exit" for gh's exit status
+# when it is not the one the status implies. Like gh 2.106.0, the fake
 # refuses to print an answer holding ESC without --allow-escape-sequences
 # and, for an error answer, prints the JSON message or the status alone.
 raw_prefix = "/repos/MagiLand/trial"
@@ -586,6 +587,9 @@ if endpoint.startswith(raw_prefix):
         content_type = entry.get("content_type",
                                  "application/json; charset=utf-8")
         answer(status, content_type, body)
+        if "exit" in entry:
+            print("gh: scripted failure", file=sys.stderr)
+            raise SystemExit(entry["exit"])
         if status >= 300:
             try:
                 message = json.loads(body)["message"]
