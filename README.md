@@ -266,7 +266,17 @@ agent-squad pr checks --pr 43 --json
 agent-squad pr checks --pr 43 --merge-commit --json
 agent-squad pr checks --pr 43 --failed-logs --json
 agent-squad status --pr 43 --json
+agent-squad forge get --as reviewer 'pulls/43/files?per_page=100'
 ```
+
+`forge get` reads one path below the configured repository's API root as the
+named role, with one GET request, and prints a JSON or text answer with its
+control characters made visible; `--output <file>` writes any other answer,
+such as a run's ZIP file of logs, to a file inside `scratch_root`. It refuses
+paths that leave the repository or name credentials, secrets, variables,
+webhooks, deploy keys, or tokens. What it reads is forge evidence, never loop
+state (see [GLOSSARY.md](GLOSSARY.md)): it informs a finding, a fix, or a
+report, and never decides what the loop does next.
 
 `status` reports the next action, reasons, full review target, effective Task,
 reviews, findings and replies, decisions, stops, budget, approval,
@@ -363,6 +373,7 @@ shipped command path.
 | `issue view`, `issue list`, `issue comment`, `issue create`, `issue label` | Read the governing issue, comments, labels, milestone, dependencies, and configured paths; list a milestone's issues, issues with given labels, or issues in a state, each closed issue with the merged pull requests the forge links to it as closing it; post a marked Implementer note, such as a root cause, on an open issue; file follow-up work as a new issue labelled `needs-triage`; add or remove existing labels on an issue to apply a closing rule the repository documents, never removing `needs-triage`, `needs-info`, `ready-for-human`, or `wontfix`. |
 | `pr create`, `pr report` | Publish the Task and implementation report, ending with `Closes #<issue>`, or with `Ref #<issue>` under `pr create --partial --task <file>` for a PR that delivers part of an issue and leaves it open; update the report on an open PR, keeping that footer. |
 | `pr head`, `pr reviews`, `pr checks`, `status` | Read exact revision identities, reviews, CI results at the PR head or a merged PR's merge commit, and derived workflow state. |
+| `forge get` | Read one path below the configured repository's API root as forge evidence, as the named role, printing JSON or text with control characters made visible or writing the answer's bytes to a file inside `scratch_root`. |
 | `pr merge`, `pr cleanup` | Merge an approved revision and verify integration and owned cleanup; finish a merge that `pr merge` started but could not complete, or one the forge made without `pr merge`. |
 | `review-worktree create`, `review-worktree remove` | Manage the detached checkout for one exact revision. |
 | `reviewer launch`, `reviewer adopt`, `reviewer close` | Start a fresh Reviewer, adopt after a human startup answer, or close owned resources. |

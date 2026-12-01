@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+import os
 from pathlib import Path
 import re
+import secrets
+import stat
 import time
 from typing import TypeVar
 
@@ -63,6 +66,7 @@ from .forge import (
     array,
     label_scope,
     positive,
+    repository_path,
     requested_state,
     visible,
 )
@@ -440,6 +444,160 @@ def list_issues(
         "labels": list(names),
         "state": state,
         "issues": [rows[number] for number in sorted(rows)],
+    }
+
+
+# How ``forge get --output`` opens the directory that holds the file, and
+# the new private file it writes there before putting it in the name's
+# place (#172): never through a symbolic link, and never an existing file.
+OUTPUT_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+OUTPUT_FILE_FLAGS = (
+    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+)
+
+
+@dataclass
+class OutputTarget:
+    """The file ``forge get --output`` writes, held by an open directory.
+
+    The directory must be scratch_root or lie below it once symbolic links
+    are resolved, which the operating system decides: the directories above
+    the open one are read as ``..``, ``../..`` and so on from it until one is
+    scratch_root or the root answers for its own parent, so neither a link
+    nor a ``..`` in the spelling is interpreted here. An existing entry of
+    the name must be a regular file. The answer is written to a new file in
+    the same directory and renamed over the name, so a file that shares its
+    data with another entry, such as a hard link, is never written to, and
+    a failed write leaves the earlier file as it was (REV-1).
+    """
+
+    directory: int
+    name: str
+    scratch: Path
+    home: os.stat_result
+
+    @classmethod
+    def open(cls, repository: Repository, output: str) -> OutputTarget:
+        """Open and check the target before any request is sent."""
+        parent, name = os.path.split(output)
+        if name in ("", ".", ".."):
+            raise AgentSquadError("--output must name a file")
+        scratch = repository.resolve_root(
+            repository.configuration.scratch_root
+        )
+        try:
+            home = os.stat(scratch)
+            directory = os.open(parent or ".", OUTPUT_DIRECTORY_FLAGS)
+        except OSError as error:
+            raise AgentSquadError(
+                f"cannot place --output in scratch_root {scratch}:"
+                f" {error.strerror}"
+            ) from None
+        target = cls(directory, name, scratch, home)
+        try:
+            target.check()
+        except BaseException:
+            target.close()
+            raise
+        return target
+
+    def check(self) -> None:
+        """Refuse unless the directory is inside scratch_root and the name
+        is absent or a regular file."""
+        try:
+            current, above = os.fstat(self.directory), ".."
+            while not os.path.samestat(current, self.home):
+                parent = os.stat(above, dir_fd=self.directory)
+                if os.path.samestat(parent, current):
+                    raise AgentSquadError(
+                        f"--output must lie inside scratch_root"
+                        f" {self.scratch}"
+                    )
+                current, above = parent, above + "/.."
+            try:
+                entry = os.stat(
+                    self.name, dir_fd=self.directory, follow_symlinks=False
+                )
+            except FileNotFoundError:
+                return
+        except OSError as error:
+            raise AgentSquadError(
+                f"cannot place --output in scratch_root {self.scratch}:"
+                f" {error.strerror}"
+            ) from None
+        if not stat.S_ISREG(entry.st_mode):
+            raise AgentSquadError(
+                "--output names a symbolic link or another entry that is not"
+                " a regular file"
+            )
+
+    def publish(self, content: bytes) -> None:
+        """Write ``content`` unchanged to a new file, mode 0600, and rename
+        it over the name; checked again first, in case the directory moved
+        during the request."""
+        self.check()
+        temporary = f".forge-get-{secrets.token_hex(8)}"
+        try:
+            descriptor = os.open(
+                temporary, OUTPUT_FILE_FLAGS, 0o600, dir_fd=self.directory
+            )
+        except OSError as error:
+            raise AgentSquadError(
+                f"cannot write --output: {error.strerror}"
+            ) from None
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                descriptor = None
+                stream.write(content)
+            os.replace(
+                temporary, self.name,
+                src_dir_fd=self.directory, dst_dir_fd=self.directory,
+            )
+        except BaseException as error:
+            if descriptor is not None:
+                os.close(descriptor)
+            try:
+                os.unlink(temporary, dir_fd=self.directory)
+            except OSError:
+                pass
+            if isinstance(error, OSError):
+                raise AgentSquadError(
+                    f"cannot write --output: {error.strerror}"
+                ) from None
+            raise
+
+    def close(self) -> None:
+        os.close(self.directory)
+
+
+def forge_get(
+    repository: Repository, forge: Forge, path: str, output: str | None,
+) -> dict:
+    """Read one path below the configured repository (#172).
+
+    What it reads is forge evidence, never loop state. Both the path and
+    ``--output`` are checked before the request is sent.
+    """
+    repository_path(path)
+    if output is None:
+        answer = forge.raw_get(path)
+        if not answer.printable:
+            named = ", ".join(answer.content_types) or "none"
+            raise AgentSquadError(
+                f"forge answered the content type {visible(named)}, which"
+                " is neither JSON nor text; read it with --output <file>"
+            )
+        return {"text": visible(answer.text())}
+    target = OutputTarget.open(repository, output)
+    try:
+        answer = forge.raw_get(path)
+        target.publish(answer.body)
+    finally:
+        target.close()
+    return {
+        "output": output,
+        "bytes": len(answer.body),
+        "content_types": [visible(t) for t in answer.content_types],
     }
 
 

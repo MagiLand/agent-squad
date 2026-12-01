@@ -1,7 +1,12 @@
 """Forge response boundaries, including values produced by the browser."""
 
+import errno
 import json
+import os
 from pathlib import Path
+import shutil
+import stat
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -9,17 +14,26 @@ from tests._support import FakeClock, add_src_to_path
 
 add_src_to_path()
 
+from agent_squad.commands import (  # noqa: E402
+    OUTPUT_DIRECTORY_FLAGS, OutputTarget,
+)
 from agent_squad.forge import (  # noqa: E402
     ForgeError,
+    RawAnswer,
     ThreadState,
     boolean,
+    media_type,
     oid,
+    repository_path,
 )
 from agent_squad.github import (  # noqa: E402
-    REVIEWS, CommandFailed, GitHub, actor, database_id, parse_comment,
-    parse_evidence, parse_pullrequest, parse_review, rest_pullrequest,
+    REVIEWS, CommandFailed, GitHub, actor, database_id, included_answer,
+    literal_endpoint, parse_comment, parse_evidence, parse_pullrequest,
+    parse_review, rest_pullrequest,
 )
-from agent_squad.initialization import Repository  # noqa: E402
+from agent_squad.initialization import (  # noqa: E402
+    AgentSquadError, Repository,
+)
 from tests.unit.test_conventions import (  # noqa: E402
     A,
     H,
@@ -1205,3 +1219,252 @@ class IssueListingTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ForgeError, message):
                     self.forge.issues(self.query('closed', None, ()))
+
+
+class ForgeGetBoundaryTests(unittest.TestCase):
+    """What `forge get` accepts before a request and reads from one (#172)."""
+
+    def test_repository_paths_inside_the_repository_are_accepted(self) -> None:
+        for path in (
+            "", "pulls/7", "actions/runs/1/logs", "commits/a1b2/check-runs",
+            "compare/main...owner:feature", "contents/a%20b.md?ref=main",
+            "contents/%2e%2e%2e", "pulls?state=all&per_page=100",
+            "issues?labels=secrets,hooks", "?", "pulls/1?q=..%2F..",
+            "branches/token-store/protection", "contents/tokens",
+            "git/refs/heads/x..y",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(repository_path(path), path)
+
+    def test_paths_that_could_leave_the_repository_are_refused(self) -> None:
+        for path, message in (
+            ("https://x/y", "not a URL"),
+            ("HTTP:x", "not a URL"),
+            ("a/b://c", "not a URL"),
+            ("/repos/o/r", "leading /"),
+            ("a\\b", "backslash"),
+            ("a#b", "fragment"),
+            ("a?b#c", "fragment"),
+            ("a/\x1b", "control character"),
+            ("a?\n", "control character"),
+            ("a%2fb", "percent-encoded"),
+            ("a%5Cb", "percent-encoded"),
+            (".", ". or .."),
+            ("a/%2E%2e/b", ". or .."),
+            ("a/.%2e", ". or .."),
+            ("SECRETS", "secrets"),
+            ("actions/Variables/x", "variables"),
+            ("hooks/1", "webhooks"),
+            ("keys", "deploy keys"),
+            ("actions/runners/registration-Token", "runner tokens"),
+            ("%68ooks", "webhooks"),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(AgentSquadError, message):
+                    repository_path(path)
+
+    def test_only_one_json_or_text_type_prints(self) -> None:
+        for types, body, printable in (
+            (("application/json; charset=utf-8",), b"{}", True),
+            (("Application/Vnd.GitHub+JSON",), b"{}", True),
+            (("text/plain",), b"x", True),
+            ((" text/x-diff ; charset=utf-8",), b"x", True),
+            (("application/zip",), b"PK", False),
+            (("application/octet-stream",), b"x", False),
+            (("application/jsonx",), b"x", False),
+            (("text/",), b"x", False),
+            ((), b"x", False),
+            (("text/plain", "text/plain"), b"x", False),
+            (("text/plain, application/zip",), b"x", False),
+            (("text/plain; charset=utf-8, application/zip",), b"x", False),
+            # A comma inside a quoted value belongs to that value (REV-5).
+            (('text/plain; title="a, b"',), b"x", True),
+            (('text/plain; title="a, b", application/zip',), b"x", False),
+            (('text/plain; title="a, b',), b"x", False),
+            (("text/plain; charset=utf-8; charset=latin1",), b"x", False),
+            # A JSON suffix under any type (RFC 6839 §3.1).
+            (("application/problem+json",), b"{}", True),
+            (("model/x+JSON; v=1",), b"{}", True),
+            (("application/json-seq",), b"x", False),
+            ((), b"", True),
+            (("text/plain",), b"", True),
+            # An empty body that declares a binary type is still that type.
+            (("application/zip",), b"", False),
+            (("application/zip", "text/plain"), b"", False),
+        ):
+            with self.subTest(types=types, body=body):
+                self.assertIs(RawAnswer(types, body).printable, printable)
+
+    def test_a_media_type_parses_into_its_parts(self) -> None:
+        for field, parsed in (
+            ("Text/Plain", ("text", "plain", {})),
+            (' text/plain ; Charset="UTF-8" ;; x=\t', None),
+            (' text/plain ; Charset="UTF-8" ;; x=y ',
+             ("text", "plain", {"charset": "UTF-8", "x": "y"})),
+            ('text/plain; q="a\\"b,c"', ("text", "plain", {"q": 'a"b,c'})),
+            ("text/plain;", ("text", "plain", {})),
+            ("text", None),
+            ("text/plain; charset", None),
+            ("text/plain, text/html", None),
+            ("tëxt/plain", None),
+        ):
+            with self.subTest(field=field):
+                self.assertEqual(media_type(field), parsed)
+
+    def test_text_decodes_in_its_declared_charset(self) -> None:
+        for types, body, text in (
+            (("text/plain; charset=ISO-8859-1",), b"caf\xe9", "caf\xe9"),
+            (('text/plain; charset="latin1"',), b"caf\xe9", "caf\xe9"),
+            (("text/plain",), "café".encode(), "café"),
+            (("application/json",), "é".encode(), "é"),
+            ((), b"", ""),
+            # A byte the charset cannot decode is shown, never replaced.
+            (("text/plain; charset=utf-8",), b"a\xffb", "a\\xffb"),
+            (("text/plain; charset=us-ascii",), b"caf\xe9", "caf\\xe9"),
+        ):
+            with self.subTest(types=types, body=body):
+                self.assertEqual(RawAnswer(types, body).text(), text)
+        for charset in ("x-unknown", "unicode_escape", "idna", "base64",
+                        "rot13", "undefined", "raw-unicode-escape"):
+            with self.subTest(charset=charset):
+                with self.assertRaisesRegex(
+                    ForgeError, f"charset {charset}, which the CLI does not"
+                ):
+                    RawAnswer((f"text/plain; charset={charset}",),
+                              b"x").text()
+
+    def test_a_failed_plain_text_answer_explains_itself(self) -> None:
+        for types, body, explanation in (
+            (("text/plain",), b"  rate\r\nlimit \x1b ", "rate limit \x1b"),
+            (("Text/Plain; charset=latin1",), b"\xe9t\xe9", "\xe9t\xe9"),
+            (("text/plain",), b"x" * 300, "x" * 200),
+            (("text/html",), b"<p>no</p>", ""),
+            (("application/zip",), b"PK", ""),
+            (("text/plain", "text/plain"), b"x", ""),
+            ((), b"x", ""),
+            (("text/plain; charset=x-unknown",), b"x", ""),
+            (("text/plain",), b"", ""),
+        ):
+            with self.subTest(types=types, body=body):
+                self.assertEqual(
+                    RawAnswer(types, body).explanation(str), explanation
+                )
+
+    def test_an_explanation_is_redacted_before_it_is_shortened(self) -> None:
+        """#172 REV-7: a credential across the length limit leaves no part
+        of itself, because the whole decoded body is redacted first."""
+        seen = []
+
+        def redact(text: str) -> str:
+            seen.append(text)
+            return text.replace("SECRET-VALUE-1", "[redacted]")
+
+        body = "é\r\n" + "x" * 192 + " SECRET-VALUE-1 tail"
+        answer = RawAnswer(("text/plain; charset=utf-8",), body.encode())
+        self.assertEqual(answer.explanation(redact),
+                         "é " + "x" * 192 + " [reda")
+        self.assertEqual(seen, [body])
+
+    def target(self, scratch: Path, directory: Path) -> OutputTarget:
+        """An open --output target named ``out`` in ``directory``."""
+        target = OutputTarget(
+            os.open(directory, OUTPUT_DIRECTORY_FLAGS), "out", scratch,
+            os.stat(scratch),
+        )
+        self.addCleanup(target.close)
+        target.check()
+        return target
+
+    def scratch(self) -> tuple[Path, Path]:
+        """A scratch_root, and a directory outside it."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "scratch").mkdir()
+        (root / "outside").mkdir()
+        return root / "scratch", root / "outside"
+
+    def test_output_replaces_the_entry_and_never_writes_a_shared_file(
+        self,
+    ) -> None:
+        scratch, outside = self.scratch()
+        (outside / "shared").write_bytes(b"older and longer")
+        os.link(outside / "shared", scratch / "out")
+        self.target(scratch, scratch).publish(b"answer")
+        self.assertEqual((scratch / "out").read_bytes(), b"answer")
+        self.assertEqual(stat.S_IMODE((scratch / "out").stat().st_mode),
+                         0o600)
+        self.assertEqual((outside / "shared").read_bytes(),
+                         b"older and longer")
+        self.assertEqual(os.listdir(scratch), ["out"])
+
+    def test_a_failed_publication_keeps_the_earlier_file(self) -> None:
+        scratch, _ = self.scratch()
+        (scratch / "out").write_bytes(b"earlier")
+        target = self.target(scratch, scratch)
+        failure = OSError(errno.EIO, "Input/output error")
+        for error, raised in ((failure, AgentSquadError),
+                              (KeyboardInterrupt(), KeyboardInterrupt)):
+            for place in ("replace", "fdopen"):
+                with self.subTest(error=error, place=place):
+                    with patch(f"agent_squad.commands.os.{place}",
+                               side_effect=error):
+                        with self.assertRaises(raised) as caught:
+                            target.publish(b"answer")
+                    if raised is AgentSquadError:
+                        self.assertIn("cannot write --output",
+                                      str(caught.exception))
+                    self.assertEqual((scratch / "out").read_bytes(),
+                                     b"earlier")
+                    self.assertEqual(os.listdir(scratch), ["out"])
+
+    def test_publication_checks_the_directory_again(self) -> None:
+        scratch, outside = self.scratch()
+        (scratch / "moved").mkdir()
+        target = self.target(scratch, scratch / "moved")
+        (scratch / "moved").rename(outside / "moved")
+        with self.assertRaisesRegex(AgentSquadError, "inside scratch_root"):
+            target.publish(b"answer")
+        self.assertEqual(os.listdir(outside / "moved"), [])
+
+    def test_included_answer_splits_status_headers_and_body(self) -> None:
+        output = (
+            b"HTTP/2.0 200 OK\n"
+            b"Content-Type: application/json; charset=utf-8\r\n"
+            b"X-Body: Content-Type: text/plain\r\n"
+            b"content-type:\ttext/plain \r\n"
+            b"\r\n"
+            b"HTTP/1.1 500 x\r\nContent-Type: no\r\n\r\nbody"
+        )
+        self.assertEqual(
+            included_answer(output),
+            (200, ("application/json; charset=utf-8", "text/plain"),
+             b"HTTP/1.1 500 x\r\nContent-Type: no\r\n\r\nbody"),
+        )
+        self.assertEqual(included_answer(b"HTTP/1.1 204\n\r\n"),
+                         (204, (), b""))
+        for output, message in (
+            (b"", "no HTTP status"),
+            (b"HTTP/1.1 200 OK", "no HTTP status"),
+            (b"{}\n", "no HTTP status"),
+            (b"HTTP/1.1 2000 OK\n\r\n", "no HTTP status"),
+            (b"HTTP/1.1 200 OK\nA: b\r\n", "incomplete"),
+            (b"HTTP/1.1 200 OK\nnot a header\r\n\r\n", "without a name"),
+        ):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(ForgeError, message):
+                    included_answer(output)
+
+    def test_gh_placeholders_are_percent_encoded(self) -> None:
+        self.assertEqual(
+            literal_endpoint("/a/{owner}/:repo/:owner/x:y?b={branch}&c=:d"),
+            "/a/%7Bowner%7D/%3Arepo/%3Aowner/x:y?b=%7Bbranch%7D&c=:d",
+        )
+        # As gh 2.106.0 matches them: a whole word, in lower case (REV-2).
+        self.assertEqual(
+            literal_endpoint("/a:branch?b=:branch-x&c=:branch.json&d=:branch"),
+            "/a%3Abranch?b=%3Abranch-x&c=%3Abranch.json&d=%3Abranch",
+        )
+        self.assertEqual(
+            literal_endpoint("/a?b=:branch_x&c=:branchx&d=:repos&e=:Owner"),
+            "/a?b=:branch_x&c=:branchx&d=:repos&e=:Owner",
+        )

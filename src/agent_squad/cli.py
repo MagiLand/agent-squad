@@ -175,6 +175,12 @@ def parser() -> argparse.ArgumentParser:
     common(stop, mutation=True)
     for name in ("head", "reason", "body"):
         stop.add_argument("--" + name, required=True)
+    # A read that names its role: the forge sees whose request it is (#172).
+    get = command("forge", ("get",))["get"]
+    common(get, number=None)
+    next(a for a in get._actions if a.dest == "role").required = True
+    get.add_argument("path")
+    get.add_argument("--output")
     status = groups.add_parser("status")
     common(status)
     worktrees = command("review-worktree", ("create", "remove"))
@@ -254,6 +260,8 @@ def execute(args: argparse.Namespace) -> dict:
             verdict=getattr(args, "verdict", None),
             reason=getattr(args, "reason", None),
         )
+    if key == ("forge", "get"):
+        return commands.forge_get(repository, forge, args.path, args.output)
     if key == ("issue", "view"):
         return commands.view_issue(repository, forge, args.issue)
     if key == ("issue", "list"):
@@ -500,6 +508,18 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         result = execute(args)
         if args.json:
             print(json.dumps(result, default=json_default))
+        elif (args.group, getattr(args, "command", None)) == ("forge", "get"):
+            if "text" in result:
+                # The answer unchanged but for the control characters made
+                # visible, with no newline added (#172).
+                sys.stdout.flush()
+                sys.stdout.buffer.write(result["text"].encode("utf-8"))
+            else:
+                print(
+                    f'Wrote {result["bytes"]} bytes ('
+                    + (", ".join(result["content_types"]) or "no content type")
+                    + f') to {one_line(result["output"])}.'
+                )
         elif args.group == "status":
             print(result["next_action"] + ": " + "; ".join(result["reasons"]))
             if result["current_review_unacted"]:

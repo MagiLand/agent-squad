@@ -1,0 +1,20 @@
+# Agent Squad
+
+Agent Squad carries an issue from implementation through review to merge with
+two agents, an Implementer and a Reviewer, under the Developer's authority.
+
+## Language
+
+**Loop state**:
+The Task, pull request, review, decision, stop, budget, and CI state that Agent
+Squad derives for the review loop. It is the only source of authority over what
+the loop does next.
+_Avoid_: forge state, PR state (for the whole of it)
+
+**Forge evidence**:
+Anything an agent reads from the forge beyond loop state, such as a job's log
+or a pull request's files. It may inform a finding, a fix, or a report, but it
+never changes the Task, never stands in for loop state, and never decides what
+to do next; where it disagrees with loop state, loop state governs and the
+disagreement is reported.
+_Avoid_: forge data, forge state

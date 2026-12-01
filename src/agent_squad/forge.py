@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import (
@@ -10,6 +11,8 @@ from typing import (
 )
 import re
 import unicodedata
+
+from urllib.parse import unquote
 
 from .initialization import AgentSquadError, Repository
 from .validation import JsonValidator
@@ -266,6 +269,176 @@ def visible(text: str) -> str:
         if c not in "\n\t" and unicodedata.category(c) == "Cc" else c
         for c in text
     )
+
+
+# Path segments that ``forge get`` refuses, compared after percent-decoding
+# and without regard to case, although reading them changes nothing:
+# Actions secrets and variables, webhooks, and deploy keys; a segment that
+# ends in ``token``, such as ``registration-token``, is refused as well
+# (decision 7 of #172).
+EXCLUDED_SEGMENTS = ("secrets", "variables", "hooks", "keys")
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_ENCODED_SEPARATOR = re.compile(r"%(?:2f|5c)", re.IGNORECASE)
+
+
+def repository_path(path: str) -> str:
+    """Check a ``forge get`` path before any request is sent (#172).
+
+    The path is relative to the configured repository's API root, which the
+    adapter puts before it, with an optional query. The refusals keep the
+    read inside that repository and away from excluded data; the segment
+    rules apply to the part before the first ``?``.
+    """
+    if _SCHEME.match(path) or "://" in path:
+        raise AgentSquadError("forge get takes a path, not a URL or a scheme")
+    if path.startswith("/"):
+        raise AgentSquadError(
+            "forge get takes a path relative to the repository, without a"
+            " leading /"
+        )
+    if "\\" in path:
+        raise AgentSquadError("forge get refuses a path with a backslash")
+    if "#" in path:
+        raise AgentSquadError("forge get refuses a path with a fragment")
+    if any(unicodedata.category(c) == "Cc" for c in path):
+        raise AgentSquadError(
+            "forge get refuses a path with a control character"
+        )
+    route = path.split("?", 1)[0]
+    if _ENCODED_SEPARATOR.search(route):
+        raise AgentSquadError(
+            "forge get refuses a percent-encoded / or \\ in the path"
+        )
+    for segment in route.split("/"):
+        name = unquote(segment)
+        if name in (".", ".."):
+            raise AgentSquadError(
+                "forge get refuses a . or .. segment, plain or"
+                " percent-encoded"
+            )
+        folded = name.casefold()
+        if folded in EXCLUDED_SEGMENTS or folded.endswith("token"):
+            raise AgentSquadError(
+                "forge get does not read credentials, Actions secrets or"
+                " variables, webhooks, deploy keys, or runner tokens"
+            )
+    return path
+
+
+# One Content-Type field (RFC 9110 §8.3.1, §5.6): a type, a subtype, and
+# parameters whose values are tokens or quoted strings, so a comma outside
+# a quoted value means several types (REV-12 of #176). Every repetition is
+# possessive, so a field that fails is refused in linear time (REV-15).
+MEDIA_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]++"
+MEDIA_QUOTED = (
+    r'"(?:[\t \x21\x23-\x5b\x5d-\x7e\x80-\xff]'
+    r'|\\[\t \x21-\x7e\x80-\xff])*+"'
+)
+MEDIA_PARAMETERS = (
+    rf"(?:[ \t]*+;"
+    rf"(?:[ \t]*+{MEDIA_TOKEN}=(?:{MEDIA_TOKEN}|{MEDIA_QUOTED}))?+)*+"
+)
+_MEDIA_TYPE = re.compile(
+    rf"({MEDIA_TOKEN})/({MEDIA_TOKEN})({MEDIA_PARAMETERS})", re.ASCII
+)
+_MEDIA_PARAMETER = re.compile(
+    rf";[ \t]*+(?:({MEDIA_TOKEN})=({MEDIA_TOKEN}|{MEDIA_QUOTED}))?", re.ASCII
+)
+# Codecs Python offers that are not a character set a forge can name: they
+# would reinterpret the text rather than decode it.
+PYTHON_CODECS = frozenset({
+    "unicode-escape", "raw-unicode-escape", "idna", "punycode", "undefined",
+})
+# How much of a failed answer's text body an error names (#172).
+ERROR_TEXT_LENGTH = 200
+
+
+def media_type(field: str) -> tuple[str, str, dict[str, str]] | None:
+    """Parse one Content-Type field into its type and subtype, in lower
+    case, and its parameters by lower-case name, unquoted; None when the
+    field is not exactly one media type or names a parameter twice."""
+    match = _MEDIA_TYPE.fullmatch(field.strip(" \t"))
+    if match is None:
+        return None
+    parameters: dict[str, str] = {}
+    for parameter in _MEDIA_PARAMETER.finditer(match[3]):
+        if parameter[1] is None:
+            continue
+        name, value = parameter[1].lower(), parameter[2]
+        if value.startswith('"'):
+            value = re.sub(r"\\(.)", r"\1", value[1:-1], flags=re.DOTALL)
+        if name in parameters:
+            return None
+        parameters[name] = value
+    return match[1].lower(), match[2].lower(), parameters
+
+
+@dataclass(frozen=True)
+class RawAnswer:
+    """An answer to one ``forge get`` read, as served (#172).
+
+    ``content_types`` holds every ``Content-Type`` value the answer carried,
+    in order; ``body`` is the answer's bytes, unchanged.
+    """
+
+    content_types: tuple[str, ...]
+    body: bytes
+
+    @property
+    def media(self) -> tuple[str, str, dict[str, str]] | None:
+        """The one media type the answer declares, or None."""
+        if len(self.content_types) != 1:
+            return None
+        return media_type(self.content_types[0])
+
+    @property
+    def printable(self) -> bool:
+        """Whether the answer declares one JSON or text type, or is empty
+        and declares none, such as a 204 answer."""
+        if not self.content_types and not self.body:
+            return True
+        media = self.media
+        if media is None:
+            return False
+        kind, subtype, _ = media
+        return (
+            kind == "text" or (kind, subtype) == ("application", "json")
+            or subtype.endswith("+json")
+        )
+
+    def text(self) -> str:
+        """The body decoded in its declared charset, UTF-8 by default. A
+        byte sequence the charset cannot decode appears as ``\\xNN``, never
+        as a replacement character; a charset the CLI cannot decode raises
+        ``ForgeError``."""
+        media = self.media
+        charset = media[2].get("charset", "utf-8") if media else "utf-8"
+        try:
+            codec = codecs.lookup(charset).name
+            if codec in PYTHON_CODECS:
+                raise LookupError(codec)
+            return self.body.decode(codec, "backslashreplace")
+        except LookupError:
+            raise ForgeError(
+                f"forge answered text in the charset {visible(charset)},"
+                " which the CLI does not decode; read it with --output <file>"
+            ) from None
+
+    def explanation(self, redact: Callable[[str], str]) -> str:
+        """A failed answer's ``text/plain`` body on one line, at most
+        ERROR_TEXT_LENGTH characters, or "" when it carries none: the forge's
+        message when it gave no structured one (#172 REV-7). Any other type,
+        such as an HTML page or a binary file, is never shown. ``redact``
+        removes credentials from the whole decoded body before it is put on
+        one line and shortened, so shortening never leaves part of one."""
+        media = self.media
+        if not self.body or media is None or media[:2] != ("text", "plain"):
+            return ""
+        try:
+            text = self.text()
+        except ForgeError:
+            return ""
+        return " ".join(redact(text).split())[:ERROR_TEXT_LENGTH]
 
 
 class IssueRecord(TypedDict):
@@ -539,6 +712,14 @@ class Forge(Protocol):
     def branch_rules(self, branch: str) -> dict[str, object]: ...
     def checks(self, sha: str) -> CommitChecks: ...
     def job_log(self, check: Check, sha: str) -> JobLog: ...
+
+    def raw_get(self, path: str) -> RawAnswer:
+        """Send one GET for ``path`` below the configured repository's API
+        root with the role's identity, after ``repository_path`` accepted
+        it, and return a success answer as served; any other answer raises
+        ``ForgeError`` with its status (#172)."""
+        ...
+
     def branch_head(self, branch: str) -> str | None: ...
     def delete_branch(self, branch: str, expected_head: str) -> None: ...
     def validate_anchors(self, anchors: tuple[Anchor, ...]) -> None: ...

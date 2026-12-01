@@ -39,11 +39,14 @@ from .forge import (
     IssueRecord,
     JobLog,
     ListedIssue,
+    MEDIA_PARAMETERS,
+    MEDIA_TOKEN,
     MergeRefused,
     MergeResult,
     Milestone,
     NoJobLog,
     PullRequest,
+    RawAnswer,
     RelatedIssue,
     Review,
     ReviewPublication,
@@ -65,6 +68,7 @@ from .forge import (
     positive,
     related_issue,
     text_value,
+    visible,
 )
 from .initialization import (
     GateError,
@@ -86,19 +90,11 @@ TIMESTAMP = re.compile(
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*")
 FINDING = re.compile(r"\[REV-[1-9][0-9]*\](?=\[| |$)")
 # A whole Content-Type field naming one text media type (RFC 9110 §8.3.1,
-# §5.6): a comma outside a quoted value means several types (REV-12).
-# Whitespace after a semicolon belongs to the parameter that follows it,
-# and every repetition is possessive, so a field that fails is refused in
-# linear time rather than after trying each way to split it (REV-15).
-_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]++"
-_QUOTED = (
-    r'"(?:[\t \x21\x23-\x5b\x5d-\x7e\x80-\xff]'
-    r'|\\[\t \x21-\x7e\x80-\xff])*+"'
-)
+# §5.6), in the shared grammar of forge.py: a comma outside a quoted value
+# means several types (REV-12), and every repetition is possessive, so a
+# field that fails is refused in linear time (REV-15).
 TEXT_MEDIA_TYPE = re.compile(
-    rf"(?i:text)/{_TOKEN}"
-    rf"(?:[ \t]*+;(?:[ \t]*+{_TOKEN}=(?:{_TOKEN}|{_QUOTED}))?+)*+",
-    re.ASCII,
+    rf"(?i:text)/{MEDIA_TOKEN}{MEDIA_PARAMETERS}", re.ASCII
 )
 # The page size of the one blocks read (#144): F16 FormInt parses the limit
 # with strconv.Atoi, and this is the largest value every platform's int
@@ -572,7 +568,10 @@ class Forgejo:
         method: str = "GET",
         body: object = None,
         text: bool = False,
+        raw: bool = False,
     ) -> object:
+        """Send one request; ``raw`` returns a success answer as served
+        and names the status in every error (#172)."""
         if not endpoint.startswith("/") or endpoint.startswith("//"):
             raise ForgeError("API endpoint must be an origin-relative path")
         request = Request(
@@ -580,7 +579,10 @@ class Forgejo:
             data=None if body is None else json.dumps(body).encode("utf-8"),
             headers={
                 "Authorization": "token " + token,
-                "Accept": "text/plain" if text else "application/json",
+                "Accept": (
+                    "*/*" if raw else "text/plain" if text
+                    else "application/json"
+                ),
                 "Content-Type": "application/json",
             },
             method=method,
@@ -592,14 +594,15 @@ class Forgejo:
                 # text/plain for a missing or malformed one, and ``get``
                 # would pick one of several (REV-12).
                 media = (response.headers.get_all("Content-Type") or []
-                         if text else [])
+                         if text or raw else [])
         except HTTPError as error:
-            detail = f"HTTP {error.code}"
+            detail, failed = f"HTTP {error.code}", b""
             try:
                 # A failed text read's body may be the answer itself, such
                 # as part of a log, so only its status describes it.
-                payload = (
-                    None if text else decode_json(error.read().decode("utf-8"))
+                failed = b"" if text else error.read()
+                payload = None if text else decode_json(
+                    failed.decode("utf-8")
                 )
                 if isinstance(payload, dict) and isinstance(
                     payload.get("message"), str
@@ -609,9 +612,25 @@ class Forgejo:
                 pass
             finally:
                 error.close()
-            detail = detail.replace(token, "[redacted]")
-            if self._verified_token:
-                detail = detail.replace(self._verified_token, "[redacted]")
+
+            def redact(text: str) -> str:
+                text = text.replace(token, "[redacted]")
+                if self._verified_token:
+                    text = text.replace(self._verified_token, "[redacted]")
+                return text
+
+            if raw and detail == f"HTTP {error.code}":
+                # Without a JSON message, a text body is the forge's own
+                # explanation (#172 REV-7).
+                detail = RawAnswer(
+                    tuple(error.headers.get_all("Content-Type") or ()),
+                    failed,
+                ).explanation(redact) or detail
+            detail = redact(detail)
+            if raw:
+                detail = visible(" ".join(detail.split()))
+                if detail != f"HTTP {error.code}":
+                    detail = f"HTTP {error.code}: {detail}"
             raise ForgeError(
                 " ".join(detail.splitlines()), error.code
             ) from None
@@ -620,6 +639,8 @@ class Forgejo:
                 "forge request failed or timed out; re-read the PR before"
                 " repeating a mutation"
             ) from None
+        if raw:
+            return RawAnswer(tuple(media), content)
         if text:
             # Content-Type is a single field (RFC 9110 §8.3).
             if len(media) > 1:
@@ -702,6 +723,15 @@ class Forgejo:
         """
         token = read_token(self.repository, self.role)
         return self._request(endpoint, token, text=True)
+
+    def raw_get(self, path: str) -> RawAnswer:
+        """GET one path below the repository for ``forge get`` (#172):
+        the role's token file, ``Accept: */*``, and redirects refused as
+        for every read."""
+        if path and not path.startswith("?"):
+            path = "/" + path
+        token = read_token(self.repository, self.role)
+        return self._request(self.prefix + path, token, raw=True)
 
     def repository_record(self) -> dict[str, object]:
         data = object_value(self.api(self.prefix), "repository")
