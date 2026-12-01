@@ -1267,6 +1267,7 @@ class ForgeGetBoundaryTests(unittest.TestCase):
             ((), b"x", False),
             (("text/plain", "text/plain"), b"x", False),
             (("text/plain, application/zip",), b"x", False),
+            (("text/plain; charset=utf-8, application/zip",), b"x", False),
             ((), b"", True),
             (("application/zip",), b"", True),
         ):
