@@ -331,6 +331,12 @@ an explicit Developer instruction to discard a particular draft. Never delete
 or submit it automatically. Only for that authorized ID, add
 `--discard-draft <review-id>` to the validated post or resume command.
 
+If `review post` refuses with `counting the stranded drafts this post would
+submit first: review IDs <ids>`, pending drafts of your account would make
+this review invalid once the CLI submits them. Report those IDs and the
+refusal to the Developer and wait. Until the Developer instructs you, post no
+review with another verdict and do not touch those drafts.
+
 If exit 1 reports unanchored findings, re-anchor every blocking one with
 `thread open` before handing off. After interruption run `status` first:
 

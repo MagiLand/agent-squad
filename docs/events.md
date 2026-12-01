@@ -190,8 +190,9 @@ outcome.
   it, also for `--resume`.
 - **A review that does not count.** When the read that decides does not
   accept the review as a tagged review, as `status` would not, it has no
-  pass and the outcome is `null`, as for an approval with an unsettled
-  blocking finding from a draft the run submitted first.
+  pass and the outcome is `null`. `review post` refuses before any write a
+  review that a draft it would submit first makes invalid, so such a run
+  records `null` as a refused run (#187).
 - **Line counts.** `diff_lines` and `diff_lines_since_previous` sum the
   added and deleted lines of `git diff --numstat` with the rename detection
   that anchor validation uses. A binary file counts `0`.
