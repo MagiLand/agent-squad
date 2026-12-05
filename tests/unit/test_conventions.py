@@ -10,6 +10,7 @@ from tests._support import add_src_to_path
 add_src_to_path()
 
 from agent_squad.conventions import (  # noqa: E402
+    DEFERRED_LINE,
     MERGE_INSTRUCTION,
     MERGE_WITHDRAWAL,
     allocate_id,
@@ -18,6 +19,7 @@ from agent_squad.conventions import (  # noqa: E402
     copied_task,
     decision_record,
     derive,
+    is_deferred,
     is_note,
     parse_line,
     pr_footer,
@@ -29,6 +31,8 @@ from agent_squad.conventions import (  # noqa: E402
     review_findings,
     section,
     task_from_issue,
+    unanchored_section,
+    unanchored_text,
     validate_pr_body,
     validate_review_body,
     validate_section,
@@ -621,6 +625,7 @@ class DecisionRecordTests(unittest.TestCase):
             ("hold-release", "none", None, None),
             ("answer", "none", 4, None),
             ("answer", "none", None, None),
+            ("closing-pass", "none", 5, None),
         ):
             for recommendation in ("followed", "changed", "none"):
                 with self.subTest(kind=kind, budget=budget,
@@ -678,6 +683,14 @@ class DecisionRecordTests(unittest.TestCase):
             ("budget", "none", None, None, "requires budget="),
             ("hold-release", "none", 4, None, "carries no budget="),
             ("task-approval", "none", 4, None, "carries no budget="),
+            # A closing pass carries budget=, is general, and amends
+            # nothing (#197).
+            ("closing-pass", "none", None, None,
+             "kind closing-pass requires budget="),
+            ("closing-pass", "REV-1", 5, None,
+             "is kind finding, not closing-pass"),
+            ("closing-pass", "none", 5, "## Task\n\nNew.",
+             "is kind task-amendment, not closing-pass"),
         ):
             with self.subTest(kind=kind, finding=finding, budget=budget):
                 self.assertEqual(
@@ -685,6 +698,114 @@ class DecisionRecordTests(unittest.TestCase):
                     ("unknown", "unknown"))
                 self.assertIn(reason, decision_record(
                     record(kind), finding, budget, task)[2])
+
+    def test_unanchored_findings_are_bounded_by_markers(self) -> None:
+        # REV-1 of PR #204: an entry is the exact text between its marker
+        # and the next, whatever the text holds.
+        first = "[REV-1][optional][spec] First"
+        second = "[REV-2][blocking][spec] Second"
+        separators = "\x0b\x0c\r\x1c\x1d\x1e\x85  "
+        roots = [
+            ("REV-1", first + "\n\nBody" + "".join(
+                f" a{c}b" for c in separators
+            ) + "\n\n```\n" + second + "\n```\n\nAfter.  \n\n"
+             "## Unanchored findings\n\n"
+             "<!-- agent-squad entry=REV-2 key=7 -->\n\n```\nleft open"),
+            ("REV-2", second + "\n\n## Merge hold\n\nNot one.\n\n"
+             + first + "\n\n## Summary\n\nStill text."),
+        ]
+        formal = (
+            "## Summary\n\nS.\n\n## Verified dispositions\n\nnone\n\n"
+            "## Findings\n\nREV-1 [optional] First\n"
+            "REV-2 [blocking] Second\n\n"
+        )
+        body = formal + unanchored_section(roots)
+        self.assertIn("<!-- agent-squad entry=REV-1 key=1 -->\n", body)
+        self.assertTrue(body.endswith("\n\n<!-- agent-squad end key=1 -->"))
+        self.assertEqual(
+            [f["finding"] for f in validate_review_body(body)],
+            ["REV-1", "REV-2"])
+        self.assertIsNone(section(body, "Merge hold", "Unanchored findings"))
+        self.assertEqual(unanchored_text(body), dict(roots))
+        # A root holding a marker line of a key moves the markers to the
+        # next key, and the marker line stays entry text.
+        for marker in ("<!-- agent-squad end key=1 -->\r",
+                       "<!-- agent-squad entry=REV-1 key=1 -->"):
+            quoting = [
+                roots[0], ("REV-2", roots[1][1] + "\n" + marker + "\nTail.")
+            ]
+            body = formal + unanchored_section(quoting)
+            self.assertIn("<!-- agent-squad end key=2 -->", body)
+            self.assertEqual(unanchored_text(body), dict(quoting))
+        # A carriage return the forge drops before a line feed still makes
+        # a marker line.
+        quoting = [roots[0], ("REV-2", roots[1][1] + "\n"
+                              "<!-- agent-squad end key=1 -->\r\r\nTail.")]
+        body = formal + unanchored_section(quoting)
+        self.assertIn("<!-- agent-squad end key=2 -->", body)
+        self.assertEqual(unanchored_text(body.replace("\r\n", "\n")),
+                         {k: v.replace("\r\n", "\n") for k, v in quoting})
+        self.assertEqual(unanchored_section([]), "## Unanchored findings\n\n")
+        body = formal + unanchored_section(roots)
+        for broken in (
+            body.replace("entry=REV-2", "entry=REV-1"),
+            body.replace("entry=REV-2", "entry=REV-3"),
+            body + "\n\nMore.",
+            body.replace("<!-- agent-squad end key=1 -->", ""),
+        ):
+            with self.assertRaises(AgentSquadError):
+                unanchored_text(broken)
+        # Before that section the formal sections are validated as before.
+        with self.assertRaisesRegex(AgentSquadError, "out of order"):
+            validate_review_body(body.replace(
+                "## Unanchored findings", "## Unknown\n\nX.\n\n"
+                "## Unanchored findings"))
+
+    def test_unanchored_findings_without_markers_read_as_before(
+        self,
+    ) -> None:
+        # Sections that releases before 0.10.0 wrote are read as they read
+        # them, so roots copied from them still match (REV-1 of PR #204).
+        first = "[REV-1][optional][spec] First"
+        second = "[REV-2][blocking][spec] Second"
+        body = (
+            "## Summary\n\nS.\n\n## Verified dispositions\n\nnone\n\n"
+            "## Findings\n\nREV-1 [optional] First\n"
+            "REV-2 [blocking] Second\n\n## Unanchored findings\n\n"
+            + first + "\n\nOne two.\n\n```\n" + second + "\n```\n\n"
+            "Rest.\n\n## Merge hold\n\nText.\n\n"
+            "[REV-9][optional][spec] Other\n\nMore.\n"
+        )
+        self.assertIsNone(section(body, "Merge hold", "Unanchored findings"))
+        self.assertEqual(unanchored_text(body), {
+            "REV-1": first + "\n\nOne\ntwo.\n\n```",
+            "REV-2": second + "\n```\n\nRest.\n\n## Merge hold\n\nText.",
+            "REV-9": "[REV-9][optional][spec] Other\n\nMore.",
+        })
+        with self.assertRaisesRegex(AgentSquadError, "duplicate Unanchored"):
+            unanchored_text(body + "\n" + first + "\n\nAgain.\n")
+
+    def test_a_deferred_finding_has_the_fixed_line_first(self) -> None:
+        # #197: the first non-empty line after the finding line, exactly.
+        line = "[REV-4][optional][tests] Title"
+        for severity, text, expected in (
+            ("optional", f"{line}\n\n{DEFERRED_LINE}\n\nBody.", True),
+            ("optional", f"{line}\r\n\r\n{DEFERRED_LINE}\r\n\r\nBody.",
+             True),
+            ("optional", f"{line}\n{DEFERRED_LINE}", True),
+            ("optional", f"{line}\n \n\t\n{DEFERRED_LINE}\nBody.", True),
+            ("blocking", f"{line}\n\n{DEFERRED_LINE}\n\nBody.", False),
+            ("optional", f"{line}\n\nBody.\n\n{DEFERRED_LINE}", False),
+            ("optional", f"{line}\n\n**{DEFERRED_LINE}**\n\nBody.", False),
+            ("optional", f"{line}\n\n {DEFERRED_LINE}\n\nBody.", False),
+            ("optional", f"{line}\n\n{DEFERRED_LINE} Really.", False),
+            ("optional", f"{DEFERRED_LINE}\n\nBody.", False),
+            ("optional", line, False),
+            ("optional", "", False),
+            ("optional", None, False),
+        ):
+            with self.subTest(severity=severity, text=text):
+                self.assertIs(is_deferred(severity, text), expected)
 
     def test_only_pr_creates_issue_copy_counts_as_copied(self) -> None:
         issue = dict(number=74, title="Keep {exact} wording", body="Build.",

@@ -213,6 +213,39 @@ class StrandedDraftTests(unittest.TestCase):
         self.assertEqual(self.refused(f, "changes_requested", 1), CHANGES)
         self.assertEqual(draft_state(f), "PENDING")
 
+    def test_a_deferred_finding_in_a_draft_requires_the_hold(self) -> None:
+        # The draft's deferred finding is visible only once submitted, so
+        # only the projected read requires the hold (#197).
+        f, head = self.fresh()
+        entry = (
+            "[REV-1][optional][spec] Draft\n\n"
+            "Deferred by the closing pass.\n\nOutside the fixes."
+        )
+        strand(f, head, "approved", "REV-1 [optional] Draft")
+        model = f.read_model()
+        draft = next(r for r in model["prs"]["1"]["reviews"]
+                     if r["id"] == 50)
+        draft["body"] += "\n\n## Unanchored findings\n\n" + entry + "\n"
+        f.save_model(model)
+        self.assertEqual(f.status()["findings"], [])
+        self.assertEqual(
+            self.refused(f, "approved", 4),
+            "error: a review needs --merge-hold while a deferred finding is"
+            " not verified as fixed; deferred findings are not verified as"
+            " fixed: REV-1" + COUNTED)
+        self.assertEqual(draft_state(f), "PENDING")
+        posted = f.review(
+            "approved",
+            sections={"merge-hold": "Item 6: REV-1 is deferred."},
+        )["review_id"]
+        state = f.status()
+        self.assertEqual(draft_state(f), "COMMENTED")
+        self.assertEqual([r["id"] for r in state["reviews"]], [50, posted])
+        self.assertEqual(
+            [(x["finding"], x["deferred"]) for x in state["findings"]],
+            [("REV-1", True)])
+        self.assertIsNotNone(state["merge_hold"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,8 @@ from .anchors import (
 )
 from .conventions import (
     DECISION_RECORD,
+    DEFERRED_LINE,
+    FALLBACK,
     GENERAL_KINDS,
     MERGE_INSTRUCTION,
     MERGE_WITHDRAWAL,
@@ -45,6 +47,7 @@ from .conventions import (
     require_open_issue,
     section,
     task_from_issue,
+    unanchored_section,
     validate_merge_directive,
     validate_pr_body,
     validate_review_body,
@@ -943,9 +946,17 @@ class FindingInput:
     title: str
     anchor: Anchor
     body: str
+    deferred: bool = False
 
     def root(self, fid: str) -> str:
-        return (
+        """The finding line, the fixed line of a deferred finding (#197),
+        and the body, each followed by one blank line but the last.
+
+        Carriage returns before a line feed become that line feed, as the
+        forge adapters read ``\\r\\n``, so a root copied from the review's
+        ``## Unanchored findings`` entry reads back unchanged (#197).
+        """
+        text = (
             render_line(
                 "finding",
                 finding=fid,
@@ -954,8 +965,10 @@ class FindingInput:
                 title=self.title,
             )
             + "\n\n"
+            + (DEFERRED_LINE + "\n\n" if self.deferred else "")
             + self.body.strip()
         )
+        return re.sub(r"\r+\n", "\n", text)
 
 
 def load_threads(value: object) -> list[FindingInput]:
@@ -965,11 +978,29 @@ def load_threads(value: object) -> list[FindingInput]:
         V.check_fields(
             item,
             required={"severity", "category", "title", "path", "line", "body"},
-            optional={"start_line"},
+            optional={"start_line", "deferred"},
             path="thread",
         )
         for key in ("severity", "category", "title", "path", "body"):
             V.require_string(item[key], f"thread.{key}")
+        deferred = item.get("deferred", False)
+        if not isinstance(deferred, bool):
+            raise AgentSquadError("thread.deferred must be a boolean")
+        if deferred and item["severity"] == "blocking":
+            raise AgentSquadError(
+                "a deferred finding is optional: thread.deferred is true on"
+                " a blocking entry"
+            )
+        # Only the deferred field writes the fixed line (#197). The body is
+        # checked as root() writes it, without its surrounding whitespace,
+        # and any whitespace mixed with the leading markers is ignored.
+        if re.sub(
+            r"^[\s*_`]+", "", first_line(item["body"].strip())
+        ).startswith(DEFERRED_LINE):
+            raise AgentSquadError(
+                "thread body must not open with the line"
+                f' "{DEFERRED_LINE}"; set "deferred": true instead'
+            )
         render_line(
             "finding",
             finding="REV-1",
@@ -1009,6 +1040,7 @@ def load_threads(value: object) -> list[FindingInput]:
                 item["title"],
                 anchor,
                 item["body"],
+                deferred,
             )
         )
     return result
@@ -1139,6 +1171,12 @@ def review_outcome(
             "diff_lines": changed_line_count(root, base, head),
             "diff_lines_since_previous": since,
             "findings_on_changed_lines": on_changed,
+            # The same read decides both (#197).
+            "closing_pass": state["closing_pass"] is not None,
+            "deferred": sum(
+                f["deferred"] for f in state["findings"]
+                if f["finding"] in ids
+            ),
         }
     return compute
 
@@ -1181,6 +1219,55 @@ def verdict_refusal(
                 " FIXED during this pass"
             )
     return None
+
+
+def closing_pass_refusal(
+    inputs: list[FindingInput], state: dict,
+) -> GateError | None:
+    """The refusal of a new review that defers a finding while no closing
+    pass is in force (#197), or none."""
+    if any(item.deferred for item in inputs) and state["closing_pass"] is None:
+        return GateError(
+            "a deferred finding requires a closing pass in force: no"
+            " closing-pass decision is newer than the latest stop and Task"
+            " amendment"
+        )
+    return None
+
+
+def deferred_hold_refusal(
+    inputs: list[FindingInput], state: dict, held: bool,
+) -> GateError | None:
+    """The refusal of a new review without ``--merge-hold`` while a deferred
+    finding needs one (#197), or none.
+
+    A review needs the hold when one of its own entries is deferred, or when
+    an earlier deferred finding's latest verification is not ``VERIFIED
+    fixed``, whether or not a closing pass is in force.
+    """
+    if held:
+        return None
+    earlier = [
+        f["finding"] for f in state["findings"]
+        if f["deferred"] and not (
+            f["latest_verification"]
+            and f["latest_verification"]["value"] == "VERIFIED fixed"
+        )
+    ]
+    reasons = []
+    if any(item.deferred for item in inputs):
+        reasons.append("this review defers a finding")
+    if earlier:
+        reasons.append(
+            "deferred findings are not verified as fixed: "
+            + ", ".join(earlier)
+        )
+    if not reasons:
+        return None
+    return GateError(
+        "a review needs --merge-hold while a deferred finding is not"
+        " verified as fixed; " + "; ".join(reasons)
+    )
 
 
 def post_review(
@@ -1242,6 +1329,14 @@ def post_review(
                 "--resume requires the same ordered Findings list"
             )
         ids = [f["finding"] for f in listed]
+        # Before prepare_review, which can write (#197).
+        if any(item.deferred for item in inputs) and section(
+            existing["body"], "Merge hold", FALLBACK
+        ) is None:
+            raise GateError(
+                f"review {resume} has no ## Merge hold section, which a"
+                " review with a deferred finding needs"
+            )
     else:
         start = allocate_id(snapshot)
         ids = [f"REV-{start + i}" for i in range(len(inputs))]
@@ -1255,20 +1350,29 @@ def post_review(
         repository.root, base, head, inputs, ids, existing is not None, basis,
     )
     if existing is None:
-        refusal = verdict_refusal(verdict, inputs, state)
+        held = "Merge hold" in sections
+        refusal = (
+            closing_pass_refusal(inputs, state)
+            or deferred_hold_refusal(inputs, state, held)
+            or verdict_refusal(verdict, inputs, state)
+        )
         drafts = forge.drafts_to_submit(
             snapshot.reviews, discard_draft=discard_draft,
         )
         if refusal is None and drafts:
             # The rules hold on the read; check them again as status will
-            # once prepare_review has submitted the drafts (#187).
+            # once prepare_review has submitted the drafts (#187), the hold
+            # a deferred finding needs included (#197).
             submitted = derive(
                 with_submitted(snapshot, drafts), repository.configuration,
                 (), state["target"]["base"],
                 lambda a, b: is_ancestor(repository.root, a, b),
                 base_tip=state["target"]["base_tip"],
             )
-            refusal = verdict_refusal(verdict, inputs, submitted)
+            refusal = (
+                deferred_hold_refusal(inputs, submitted, held)
+                or verdict_refusal(verdict, inputs, submitted)
+            )
             if refusal is not None:
                 refusal = type(refusal)(
                     f"{refusal}; {DRAFTS_COUNTED}"
@@ -1287,8 +1391,9 @@ def post_review(
             head,
             requested_state(verdict),
             complete_body,
-            complete_body + "\n\n## Unanchored findings\n\n"
-            + "\n\n".join(comment.body for comment in comments),
+            complete_body + "\n\n" + unanchored_section(
+                [(fid, comment.body) for fid, comment in zip(ids, comments)]
+            ),
             comments, base,
         )
         review = forge.post_review(number, publication)
@@ -1419,6 +1524,13 @@ def reply_thread(
     if forge.role == "implementer" and finding["severity"] == "optional":
         if disposition is None:
             raise AgentSquadError("optional thread requires --disposition")
+        # A deferred finding is always tracked in an issue (#197).
+        if (finding["deferred"] and disposition == "rejected"
+                and deferred_to is None):
+            raise AgentSquadError(
+                f"{fid} is a deferred finding: its rejection requires"
+                " --deferred-to <issue>, not --not-pursued"
+            )
         if deferred_to is not None:
             record = forge.issue(deferred_to)
             if record["is_pull_request"] or record["state"] != "open":
@@ -1503,12 +1615,24 @@ def refuse_kind_for_state(kind: str | None, state: dict) -> None:
     """Refuse a general kind that contradicts the PR's derived state."""
     stopped = state["gates"]["stopped"]
     task = state["effective_task"]
+    # A stop's reason is its latest STOPPED's, while the PR is stopped.
+    budget_stop = stopped and state["stops"][-1]["reason"] == "budget"
     if kind == "continuation" and not stopped:
         raise GateError("kind continuation requires a stopped PR")
+    if kind == "closing-pass" and not budget_stop:
+        raise GateError(
+            "kind closing-pass requires a PR stopped with reason=budget; "
+            + (
+                f'the latest STOPPED has reason={state["stops"][-1]["reason"]}'
+                if stopped else "the PR is not stopped"
+            )
+        )
     if kind in ("budget", "answer") and stopped:
         raise GateError(
             "the PR is stopped: the decision that continues it is kind"
-            f" continuation, not {kind}"
+            + (" continuation or closing-pass" if budget_stop
+               else " continuation")
+            + f", not {kind}"
         )
     if kind == "hold-release" and state["merge_hold"] is None:
         raise GateError(

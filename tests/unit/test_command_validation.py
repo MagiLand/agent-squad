@@ -73,6 +73,70 @@ class CommandValidationTests(unittest.TestCase):
                     ):
                         load_threads([item])
 
+    def test_a_deferred_entry_is_a_boolean_on_an_optional_finding(
+        self,
+    ) -> None:
+        # #197: the field, its type, and the fixed line it alone writes.
+        plain, = load_threads([finding("optional")])
+        self.assertFalse(plain.deferred)
+        self.assertEqual(plain.root("REV-4"), (
+            "[REV-4][optional][tests] Fixture finding\n\n"
+            + finding()["body"]))
+        marked, = load_threads([{**finding("optional"), "deferred": True}])
+        self.assertTrue(marked.deferred)
+        self.assertEqual(marked.root("REV-4"), (
+            "[REV-4][optional][tests] Fixture finding\n\n"
+            "Deferred by the closing pass.\n\n" + finding()["body"]))
+        unmarked, = load_threads([{**finding("optional"), "deferred": False}])
+        self.assertFalse(unmarked.deferred)
+        for item, message in (
+            ({**finding("optional"), "deferred": value},
+             "thread.deferred must be a boolean")
+            for value in ("true", 1, 0, None, [], {})
+        ):
+            with self.subTest(item=item):
+                with self.assertRaisesRegex(AgentSquadError, message):
+                    load_threads([item])
+        with self.assertRaisesRegex(AgentSquadError,
+                                    "a deferred finding is optional"):
+            load_threads([{**finding(), "deferred": True}])
+        for body in (
+            "Deferred by the closing pass.\n\n",
+            "\n\n  Deferred by the closing pass.\n\n",
+            "*_Deferred by the closing pass._*\n\n",
+            "`Deferred by the closing pass. Really`\n\n",
+            # Whitespace mixed with the markers, typographic spaces
+            # included (REV-6).
+            "* \u00a0Deferred by the closing pass.\n\n",
+            "_\u202fDeferred by the closing pass.\n\n",
+            "\u00a0`\u202f* Deferred by the closing pass.\n\n",
+            "\u2003**\tDeferred by the closing pass.\n\n",
+        ):
+            for value in (True, False):
+                with self.subTest(body=body, deferred=value):
+                    with self.assertRaisesRegex(
+                        AgentSquadError, "must not open with the line"
+                    ):
+                        load_threads([{
+                            **finding("optional"), "deferred": value,
+                            "body": body + finding()["body"],
+                        }])
+
+    def test_a_thread_body_may_hold_headings_and_open_fences(self) -> None:
+        # Ordinary Markdown stays accepted; the review parser keeps it inside
+        # ## Unanchored findings (REV-1 of PR #204).
+        for body in (
+            "## Technical detail\n\n",
+            "```python\nvalue = 1\n\n",
+            "~~~\n## Fenced\n~~~\n\n",
+        ):
+            for item in (finding(), {**finding("optional"), "deferred": True}):
+                with self.subTest(body=body, deferred="deferred" in item):
+                    loaded, = load_threads([
+                        {**item, "body": body + finding()["body"]}])
+                    self.assertTrue(loaded.root("REV-1").endswith(
+                        body + finding()["body"]))
+
     def test_positive_argument_is_canonical_decimal(self) -> None:
         self.assertEqual(positive_argument("12"), 12)
         for value in ("0", "-1", "01", "+1", " 1", "1 ", "1.0", "one"):

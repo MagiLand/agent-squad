@@ -18,3 +18,11 @@ never changes the Task, never stands in for loop state, and never decides what
 to do next; where it disagrees with loop state, loop state governs and the
 disagreement is reported.
 _Avoid_: forge data, forge state
+
+**Closing pass**:
+A review pass that verifies the fixes and reviews only the changes since the previous reviewed head, by the Developer's recorded choice at a budget stop.
+_Avoid_: narrow pass, fix-only review, final pass
+
+**Deferred finding**:
+A finding that a closing pass raises outside those changes and that would otherwise block. It is optional and is tracked in a follow-up issue.
+_Avoid_: postponed finding, backlog finding

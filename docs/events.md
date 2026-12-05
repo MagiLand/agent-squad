@@ -20,10 +20,13 @@ account name, finding ID, or commit ID is stored, and no path or branch of
 the repository. No content of a client repository leaves that repository
 through this file.
 
-This is schema version 2. Version 1, introduced by
+This is schema version 3. Version 1, introduced by
 [#148](https://github.com/MagiLand/agent-squad/issues/148), recorded CLI runs
 only; version 2 adds `outcome`
-([#184](https://github.com/MagiLand/agent-squad/issues/184)). An outcome
+([#184](https://github.com/MagiLand/agent-squad/issues/184)); version 3 adds
+`closing_pass` and `deferred` to the outcome of `review post`, and the kind
+`closing-pass` to the outcome of `decision post`
+([#197](https://github.com/MagiLand/agent-squad/issues/197)). An outcome
 describes a write but is not the record of it: reviews, decisions, and stops
 stay on the forge, which remains their record.
 
@@ -66,7 +69,7 @@ Each event has exactly these keys, in this order:
 
 | Field | Value |
 | --- | --- |
-| `schema_version` | `2` |
+| `schema_version` | `3` |
 | `id` | a random version 4 UUID in its lowercase hyphenated form |
 | `time` | UTC time at the end of the run, `YYYY-MM-DDTHH:MM:SS.mmmZ` |
 | `tool_version` | the package version, such as `0.7.0` |
@@ -146,10 +149,12 @@ Each outcome has exactly these keys, in this order:
 | `review post` | `diff_lines` | added plus deleted lines of `git diff <base> <head>` |
 | `review post` | `diff_lines_since_previous` | added plus deleted lines of `git diff <previous> <head>`; `null` without a previous reviewed head or when it is not an ancestor of `head` |
 | `review post` | `findings_on_changed_lines` | how many of this review's findings have an anchored line added or changed since the previous reviewed head; `null` when `diff_lines_since_previous` is |
+| `review post` | `closing_pass` | `true` when the read that decides reports a closing pass in force (`closing_pass` in `status`), otherwise `false`; also `true` for a pass that reviewed the whole PR because the previous reviewed head is not an ancestor of `head`, whose `diff_lines_since_previous` is `null` |
+| `review post` | `deferred` | the number of this review's findings that the same read reports as deferred |
 | `thread reply` | `disposition` | `fixed`, `rejected`, or `needs-human`, as given; otherwise `null` |
 | `thread reply` | `verification` | `fixed`, `rejection-accepted`, or `not-fixed`, as given; otherwise `null` |
 | `thread reply` | `rejection` | `not-pursued` for `--not-pursued`, `deferred` for `--deferred-to` (the issue number is not recorded), otherwise `null` |
-| `decision post` | `kind` | the kind on the Decision record line: `finding`, `task-approval`, `task-amendment`, `continuation`, `budget`, `hold-release`, or `answer`; `null` for a standing merge instruction or its withdrawal |
+| `decision post` | `kind` | the kind on the Decision record line: `finding`, `task-approval`, `task-amendment`, `continuation`, `budget`, `hold-release`, `answer`, or `closing-pass`; `null` for a standing merge instruction or its withdrawal |
 | `decision post` | `merge_instruction` | `record` or `withdraw`, as given; otherwise `null` |
 | `decision post` | `recommendation` | `followed`, `changed`, or `none`, as given; `null` for a standing merge instruction or its withdrawal |
 | `decision post` | `budget` | the number given to `--budget`, or `null` |
@@ -166,6 +171,10 @@ amendment as the forge holds it, not the run's own options. `kind` and
 `recommendation` come from the amendment's Decision record line, and are
 `null` when it has no line that `status` accepts, as for an amendment posted
 before that line existed. `budget` comes from its header.
+
+`closing_pass` and `deferred` come from the same read as the other keys of a
+`review post` outcome, so the rules for a `null` outcome and for best effort
+apply to them as to the others.
 
 ### Which read decides a review
 
@@ -234,6 +243,14 @@ outcome.
   for the diff algorithm, the indent heuristic, and the submodule format.
   This separates findings in fix code from findings in code an earlier
   pass could have reviewed.
+- **Closing pass and deferred findings.** `closing_pass` is `true` when the
+  read that decides reports a closing pass in force, that is, a
+  `closing-pass` decision with no newer `STOPPED` or Task amendment
+  (#197). It says which rules the Reviewer was asked to apply, not what it
+  reviewed: a pass in a closing pass whose previous reviewed head is not an
+  ancestor of `head` reviews the whole PR and still records `true`.
+  `deferred` counts this review's findings that the same read reports as
+  deferred; they are optional, so `optional` counts them too.
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head
@@ -336,8 +353,14 @@ and then every argument up to the next one that looks like an option.
 
 ## Reading the events
 
-- **Versions.** A version 1 event has no `outcome` key. One month's file can
-  hold both versions, because the version changes with the installed CLI.
+- **Versions.** A version 1 event has no `outcome` key, and a version 2
+  `review post` outcome has no `closing_pass` or `deferred` key. One month's
+  file can hold all three versions, because the version changes with the
+  installed CLI. Older events are not rewritten.
+- **Closing passes.** To see what a closing pass changes, take the passes to
+  approval after a `stop post` event whose `reason` is `budget`, split by the
+  `kind` of the `decision post` event that follows it, `continuation` or
+  `closing-pass`, and the `deferred` counts of the reviews after it.
 - **Counting each write once.** Count each review once by `project`, `pr`, and
   `outcome.pass`: a `--resume` run repeats the pass of the run that published
   it. A published review whose run recorded `outcome: null` is not counted

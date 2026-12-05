@@ -24,7 +24,7 @@ from . import __version__
 if TYPE_CHECKING:
     from .initialization import ForgeConfiguration
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 FIELDS = (
     "schema_version", "id", "time", "tool_version", "project", "forge",
     "group", "command", "role", "pr", "issue", "exit_code", "duration_ms",
@@ -36,6 +36,7 @@ OUTCOME_FIELDS: dict[tuple[str, str], tuple[str, ...]] = {
     ("review", "post"): (
         "verdict", "blocking", "optional", "pass", "resumed", "diff_lines",
         "diff_lines_since_previous", "findings_on_changed_lines",
+        "closing_pass", "deferred",
     ),
     ("thread", "reply"): ("disposition", "verification", "rejection"),
     ("decision", "post"): (

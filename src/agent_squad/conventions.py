@@ -25,7 +25,7 @@ DECISION_RECORD = "Decision record"
 # The --kind values of a general decision.
 GENERAL_KINDS = (
     "task-approval", "task-amendment", "continuation", "budget",
-    "hold-release", "answer",
+    "hold-release", "answer", "closing-pass",
 )
 # Records, like standing instructions: they lift no gate (§7.6).
 RECORD_KINDS = ("task-approval", "hold-release")
@@ -37,6 +37,10 @@ RECORD_LINE = re.compile(
     + "|".join(RECOMMENDATIONS)
     + r")"
 )
+# The line under a deferred finding's finding line (#197): body text that
+# review post composes from a --threads entry's ``deferred`` field, not a
+# tagged line.
+DEFERRED_LINE = "Deferred by the closing pass."
 # pr create's first Task line for an issue copied without rewording.
 COPY_SENTENCE = (
     'This Task is issue #{number}, "{title}", copied without rewording.'
@@ -161,30 +165,49 @@ def is_note(body: str) -> bool:
     return parsed is not None and parsed.kind == "note"
 
 
-def headings(body: str) -> list[tuple[str, int, int]]:
+# A review's last section: it runs to the end of the body, so a level-2
+# heading after it is entry text, not a section (#197).
+FALLBACK = "Unanchored findings"
+
+
+def fence_marker(text: str, fence: str | None) -> str | None:
+    """The open code fence after ``text``, given the one before it."""
+    marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", text)
+    if marker is None:
+        return fence
+    if fence is None:
+        return None if (
+            marker[1][0] == "`" and "`" in marker[2]
+        ) else marker[1]
+    if (marker[1][0] == fence[0] and len(marker[1]) >= len(fence)
+            and not marker[2].strip()):
+        return None
+    return fence
+
+
+def headings(
+    body: str, stop_at: str | None = None,
+) -> list[tuple[str, int, int]]:
+    """Level-2 headings outside code fences; none after ``stop_at``."""
     result = []
     offset = 0
     fence = None
     for line in body.splitlines(keepends=True):
         text = line.rstrip("\r\n")
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", text)
-        if marker:
-            if fence is None and not (
-                marker[1][0] == "`" and "`" in marker[2]
-            ):
-                fence = marker[1]
-            elif (fence is not None and marker[1][0] == fence[0]
-                  and len(marker[1]) >= len(fence)
-                  and not marker[2].strip()):
-                fence = None
+        if re.match(r"^ {0,3}(`{3,}|~{3,})", text):
+            fence = fence_marker(text, fence)
         elif fence is None and re.fullmatch(r"## [^\r\n]+", text):
             result.append((text[3:], offset, offset + len(line)))
+            if text[3:] == stop_at:
+                break
         offset += len(line)
     return result
 
 
-def section(body: str, name: str) -> str | None:
-    found = headings(body)
+def section(
+    body: str, name: str, stop_at: str | None = None,
+) -> str | None:
+    found = headings(body, stop_at)
     matches = [i for i, (heading, _, _) in enumerate(found) if heading == name]
     if not matches:
         return None
@@ -195,8 +218,10 @@ def section(body: str, name: str) -> str | None:
     return body[found[i][1]:end].strip()
 
 
-def section_content(body: str, name: str) -> str:
-    value = section(body, name)
+def section_content(
+    body: str, name: str, stop_at: str | None = None,
+) -> str:
+    value = section(body, name, stop_at)
     if value is None:
         raise AgentSquadError(f"missing ## {name} section")
     return value.partition("\n")[2].strip()
@@ -389,8 +414,8 @@ def record_conflict(
             if task is not None
             else "kind task-amendment requires the amended Task (--task)"
         )
-    if kind == "budget" and budget is None:
-        return "kind budget requires budget= (--budget)"
+    if kind in ("budget", "closing-pass") and budget is None:
+        return f"kind {kind} requires budget= (--budget)"
     if kind in RECORD_KINDS and budget is not None:
         return f"kind {kind} is a record and carries no budget= (--budget)"
     return None
@@ -437,7 +462,7 @@ def validate_merge_directive(
 
 
 def review_findings(body: str) -> list[dict[str, str]]:
-    content = section_content(body, "Findings")
+    content = section_content(body, "Findings", FALLBACK)
     if content == "none":
         return []
     result = []
@@ -454,7 +479,7 @@ def review_findings(body: str) -> list[dict[str, str]]:
 
 
 def validate_review_body(body: str) -> list[dict[str, str]]:
-    names = [h[0] for h in headings(body)]
+    names = [h[0] for h in headings(body, FALLBACK)]
     allowed = [
         "Summary",
         "Verified dispositions",
@@ -474,29 +499,118 @@ def validate_review_body(body: str) -> list[dict[str, str]]:
     ):
         raise AgentSquadError("review sections are unknown or out of order")
     for name in allowed[:2]:
-        if not section_content(body, name):
+        if not section_content(body, name, FALLBACK):
             raise AgentSquadError(f"## {name} must not be empty")
-    if "Merge hold" in names and not section_content(body, "Merge hold"):
+    if "Merge hold" in names and not section_content(
+        body, "Merge hold", FALLBACK
+    ):
         raise AgentSquadError("## Merge hold must not be empty")
     return review_findings(body)
 
 
+def is_deferred(severity: str, text: str | None) -> bool:
+    """Whether a finding's text marks it deferred by a closing pass (#197).
+
+    ``text`` is the finding's usable root comment or, while it has none, its
+    ``## Unanchored findings`` entry. The first non-empty line after the
+    finding line must be exactly the fixed line; a blocking finding is never
+    deferred.
+    """
+    if severity != "optional" or not text:
+        return False
+    # Lines end at LF, as first_line() ends the finding line; a CR before
+    # it is a line end too.
+    rest = [
+        line.removesuffix("\r") for line in text.split("\n")[1:]
+        if line.strip()
+    ]
+    return bool(rest) and rest[0] == DEFERRED_LINE
+
+
+def entry_marker(key: int | str) -> re.Pattern[str]:
+    """A marker line of an ``## Unanchored findings`` section written
+    with ``key``: an entry's first line or the section's last (#197)."""
+    return re.compile(
+        r"^<!-- agent-squad (?:entry=(REV-[1-9][0-9]*)|end)"
+        rf" key={key} -->\r*$",
+        re.MULTILINE,
+    )
+
+
+def unanchored_section(roots: list[tuple[str, str]]) -> str:
+    """The ``## Unanchored findings`` section holding each root's text.
+
+    A marker line opens each entry and another ends the section. The
+    markers carry the lowest key that no line of any root text matches, so
+    the entries' bounds do not depend on their text (#197). Without roots
+    the section is empty, as before.
+    """
+    if not roots:
+        return f"## {FALLBACK}\n\n"
+    key = 1
+    while any(entry_marker(key).search(text) for _, text in roots):
+        key += 1
+    return (
+        f"## {FALLBACK}\n\n"
+        + "".join(
+            f"<!-- agent-squad entry={fid} key={key} -->\n{text}\n\n"
+            for fid, text in roots
+        )
+        + f"<!-- agent-squad end key={key} -->"
+    )
+
+
+FIRST_MARKER = re.compile(
+    r"<!-- agent-squad entry=REV-[1-9][0-9]* key=([1-9][0-9]*)"
+    r" -->\r*(?:\n|$)"
+)
+
+
 def unanchored_text(body: str) -> dict[str, str]:
-    value = section(body, "Unanchored findings")
+    """Each finding's ``## Unanchored findings`` entry.
+
+    A section whose first line is an entry marker is read by its markers:
+    an entry is the text between its marker and the next one with the same
+    key (#197). A section without markers, which releases before 0.10.0
+    wrote, is read as they read it: every finding line starts an entry.
+    """
+    value = section(body, FALLBACK, FALLBACK)
     if value is None:
         return {}
+    content = value.partition("\n")[2].lstrip()
+    first = FIRST_MARKER.match(content)
+    if first is None:
+        result = {}
+        current = None
+        for line in content.splitlines():
+            match = PATTERNS["finding"].fullmatch(line)
+            if match:
+                current = match["finding"]
+                if current in result:
+                    raise AgentSquadError(
+                        "duplicate Unanchored findings entry"
+                    )
+                result[current] = line + "\n"
+            elif current is not None:
+                result[current] += line + "\n"
+        return {k: v.strip() for k, v in result.items()}
+    listed = {f["finding"] for f in review_findings(body)}
+    marks = list(entry_marker(first[1]).finditer(content))
+    if marks[-1][1] is not None or content[marks[-1].end():].strip():
+        raise AgentSquadError(
+            "Unanchored findings must end with their end marker"
+        )
     result = {}
-    current = None
-    for line in value.partition("\n")[2].splitlines():
-        match = PATTERNS["finding"].fullmatch(line)
-        if match:
-            current = match["finding"]
-            if current in result:
-                raise AgentSquadError("duplicate Unanchored findings entry")
-            result[current] = line + "\n"
-        elif current is not None:
-            result[current] += line + "\n"
-    return {k: v.strip() for k, v in result.items()}
+    for mark, following in zip(marks, marks[1:]):
+        fid = mark[1]
+        if fid is None or fid not in listed:
+            raise AgentSquadError(
+                "Unanchored findings entry of no listed finding"
+            )
+        if fid in result:
+            raise AgentSquadError("duplicate Unanchored findings entry")
+        result[fid] = content[mark.end():following.start()].strip()
+    return result
 
 
 def allocate_id(snapshot: Snapshot) -> int:
@@ -515,15 +629,30 @@ def allocate_id(snapshot: Snapshot) -> int:
             if line is None or line.kind != "review":
                 continue
             for name in ("Findings", "Unanchored findings"):
-                value = section(review.evidence.body, name) or ""
-                for text in value.splitlines():
-                    match = (
-                        LIST_PATTERN
-                        if name == "Findings"
-                        else PATTERNS["finding"]
-                    ).fullmatch(text)
-                    if match:
-                        maximum = max(maximum, int(match["finding"][4:]))
+                value = section(
+                    review.evidence.body, name, FALLBACK
+                ) or ""
+                content = value.partition("\n")[2].lstrip()
+                first = FIRST_MARKER.match(content)
+                if name != "Findings" and first is not None:
+                    # A marked section names its findings in its markers;
+                    # a finding line quoted in an entry is text (#197).
+                    found = [
+                        mark[1] for mark in
+                        entry_marker(first[1]).finditer(content)
+                        if mark[1] is not None
+                    ]
+                else:
+                    found = [
+                        match["finding"] for text in value.splitlines()
+                        if (match := (
+                            LIST_PATTERN
+                            if name == "Findings"
+                            else PATTERNS["finding"]
+                        ).fullmatch(text))
+                    ]
+                for fid in found:
+                    maximum = max(maximum, int(fid[4:]))
         except AgentSquadError:
             continue
     return maximum + 1
@@ -911,6 +1040,10 @@ def derive(
             text = fallback.get(fid)
             if line is None and text:
                 line = parse_line(first_line(text))
+            deferred = is_deferred(
+                listed_finding["severity"],
+                comment.evidence.body if comment else text,
+            )
             replies = [
                 evidence_dict(c.evidence)
                 for c in snapshot.comments
@@ -943,6 +1076,7 @@ def derive(
                     if snapshot.can_read_thread_resolution else None
                 ),
                 "unanchored": comment is None,
+                "deferred": deferred,
             }
             findings.append(finding)
             if comment is None:
@@ -999,8 +1133,22 @@ def derive(
         and newer(instruction, latest_stop) and newer(instruction, amendment)
         else None
     )
-    hold_text = section_content(latest["body"], "Merge hold") if (
-        latest and section(latest["body"], "Merge hold") is not None
+    # A closing pass lasts until a newer stop or Task amendment, the events
+    # that also cancel a standing merge instruction (#197). It is reported
+    # only: no gate, next action, or approval condition reads it.
+    closings = [d for d in decisions if d["kind"] == "closing-pass"]
+    closing = closings[-1] if closings else None
+    closing_pass = (
+        {k: closing[k] for k in ("id", "author", "created_at")}
+        if closing and newer(closing, latest_stop)
+        and newer(closing, amendment)
+        else None
+    )
+    hold_text = section_content(
+        latest["body"], "Merge hold", FALLBACK
+    ) if (
+        latest and section(latest["body"], "Merge hold", FALLBACK)
+        is not None
     ) else None
     # Only a release newer than the review that carries the hold counts, so a
     # later held review needs its own (§7.10).
@@ -1207,6 +1355,7 @@ def derive(
         "effective_task": effective_task,
         "merge_instruction": merge_instruction,
         "merge_hold": merge_hold,
+        "closing_pass": closing_pass,
         "task_body_stale": task_stale,
         "reviews": reviews,
         "current_review_unacted": (

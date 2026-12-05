@@ -121,7 +121,7 @@ class StoreTests(unittest.TestCase):
                 r"^\| `([a-z_]+)` \| (.*) \|$", documented_section("Fields"),
                 re.MULTILINE)
         }
-        self.assertIn("schema version 2", text)
+        self.assertIn("schema version 3", text)
         groups = events.subcommands(parser())
         self.assertEqual(rows["group"], list(groups))
         roles = {
@@ -277,7 +277,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(
             {k: event[k] for k in events.FIELDS
              if k not in ("id", "time", "duration_ms")},
-            {"schema_version": 2, "tool_version": __version__,
+            {"schema_version": 3, "tool_version": __version__,
              "project": None, "forge": None,
              "group": "pr", "command": "head", "role": None, "pr": 7,
              "issue": None, "exit_code": 0, "outcome": None},
