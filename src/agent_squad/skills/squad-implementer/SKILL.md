@@ -324,7 +324,9 @@ writes the protocol text and refuses a body that begins with it. Choose:
   follow section 7 before seeking another review.
 
 On an optional thread, `thread reply` refuses an Implementer reply without
-`--disposition`.
+`--disposition`. On a deferred finding (`deferred: true` in `status --json`),
+it also refuses a rejection without `--deferred-to <issue>`, `--not-pursued`
+included; section 6 says how to dispose of one.
 
 An optional thread never blocks approval, but it blocks `reviewer launch`
 and `pr merge` until it carries a disposition newer than its latest
@@ -354,6 +356,20 @@ Task amendment; it is not a substitute for committing and pushing fixes.
    > If the current PR itself primarily exists to address optional findings from an earlier PR, apply a higher threshold before creating further follow-up work. Avoid recursively generating cleanup work for minor polish or diminishing-return improvements.
    >
    > Unimplemented optional findings that have been reasonably dispositioned do not prevent the PR from being complete or approved.
+
+Deferred findings are the exception to "Do not automatically create a
+follow-up issue for an optional finding". A deferred finding is one that a
+closing pass raised outside the fixes and that would otherwise have blocked;
+`status --json` reports it with `deferred: true`. For every such finding,
+file a follow-up issue with `agent-squad issue create --as implementer
+--title <text> --body <file> --from-issue <N> --from-pr <PR>` and reply
+`agent-squad thread reply --as implementer --pr <PR> --finding REV-<n>
+--disposition rejected --deferred-to <issue> --body <file>`. Related findings
+may share one issue. Do not fix a deferred finding in this PR on your own
+initiative. When the Developer instructs the fix, fix the finding, reply with
+`--disposition fixed`, push, and request review; when a follow-up issue was
+already filed for it, note on that issue with `agent-squad issue comment`
+that the PR fixed it.
 
 ## 7. Human decisions and Task amendments
 
@@ -385,6 +401,8 @@ decision (`--finding none`) names its kind with `--kind`:
   with `--budget <n>` when the Developer also extends the budget.
 - `budget`: the Developer extends the review budget and decides nothing else;
   give `--budget <n>`.
+- `closing-pass`: the Developer continues after a budget stop with a closing
+  pass (section 9); `--budget <n>` is required.
 - `hold-release`: the Developer releases a merge hold after seeing it
   (section 8). It takes neither `--budget` nor `--task`.
 - `answer`: any other choice or answer, such as an approach or the answer to
@@ -435,12 +453,16 @@ Apply this rule to the whole PR at creation and after every push:
    >
    > The items describe what the PR's own changes do. The loop's routine steps, such as pushing the branch, posting reviews, and deleting the merged branch, do not count. The Task can also require the Developer's review. Size alone, tests, documentation that changes no rule, and ordinary features and fixes do not qualify. When unsure whether an item applies, treat it as applying and say why.
 
+When you apply this rule, treat a deferred finding whose latest verification
+is not `VERIFIED fixed` as item 6.
+
 Verify approval through `status`, never from the Herdr notification alone.
 Reply on every unsettled thread, blocking or optional, before merging or
 reporting approval. When `next_action` is `approved`, send “approved at
 `<full-sha>`, ready to merge”, listing every optional finding with its ID,
-title, and disposition, any hold's item and reason, and every issue you filed
-with `issue create`, then wait. For a hold, the report recommends exactly one
+title, and disposition, each deferred finding with its ID, title, and
+follow-up issue, any hold's item and reason, and every issue you filed with
+`issue create`, then wait. For a hold, the report recommends exactly one
 option: release the hold and merge, or what must change first. Only the
 Developer releases a hold by instructing the merge after seeing it; only then
 pass `--accept-merge-hold`. A standing instruction never releases a hold.
@@ -518,8 +540,9 @@ left it open as a partial delivery (`closes_issue` in the `pr merge` or
 and what changed, or that the repository documents no such rule, CI at the
 approved head, the push run's result from that read (the merge commit, the
 summary, and each check with its result), every cleanup step, fast-forward
-result, every optional finding with ID, title, and disposition, and every
-issue you filed with `issue create`.
+result, every optional finding with ID, title, and disposition, each deferred
+finding with its ID, title, and follow-up issue, and every issue you filed
+with `issue create`.
 
 `pr merge` removes `<scratch_root>/issue-<N>` after a verified merge, subject
 to cleanup safeguards; do not recreate it for a post-merge report. When the
@@ -560,7 +583,28 @@ branch, commits, and worktree. Report the reason and remaining problems;
 wait for the Developer to continue, change approach, or terminate. Record any
 continuation with `decision post --finding none --kind continuation` before
 launching again. Then record the standing instruction again unless the
-Developer said otherwise or a hold applies. A standing instruction, a
+Developer said otherwise or a hold applies.
+
+On a stop with `reason=budget`, the report to the Developer gives the reviews
+used, the findings still open, and what the latest review's Evidence says
+about new blocking findings in the fixes. It recommends exactly one option: a
+closing pass with a budget of the reviews used plus two. In a closing pass
+the Reviewer verifies the fixes and reviews only the changes since the
+previous reviewed head, and defers any other finding that would block to a
+follow-up issue, which holds the PR for the Developer's review. Recommend
+another option, and say why, only when one of these holds:
+
+1. you dispute an open finding, or an open finding needs a Developer
+   decision;
+2. a fix needs a design change or leaves the Task;
+3. you can state why another review of the whole PR is needed.
+
+Record the Developer's choice of a closing pass with `agent-squad decision
+post --as implementer --pr <PR> --finding none --kind closing-pass --budget
+<n> --recommendation <value> --body <file>`, whose body file quotes the
+Developer. A plain continuation stays `--kind continuation`. After either,
+record the standing instruction again unless the Developer said otherwise or
+a hold applies. A standing instruction, a
 `task-approval`, and a `hold-release` never authorize continuation. Optional
 findings alone do not justify stopping the loop.
 
