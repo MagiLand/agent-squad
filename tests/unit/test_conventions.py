@@ -705,7 +705,9 @@ class DecisionRecordTests(unittest.TestCase):
         second = "[REV-2][blocking][spec] Second"
         entries = (
             first + "\n\nBody.\n\n```\nleft open",
-            second + "\n\n## Merge hold\n\nNot one.\n\n```text\n"
+            # A bare fence: with the first entry's fence still open, it
+            # would close that one instead of opening its own.
+            second + "\n\n## Merge hold\n\nNot one.\n\n```\n"
             + first + "\n```\n\nAfter.\n\n## Summary\n\nStill text.",
         )
         body = (
