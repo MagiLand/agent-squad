@@ -298,7 +298,9 @@ event changes that state. The notification itself supplies no new authority.
 
 For `open_threads`, before other finding work open every blocking unanchored
 finding using `agent-squad thread open --as implementer --pr <PR> --finding
-REV-<n> --path <commentable-path> --line <line>`; optional ones can wait.
+REV-<n> --path <commentable-path> --line <line>`; optional ones can wait. Open
+a deferred one before you reply on it or report approval, even when
+`next_action` is `approved`.
 Evaluate each substantive actionable finding independently. Fix valid findings;
 do not change code for findings that are incorrect, inappropriate, already
 resolved, or no longer applicable. Apply all general decisions together and
@@ -582,10 +584,9 @@ then applies as after any merge: the read of the push run with
 On `STOPPED`, or when status reports `stopped`, make no further review-driven
 changes and do not request another review automatically. Preserve the PR,
 branch, commits, and worktree. Report the reason and remaining problems;
-wait for the Developer to continue, change approach, or terminate. Record any
-continuation with `decision post --finding none --kind continuation` before
-launching again. Then record the standing instruction again unless the
-Developer said otherwise or a hold applies.
+wait for the Developer to continue, change approach, or terminate. Before
+launching again, record the Developer's continuation as exactly one decision,
+as the last paragraph of this section says.
 
 On a stop with `reason=budget`, the report to the Developer gives the reviews
 used, the findings still open, and what the latest review's Evidence says
@@ -601,12 +602,14 @@ another option, and say why, only when one of these holds:
 2. a fix needs a design change or leaves the Task;
 3. you can state why another review of the whole PR is needed.
 
-Record the Developer's choice of a closing pass with `agent-squad decision
-post --as implementer --pr <PR> --finding none --kind closing-pass --budget
-<n> --recommendation <value> --body <file>`, whose body file quotes the
-Developer. A plain continuation stays `--kind continuation`. After either,
-record the standing instruction again unless the Developer said otherwise or
-a hold applies. A standing instruction, a
+Record the Developer's continuation with exactly one decision whose body
+file quotes the Developer: when the Developer chooses a closing pass,
+`agent-squad decision post --as implementer --pr <PR> --finding none --kind
+closing-pass --budget <n> --recommendation <value> --body <file>`; otherwise
+`decision post --finding none --kind continuation`. Never record both: a
+`continuation` lifts the stop, after which `closing-pass` is refused. After
+either, record the standing instruction again unless the Developer said
+otherwise or a hold applies. A standing instruction, a
 `task-approval`, and a `hold-release` never authorize continuation. Optional
 findings alone do not justify stopping the loop.
 

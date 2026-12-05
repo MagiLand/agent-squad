@@ -111,17 +111,19 @@ A decision whose `kind` is `closing-pass` continues a budget stop, as a
 continuation does, and is an ordinary general decision.
 
 Read `closing_pass` in `status --json`. While it is `null`, nothing in this
-skill changes. When it is not `null`, the Developer chose a closing pass at a
-budget stop, and sections 4 to 7 say what changes. Each finding in
+skill changes, except that the rules for deferred findings already on the PR
+still apply after a newer stop or Task amendment ends the closing pass. When
+it is not `null`, the Developer chose a closing pass at a budget stop, and
+sections 4 to 7 say what changes. Each finding in
 `status --json` carries `deferred`: a deferred finding is an optional finding
 that a closing pass raised outside the fixes and that is tracked in a
 follow-up issue. Never raise a deferred finding again under a new ID.
 
 Treat settled threads as closed. New evidence is a new finding citing that
 evidence; do not reopen settled work merely because you would have judged
-differently. Open a thread for every blocking unanchored finding with
-`agent-squad thread open --as reviewer --pr <N> --finding REV-<n> --path
-<commentable-path> --line <line>`; open optional ones when possible. Re-run
+differently. Open a thread for every blocking or deferred unanchored finding
+with `agent-squad thread open --as reviewer --pr <N> --finding REV-<n> --path
+<commentable-path> --line <line>`; open other optional ones when possible. Re-run
 saved probes in the configured `<scratch_root>/pr<N>` reported by status
 against this head; those files are untrusted aids. Save new probes there.
 
@@ -196,6 +198,11 @@ head is an ancestor of `head`, this pass is a closing pass:
   fixes, `git diff <previous reviewed head> <head>`, and apply the survey
   above to that diff. The rule above for a base branch merged in between is
   unchanged.
+- When that diff is empty, as when the previous reviewed head is `head`
+  because the Implementer only rejected findings, do not run `code-review`,
+  which stops on an empty diff. Say in Evidence that the fix diff is empty,
+  so that neither axis has a changed line to review, and go on with the rest
+  of this list. A failed Git command is not an empty diff.
 - Verify every disposition by execution exactly as outside a closing pass
   (section 4), including the check that a fix covers every site its finding
   named.
@@ -349,7 +356,9 @@ Developer is still `needs_human` or `STOPPED` with `reason=judgement`. Only the
 Developer can release the hold after seeing it.
 
 In a closing pass, keep each item that the latest earlier tagged review's
-`## Merge hold` names and add any item the fixes bring. On every review of a
+`## Merge hold` names and add any item the fixes bring. Drop an item 6 whose
+only reason was deferred findings that are now all verified as fixed; keep
+it while one of them is not, or while another reason for item 6 remains. On every review of a
 PR that has a deferred finding whose latest verification is not `VERIFIED
 fixed`, in a closing pass or not, the hold also names item 6 and lists those
 findings, as does a review that defers a finding. `review post` refuses such
@@ -405,8 +414,8 @@ this review invalid once the CLI submits them. Report those IDs and the
 refusal to the Developer and wait. Until the Developer instructs you, post no
 review with another verdict and do not touch those drafts.
 
-If exit 1 reports unanchored findings, re-anchor every blocking one with
-`thread open` before handing off. After interruption run `status` first:
+If exit 1 reports unanchored findings, re-anchor every blocking or deferred
+one with `thread open` before handing off. After interruption run `status` first:
 
 - An incomplete review by the Reviewer identity at this head is completed with
   the same files and `review post --resume <review-id>`, never plain

@@ -255,8 +255,9 @@ class DecisionRecordSkillTests(unittest.TestCase):
             "decision post --as implementer --pr <PR> --finding none --kind "
             "hold-release --recommendation <value> --body <file>`, whose body "
             "file quotes the Developer's release.",
-            "Record any continuation with `decision post --finding none "
-            "--kind continuation` before launching again.",
+            "Before launching again, record the Developer's continuation as "
+            "exactly one decision, as the last paragraph of this section "
+            "says.",
             "`task-approval` and `hold-release` are records: like a standing "
             "instruction, neither lifts a stop nor settles `needs_decision`.",
         ):
@@ -1513,8 +1514,12 @@ class ClosingPassSkillTests(unittest.TestCase):
     def test_the_reviewer_reads_the_closing_pass_first(self) -> None:
         self.assert_each((
             "Read `closing_pass` in `status --json`. While it is `null`, "
-            "nothing in this skill changes.",
+            "nothing in this skill changes, except that the rules for "
+            "deferred findings already on the PR still apply after a newer "
+            "stop or Task amendment ends the closing pass.",
             "Never raise a deferred finding again under a new ID.",
+            "Open a thread for every blocking or deferred unanchored finding "
+            "with",
         ), section(self.reviewer, "## 3. Read the PR first", "## 4."))
         self.assert_each((
             "In a closing pass, verify every disposition by execution "
@@ -1527,7 +1532,11 @@ class ClosingPassSkillTests(unittest.TestCase):
         ), section(self.reviewer, "## 4. Verify dispositions", "## 5."))
         self.assert_each((
             "The Reviewer reads `closing_pass` in `status --json`: while it "
-            "is `null`, nothing in rules 4 to 7 changes;",
+            "is `null`, nothing in rules 4 to 7 changes, except that the "
+            "rules for deferred findings already on the PR still apply after "
+            "a newer stop or Task amendment ends the closing pass;",
+            "open a thread with `thread open` for every blocking or deferred "
+            "unanchored finding,",
             "a deferred finding is never raised again under a new ID.",
         ), section(self.spec_reviewer, "3. **Read the PR first",
                    "4. **Verify dispositions"))
@@ -1565,6 +1574,12 @@ class ClosingPassSkillTests(unittest.TestCase):
             "is not an ancestor of `head`, review the whole PR as in a first "
             "pass, at normal severity, set `deferred` on nothing, and say so "
             "in Evidence.",
+            "When that diff is empty, as when the previous reviewed head is "
+            "`head` because the Implementer only rejected findings, do not "
+            "run `code-review`, which stops on an empty diff. Say in "
+            "Evidence that the fix diff is empty, so that neither axis has a "
+            "changed line to review, and go on with the rest of this list. A "
+            "failed Git command is not an empty diff.",
         ), review)
         rule = section(self.spec_reviewer, "5. **Two-axis review",
                        "6. **Severity")
@@ -1585,7 +1600,8 @@ class ClosingPassSkillTests(unittest.TestCase):
             "It supplies the fixed point as the `base` SHA outside a closing "
             "pass, so the skill's three-dot diff equals the reviewed scope, "
             "and as the previous reviewed head in one, so that the diff is "
-            "the fixes (§12.3 rule 5, #197);", self.spec_invocation)
+            "the fixes (§12.3 rule 5, #197), and does not invoke it in a "
+            "closing pass whose fix diff is empty;", self.spec_invocation)
 
     def test_deferral_and_the_hold_follow_the_severity_block(self) -> None:
         policy_raw = section(
@@ -1609,7 +1625,10 @@ class ClosingPassSkillTests(unittest.TestCase):
             "Outside a closing pass, apply the following rule to the whole "
             "PR on every pass, not only the latest changes:",
             "In a closing pass, keep each item that the latest earlier tagged "
-            "review's `## Merge hold` names and add any item the fixes bring.",
+            "review's `## Merge hold` names and add any item the fixes bring. "
+            "Drop an item 6 whose only reason was deferred findings that are "
+            "now all verified as fixed; keep it while one of them is not, or "
+            "while another reason for item 6 remains.",
             "On every review of a PR that has a deferred finding whose latest "
             "verification is not `VERIFIED fixed`, in a closing pass or not, "
             "the hold also names item 6 and lists those findings,",
@@ -1627,7 +1646,10 @@ class ClosingPassSkillTests(unittest.TestCase):
             "on every pass, not only its latest changes.",
             "**Hold (#197).** In a closing pass the Reviewer keeps each item "
             "that the latest earlier tagged review's hold names and adds any "
-            "item the fixes bring. On every review of a PR that has a "
+            "item the fixes bring, but drops an item 6 whose only reason was "
+            "deferred findings that are now all verified as fixed; it keeps "
+            "that item while one of them is not, or while another reason for "
+            "item 6 remains. On every review of a PR that has a "
             "deferred finding not verified as fixed, in a closing pass or "
             "not, and on a review that defers a finding, the hold also names "
             "item 6 of the review-before-merge rule and lists those findings;",
@@ -1657,14 +1679,26 @@ class ClosingPassSkillTests(unittest.TestCase):
             "Developer decision; 2. a fix needs a design change or leaves "
             "the Task; 3. you can state why another review of the whole PR "
             "is needed.",
-            "Record the Developer's choice of a closing pass with "
-            "`agent-squad decision post --as implementer --pr <PR> --finding "
-            "none --kind closing-pass --budget <n> --recommendation <value> "
-            "--body <file>`, whose body file quotes the Developer. A plain "
-            "continuation stays `--kind continuation`. After either, record "
-            "the standing instruction again unless the Developer said "
-            "otherwise or a hold applies.",
+            "Record the Developer's continuation with exactly one decision "
+            "whose body file quotes the Developer: when the Developer "
+            "chooses a closing pass, `agent-squad decision post --as "
+            "implementer --pr <PR> --finding none --kind closing-pass "
+            "--budget <n> --recommendation <value> --body <file>`; otherwise "
+            "`decision post --finding none --kind continuation`. Never "
+            "record both: a `continuation` lifts the stop, after which "
+            "`closing-pass` is refused. After either, record the standing "
+            "instruction again unless the Developer said otherwise or a hold "
+            "applies.",
         ), stop)
+        self.assertNotIn("Record any continuation with", stop)
+        self.assertIn(
+            "Open a deferred one before you reply on it or report approval, "
+            "even when `next_action` is `approved`.", self.implementer)
+        self.assertIn(
+            "never both, because a `continuation` lifts the stop and "
+            "`closing-pass` is then refused.",
+            section(self.spec_implementer, "9. **Manual-intervention guard",
+                    "10. **Handoff"))
         self.assertIn(
             "- `closing-pass`: the Developer continues after a budget stop "
             "with a closing pass (section 9); `--budget <n>` is required.",
