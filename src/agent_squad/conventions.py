@@ -527,7 +527,7 @@ def is_deferred(severity: str, text: str | None) -> bool:
     return bool(rest) and rest[0] == DEFERRED_LINE
 
 
-def entry_marker(key: int) -> re.Pattern[str]:
+def entry_marker(key: int | str) -> re.Pattern[str]:
     """A marker line of an ``## Unanchored findings`` section written
     with ``key``: an entry's first line or the section's last (#197)."""
     return re.compile(
@@ -542,8 +542,11 @@ def unanchored_section(roots: list[tuple[str, str]]) -> str:
 
     A marker line opens each entry and another ends the section. The
     markers carry the lowest key that no line of any root text matches, so
-    the entries' bounds do not depend on their text (#197).
+    the entries' bounds do not depend on their text (#197). Without roots
+    the section is empty, as before.
     """
+    if not roots:
+        return f"## {FALLBACK}\n\n"
     key = 1
     while any(entry_marker(key).search(text) for _, text in roots):
         key += 1
@@ -592,7 +595,7 @@ def unanchored_text(body: str) -> dict[str, str]:
                 result[current] += line + "\n"
         return {k: v.strip() for k, v in result.items()}
     listed = {f["finding"] for f in review_findings(body)}
-    marks = list(entry_marker(int(first[1])).finditer(content))
+    marks = list(entry_marker(first[1]).finditer(content))
     if marks[-1][1] is not None or content[marks[-1].end():].strip():
         raise AgentSquadError(
             "Unanchored findings must end with their end marker"

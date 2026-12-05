@@ -737,6 +737,15 @@ class DecisionRecordTests(unittest.TestCase):
             body = formal + unanchored_section(quoting)
             self.assertIn("<!-- agent-squad end key=2 -->", body)
             self.assertEqual(unanchored_text(body), dict(quoting))
+        # A carriage return the forge drops before a line feed still makes
+        # a marker line.
+        quoting = [roots[0], ("REV-2", roots[1][1] + "\n"
+                              "<!-- agent-squad end key=1 -->\r\r\nTail.")]
+        body = formal + unanchored_section(quoting)
+        self.assertIn("<!-- agent-squad end key=2 -->", body)
+        self.assertEqual(unanchored_text(body.replace("\r\n", "\n")),
+                         {k: v.replace("\r\n", "\n") for k, v in quoting})
+        self.assertEqual(unanchored_section([]), "## Unanchored findings\n\n")
         body = formal + unanchored_section(roots)
         for broken in (
             body.replace("entry=REV-2", "entry=REV-1"),

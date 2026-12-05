@@ -415,6 +415,35 @@ class ClosingPassTests(unittest.TestCase):
         self.assertIsNone(item["root"])
         self.assertTrue(item["unanchored_body"].endswith(body))
 
+    def test_roots_posted_after_body_first_keep_their_text(self) -> None:
+        self.each_fake(self.check_read_back)
+
+    def check_read_back(self, f: ForgeFixture) -> None:
+        # review post posts each root from the entry it reads back after
+        # publishing the body, with the root text unchanged (REV-1 of
+        # PR #204).
+        second = {**finding("optional", "Second", line=2), "body": (
+            FINDING_BODY + "\n\nLine" + "".join(
+                f" a{c}b" for c in SEPARATORS))}
+        first = {**finding(line=1), "body": (
+            FINDING_BODY + "\n\n```text\n[REV-2][optional][tests] Second"
+            "\n```\n\nProse after the quotation.")}
+        f.settings(reject_batch=True)
+        f.review("changes_requested", [first, second])
+        roots = {
+            c["body"].split("]")[0][1:]: c["body"]
+            for c in f.read_model()["prs"]["1"]["comments"]
+            if c.get("in_reply_to_id") is None
+        }
+        self.assertEqual(roots, {
+            "REV-1": "[REV-1][blocking][tests] Fixture finding\n\n"
+            + first["body"],
+            "REV-2": "[REV-2][optional][tests] Second\n\n" + second["body"],
+        })
+        state = f.status()
+        self.assertEqual([x["root"]["body"] for x in state["findings"]],
+                         [roots["REV-1"], roots["REV-2"]])
+
     def test_a_body_first_deferred_finding_keeps_its_line(self) -> None:
         self.each_fake(self.check_body_first)
 
