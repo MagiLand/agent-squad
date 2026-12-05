@@ -885,11 +885,13 @@ class ForgeMergedCleanup:
                  if r["commit_id"] == self.head
                  and "verdict=approved" in r["body"]]
         self.assertEqual(len(newer), 1)
-        body = newer[0]["body"].rstrip("\n")
-        if "\n## Unanchored findings\n" not in body:
-            # On Forgejo the section already carries the entry once.
-            body += f"\n\n## Unanchored findings\n\n{entry}\n\nOne."
-        newer[0]["body"] = body + f"\n\n{entry}\n\nTwo.\n"
+        # A section without entry markers, as releases before 0.10.0
+        # wrote it; on Forgejo it replaces the one the CLI wrote (#197).
+        body = newer[0]["body"].partition("\n\n## Unanchored findings\n")[0]
+        newer[0]["body"] = (
+            body + f"\n\n## Unanchored findings\n\n{entry}\n\nOne."
+            f"\n\n{entry}\n\nTwo.\n"
+        )
         f.save_model(model)
         self.assertIn("duplicate Unanchored findings entry", json.dumps(
             f.cli("status", "--pr", "1")["diagnostics"]))

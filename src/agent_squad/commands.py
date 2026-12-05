@@ -47,6 +47,7 @@ from .conventions import (
     require_open_issue,
     section,
     task_from_issue,
+    unanchored_section,
     validate_merge_directive,
     validate_pr_body,
     validate_review_body,
@@ -1384,8 +1385,9 @@ def post_review(
             head,
             requested_state(verdict),
             complete_body,
-            complete_body + "\n\n## Unanchored findings\n\n"
-            + "\n\n".join(comment.body for comment in comments),
+            complete_body + "\n\n" + unanchored_section(
+                [(fid, comment.body) for fid, comment in zip(ids, comments)]
+            ),
             comments, base,
         )
         review = forge.post_review(number, publication)

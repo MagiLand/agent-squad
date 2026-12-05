@@ -18,6 +18,8 @@ FOLLOW = ("--recommendation", "followed")
 HOLD = {"merge-hold": "Item 6: REV-4 is deferred to a follow-up issue."}
 QUOTE = "> Developer: finish it with a closing pass."
 HEADER = "AGENT_SQUAD/0.5.0 DECISION finding="
+# Characters str.splitlines() ends a line at, besides LF.
+SEPARATORS = "\x0b\x0c\r\x1c\x1d\x1e\x85\u2028\u2029"
 
 
 def record(kind: str, recommendation: str = "followed") -> str:
@@ -430,7 +432,12 @@ class ClosingPassTests(unittest.TestCase):
         second = {**deferred("Second", line=2), "body": (
             FINDING_BODY + "\n\n## Merge hold\n\nNot a section.\n\n"
             "```text\n" + root_text("REV-4", first).partition("\n")[0]
-            + "\n```\n\nProse after the example.")}
+            + "\n```\n\nProse after the example.\n\nLine"
+            + "".join(f" a{c}b" for c in SEPARATORS))}
+        # A fenced quotation of a later finding's line, too.
+        first["body"] += (
+            "\n\n```text\n" + root_text("REV-5", second).partition("\n")[0]
+            + "\n```\n\nLast prose.")
         entries = [first, second]
         f.settings(reject_batch=True, fail_roots=["REV-4", "REV-5"])
         f.review("approved", entries, sections=HOLD, expected=1)
@@ -442,9 +449,13 @@ class ClosingPassTests(unittest.TestCase):
         self.assertEqual(
             [x["unanchored_body"] for x in state["findings"][-2:]],
             [root_text("REV-4", first), root_text("REV-5", second)])
-        self.assertIn(
-            "## Unanchored findings\n\n" + root_text("REV-4", entries[0])
-            + "\n\n" + root_text("REV-5", entries[1]), review["body"])
+        self.assertTrue(review["body"].endswith(
+            "## Unanchored findings\n\n"
+            "<!-- agent-squad entry=REV-4 key=1 -->\n"
+            + root_text("REV-4", entries[0])
+            + "\n\n<!-- agent-squad entry=REV-5 key=1 -->\n"
+            + root_text("REV-5", entries[1])
+            + "\n\n<!-- agent-squad end key=1 -->"))
         for fid in ("REV-4", "REV-5"):
             item = self.finding_of(state, fid)
             self.assertIsNone(item["root"])
@@ -465,6 +476,55 @@ class ClosingPassTests(unittest.TestCase):
                 self.assertIsNotNone(item["root"])
                 self.assertTrue(item["deferred"])
         self.assertEqual(state["budget"]["used"], 4)
+
+    def test_a_comment_recovered_before_markers_stays_associated(
+        self,
+    ) -> None:
+        self.each_fake(self.check_upgrade)
+
+    def check_upgrade(self, f: ForgeFixture) -> None:
+        # A section that 0.9.0 wrote has no entry markers. It is read as
+        # 0.9.0 read it, so the root 0.9.0 copied from it, here cut short
+        # at a quoted finding line and with U+2028 as a line feed, and its
+        # reply stay with the finding (REV-1 of PR #204).
+        first = {**finding(line=1), "body": (
+            FINDING_BODY + "\n\nOne\u2028two.\n\n```text\n"
+            "[REV-9][optional][tests] Quoted\n```\n\nProse after it.")}
+        second = {**finding(title="Second finding", line=2)}
+        f.settings(reject_batch=True, fail_roots=["REV-1", "REV-2"])
+        f.review("changes_requested", [first, second], expected=1)
+        f.settings(fail_roots=[])
+        model = f.read_model()
+        review = model["prs"]["1"]["reviews"][-1]
+        roots = [
+            f'[{fid}][blocking][tests] {entry["title"]}\n\n{entry["body"]}'
+            for fid, entry in (("REV-1", first), ("REV-2", second))
+        ]
+        review["body"] = (
+            review["body"].partition("\n\n## Unanchored findings\n")[0]
+            + "\n\n## Unanchored findings\n\n" + "\n\n".join(roots)
+        )
+        f.save_model(model)
+        # What 0.9.0's reader returns for that section, frozen from a run
+        # of tag v0.9.0.
+        recovered = (
+            "[REV-1][blocking][tests] Fixture finding\n\n" + FINDING_BODY
+            + "\n\nOne\ntwo.\n\n```text"
+        )
+        state = f.status()
+        self.assertEqual(
+            self.finding_of(state, "REV-1")["unanchored_body"], recovered)
+        f.cli("thread", "open", "--as", "implementer", "--pr", "1",
+              "--finding", "REV-1", "--path", "example.py", "--line", "1")
+        fixed = f.push("value = 10\nsecond = 2\nthird = 3\n")
+        f.reply("REV-1", "Fixed.", disposition="fixed", sha=fixed)
+        state = f.status()
+        item = self.finding_of(state, "REV-1")
+        self.assertEqual(item["root"]["body"], recovered)
+        self.assertEqual([r["body"].partition("\n")[0]
+                          for r in item["replies"]],
+                         [f"DISPOSITION fixed {fixed}"])
+        self.assertNotIn("unauthorized", json.dumps(state["diagnostics"]))
 
     # 4. The merge hold ---------------------------------------------------
 

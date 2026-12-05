@@ -527,35 +527,87 @@ def is_deferred(severity: str, text: str | None) -> bool:
     return bool(rest) and rest[0] == DEFERRED_LINE
 
 
-def unanchored_text(body: str) -> dict[str, str]:
-    """Each listed finding's ``## Unanchored findings`` entry.
+def entry_marker(key: int) -> re.Pattern[str]:
+    """A marker line of an ``## Unanchored findings`` section written
+    with ``key``: an entry's first line or the section's last (#197)."""
+    return re.compile(
+        r"^<!-- agent-squad (?:entry=(REV-[1-9][0-9]*)|end)"
+        rf" key={key} -->\r*$",
+        re.MULTILINE,
+    )
 
-    An entry starts at the finding line of a finding the ``## Findings``
-    list names. Inside a code fence such a line is entry text, unless that
-    finding has no entry yet, so a fence a body leaves open cannot swallow
-    the next entry; the fence state starts afresh at each entry (#197).
+
+def unanchored_section(roots: list[tuple[str, str]]) -> str:
+    """The ``## Unanchored findings`` section holding each root's text.
+
+    A marker line opens each entry and another ends the section. The
+    markers carry the lowest key that no line of any root text matches, so
+    the entries' bounds do not depend on their text (#197).
+    """
+    key = 1
+    while any(entry_marker(key).search(text) for _, text in roots):
+        key += 1
+    return (
+        f"## {FALLBACK}\n\n"
+        + "".join(
+            f"<!-- agent-squad entry={fid} key={key} -->\n{text}\n\n"
+            for fid, text in roots
+        )
+        + f"<!-- agent-squad end key={key} -->"
+    )
+
+
+FIRST_MARKER = re.compile(
+    r"<!-- agent-squad entry=REV-[1-9][0-9]* key=([1-9][0-9]*)"
+    r" -->\r*(?:\n|$)"
+)
+
+
+def unanchored_text(body: str) -> dict[str, str]:
+    """Each finding's ``## Unanchored findings`` entry.
+
+    A section whose first line is an entry marker is read by its markers:
+    an entry is the text between its marker and the next one with the same
+    key (#197). A section without markers, which releases before 0.10.0
+    wrote, is read as they read it: every finding line starts an entry.
     """
     value = section(body, FALLBACK, FALLBACK)
     if value is None:
         return {}
+    content = value.partition("\n")[2].lstrip()
+    first = FIRST_MARKER.match(content)
+    if first is None:
+        result = {}
+        current = None
+        for line in content.splitlines():
+            match = PATTERNS["finding"].fullmatch(line)
+            if match:
+                current = match["finding"]
+                if current in result:
+                    raise AgentSquadError(
+                        "duplicate Unanchored findings entry"
+                    )
+                result[current] = line + "\n"
+            elif current is not None:
+                result[current] += line + "\n"
+        return {k: v.strip() for k, v in result.items()}
     listed = {f["finding"] for f in review_findings(body)}
+    marks = list(entry_marker(int(first[1])).finditer(content))
+    if marks[-1][1] is not None or content[marks[-1].end():].strip():
+        raise AgentSquadError(
+            "Unanchored findings must end with their end marker"
+        )
     result = {}
-    current = None
-    fence = None
-    for line in value.partition("\n")[2].splitlines():
-        match = PATTERNS["finding"].fullmatch(line)
-        fid = match["finding"] if match else None
-        if fid in listed and (fence is None or fid not in result):
-            if fid in result:
-                raise AgentSquadError("duplicate Unanchored findings entry")
-            current, fence = fid, None
-            result[current] = line + "\n"
-            continue
-        if current is not None:
-            result[current] += line + "\n"
-            if re.match(r"^ {0,3}(`{3,}|~{3,})", line):
-                fence = fence_marker(line, fence)
-    return {k: v.strip() for k, v in result.items()}
+    for mark, following in zip(marks, marks[1:]):
+        fid = mark[1]
+        if fid is None or fid not in listed:
+            raise AgentSquadError(
+                "Unanchored findings entry of no listed finding"
+            )
+        if fid in result:
+            raise AgentSquadError("duplicate Unanchored findings entry")
+        result[fid] = content[mark.end():following.start()].strip()
+    return result
 
 
 def allocate_id(snapshot: Snapshot) -> int:
