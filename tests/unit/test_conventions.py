@@ -10,6 +10,7 @@ from tests._support import add_src_to_path
 add_src_to_path()
 
 from agent_squad.conventions import (  # noqa: E402
+    DEFERRED_LINE,
     MERGE_INSTRUCTION,
     MERGE_WITHDRAWAL,
     allocate_id,
@@ -18,6 +19,7 @@ from agent_squad.conventions import (  # noqa: E402
     copied_task,
     decision_record,
     derive,
+    is_deferred,
     is_note,
     parse_line,
     pr_footer,
@@ -621,6 +623,7 @@ class DecisionRecordTests(unittest.TestCase):
             ("hold-release", "none", None, None),
             ("answer", "none", 4, None),
             ("answer", "none", None, None),
+            ("closing-pass", "none", 5, None),
         ):
             for recommendation in ("followed", "changed", "none"):
                 with self.subTest(kind=kind, budget=budget,
@@ -678,6 +681,14 @@ class DecisionRecordTests(unittest.TestCase):
             ("budget", "none", None, None, "requires budget="),
             ("hold-release", "none", 4, None, "carries no budget="),
             ("task-approval", "none", 4, None, "carries no budget="),
+            # A closing pass carries budget=, is general, and amends
+            # nothing (#197).
+            ("closing-pass", "none", None, None,
+             "kind closing-pass requires budget="),
+            ("closing-pass", "REV-1", 5, None,
+             "is kind finding, not closing-pass"),
+            ("closing-pass", "none", 5, "## Task\n\nNew.",
+             "is kind task-amendment, not closing-pass"),
         ):
             with self.subTest(kind=kind, finding=finding, budget=budget):
                 self.assertEqual(
@@ -685,6 +696,28 @@ class DecisionRecordTests(unittest.TestCase):
                     ("unknown", "unknown"))
                 self.assertIn(reason, decision_record(
                     record(kind), finding, budget, task)[2])
+
+    def test_a_deferred_finding_has_the_fixed_line_first(self) -> None:
+        # #197: the first non-empty line after the finding line, exactly.
+        line = "[REV-4][optional][tests] Title"
+        for severity, text, expected in (
+            ("optional", f"{line}\n\n{DEFERRED_LINE}\n\nBody.", True),
+            ("optional", f"{line}\r\n\r\n{DEFERRED_LINE}\r\n\r\nBody.",
+             True),
+            ("optional", f"{line}\n{DEFERRED_LINE}", True),
+            ("optional", f"{line}\n \n\t\n{DEFERRED_LINE}\nBody.", True),
+            ("blocking", f"{line}\n\n{DEFERRED_LINE}\n\nBody.", False),
+            ("optional", f"{line}\n\nBody.\n\n{DEFERRED_LINE}", False),
+            ("optional", f"{line}\n\n**{DEFERRED_LINE}**\n\nBody.", False),
+            ("optional", f"{line}\n\n {DEFERRED_LINE}\n\nBody.", False),
+            ("optional", f"{line}\n\n{DEFERRED_LINE} Really.", False),
+            ("optional", f"{DEFERRED_LINE}\n\nBody.", False),
+            ("optional", line, False),
+            ("optional", "", False),
+            ("optional", None, False),
+        ):
+            with self.subTest(severity=severity, text=text):
+                self.assertIs(is_deferred(severity, text), expected)
 
     def test_only_pr_creates_issue_copy_counts_as_copied(self) -> None:
         issue = dict(number=74, title="Keep {exact} wording", body="Build.",

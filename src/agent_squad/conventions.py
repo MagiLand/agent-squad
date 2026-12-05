@@ -25,7 +25,7 @@ DECISION_RECORD = "Decision record"
 # The --kind values of a general decision.
 GENERAL_KINDS = (
     "task-approval", "task-amendment", "continuation", "budget",
-    "hold-release", "answer",
+    "hold-release", "answer", "closing-pass",
 )
 # Records, like standing instructions: they lift no gate (§7.6).
 RECORD_KINDS = ("task-approval", "hold-release")
@@ -37,6 +37,10 @@ RECORD_LINE = re.compile(
     + "|".join(RECOMMENDATIONS)
     + r")"
 )
+# The line under a deferred finding's finding line (#197): body text that
+# review post composes from a --threads entry's ``deferred`` field, not a
+# tagged line.
+DEFERRED_LINE = "Deferred by the closing pass."
 # pr create's first Task line for an issue copied without rewording.
 COPY_SENTENCE = (
     'This Task is issue #{number}, "{title}", copied without rewording.'
@@ -389,8 +393,8 @@ def record_conflict(
             if task is not None
             else "kind task-amendment requires the amended Task (--task)"
         )
-    if kind == "budget" and budget is None:
-        return "kind budget requires budget= (--budget)"
+    if kind in ("budget", "closing-pass") and budget is None:
+        return f"kind {kind} requires budget= (--budget)"
     if kind in RECORD_KINDS and budget is not None:
         return f"kind {kind} is a record and carries no budget= (--budget)"
     return None
@@ -479,6 +483,25 @@ def validate_review_body(body: str) -> list[dict[str, str]]:
     if "Merge hold" in names and not section_content(body, "Merge hold"):
         raise AgentSquadError("## Merge hold must not be empty")
     return review_findings(body)
+
+
+def is_deferred(severity: str, text: str | None) -> bool:
+    """Whether a finding's text marks it deferred by a closing pass (#197).
+
+    ``text`` is the finding's usable root comment or, while it has none, its
+    ``## Unanchored findings`` entry. The first non-empty line after the
+    finding line must be exactly the fixed line; a blocking finding is never
+    deferred.
+    """
+    if severity != "optional" or not text:
+        return False
+    # Lines end at LF, as first_line() ends the finding line; a CR before
+    # it is a line end too.
+    rest = [
+        line.removesuffix("\r") for line in text.split("\n")[1:]
+        if line.strip()
+    ]
+    return bool(rest) and rest[0] == DEFERRED_LINE
 
 
 def unanchored_text(body: str) -> dict[str, str]:
@@ -911,6 +934,10 @@ def derive(
             text = fallback.get(fid)
             if line is None and text:
                 line = parse_line(first_line(text))
+            deferred = is_deferred(
+                listed_finding["severity"],
+                comment.evidence.body if comment else text,
+            )
             replies = [
                 evidence_dict(c.evidence)
                 for c in snapshot.comments
@@ -943,6 +970,7 @@ def derive(
                     if snapshot.can_read_thread_resolution else None
                 ),
                 "unanchored": comment is None,
+                "deferred": deferred,
             }
             findings.append(finding)
             if comment is None:
@@ -997,6 +1025,17 @@ def derive(
         {k: instruction[k] for k in ("id", "author", "created_at")}
         if instruction and instruction["merge_directive"] == "record"
         and newer(instruction, latest_stop) and newer(instruction, amendment)
+        else None
+    )
+    # A closing pass lasts until a newer stop or Task amendment, the events
+    # that also cancel a standing merge instruction (#197). It is reported
+    # only: no gate, next action, or approval condition reads it.
+    closings = [d for d in decisions if d["kind"] == "closing-pass"]
+    closing = closings[-1] if closings else None
+    closing_pass = (
+        {k: closing[k] for k in ("id", "author", "created_at")}
+        if closing and newer(closing, latest_stop)
+        and newer(closing, amendment)
         else None
     )
     hold_text = section_content(latest["body"], "Merge hold") if (
@@ -1207,6 +1246,7 @@ def derive(
         "effective_task": effective_task,
         "merge_instruction": merge_instruction,
         "merge_hold": merge_hold,
+        "closing_pass": closing_pass,
         "task_body_stale": task_stale,
         "reviews": reviews,
         "current_review_unacted": (
