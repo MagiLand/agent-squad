@@ -255,15 +255,16 @@ class DecisionRecordSkillTests(unittest.TestCase):
             "decision post --as implementer --pr <PR> --finding none --kind "
             "hold-release --recommendation <value> --body <file>`, whose body "
             "file quotes the Developer's release.",
-            "Record any continuation with `decision post --finding none "
-            "--kind continuation` before launching again.",
+            "Before launching again, record the Developer's continuation as "
+            "exactly one decision, as the last paragraph of this section "
+            "says.",
             "`task-approval` and `hold-release` are records: like a standing "
             "instruction, neither lifts a stop nor settles `needs_decision`.",
         ):
             with self.subTest(rule=rule):
                 self.assertIn(rule, implementer)
         for kind in ("task-approval", "task-amendment", "continuation",
-                     "budget", "hold-release", "answer"):
+                     "budget", "hold-release", "answer", "closing-pass"):
             with self.subTest(kind=kind):
                 self.assertIn(f"- `{kind}`: ", implementer)
         for value in ("followed", "changed", "none"):
@@ -1015,8 +1016,9 @@ class ReviewPassSkillTests(unittest.TestCase):
     # Item 1 of #182, the severity block's second paragraph.
     CRITERION = (
         "A finding that an acceptance criterion of the Task is unmet or not "
-        "enforced is a substantive actionable finding and is blocking; it is "
-        "never optional. Read each criterion against the inputs that the "
+        "enforced is a substantive actionable finding and is blocking; "
+        "outside a closing pass it is never optional. Read each criterion "
+        "against the inputs that the "
         "documented operating conditions can produce, including forge "
         "errors, interruptions, reruns, and concurrent changes, and against "
         "any input the Task explicitly says must be handled. When a "
@@ -1064,9 +1066,11 @@ class ReviewPassSkillTests(unittest.TestCase):
         self,
     ) -> None:
         line = "   > " + self.CRITERION + "\n"
-        old = ("   > A finding that an acceptance criterion of the Task is "
-               "unmet or not enforced is a substantive actionable finding "
-               "and is blocking; it is never optional.\n")
+        # The sentence before #182, and the one #197 qualified.
+        olds = ("   > A finding that an acceptance criterion of the Task is "
+                "unmet or not enforced is a substantive actionable finding "
+                "and is blocking; it is never optional.\n",
+                "and is blocking; it is never optional. Read")
         spec_rule = section(
             self.spec_raw, "6. **Severity and follow-up policy [adapted]:**",
             "7. **Publish [adapted].**")
@@ -1075,7 +1079,8 @@ class ReviewPassSkillTests(unittest.TestCase):
         for name, text in (("spec", spec_rule), ("skill", skill_policy)):
             with self.subTest(source=name):
                 self.assertIn(line, text)
-                self.assertNotIn(old, text)
+                for old in olds:
+                    self.assertNotIn(old, text)
         # The whole severity block, and the review-before-merge block after
         # it, are the same byte for byte (REV-4).
         spec_blocks = quote_runs(spec_rule.encode())
@@ -1122,7 +1127,7 @@ class ReviewPassSkillTests(unittest.TestCase):
             "Look for the same defect at similar sites, such as the other "
             "forge adapter, the other read path, or the other caller, and "
             "raise one finding that names every site.",
-            "In every pass after the first, also review the fixes,",
+            "In every pass after the first, also review the fixes;",
             "Only then verify the dispositions (section 4), prove the "
             "candidates, trial-apply the suggestions, and publish them in one "
             "review. Drop a candidate that a probe disproves.",
@@ -1166,10 +1171,10 @@ class ReviewPassSkillTests(unittest.TestCase):
     ) -> None:
         review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
         self.assert_in_order((
-            "In every pass after the first, also review the fixes, in "
-            "addition to the whole PR. The previous reviewed head is the "
-            "`head` of the latest tagged review in `reviews` of "
-            "`status --json`.",
+            "In every pass after the first, also review the fixes; outside "
+            "a closing pass this is in addition to the whole PR. The previous "
+            "reviewed head is the `head` of the latest tagged review in "
+            "`reviews` of `status --json`.",
             "When that head is an ancestor of `head` (`git merge-base "
             "--is-ancestor <previous reviewed head> <head>` succeeds), apply "
             "the survey above to `git diff <previous reviewed head> <head>`.",
@@ -1198,8 +1203,9 @@ class ReviewPassSkillTests(unittest.TestCase):
         rule = section(self.spec_reviewer, "5. **Two-axis review",
                        "6. **Severity")
         self.assert_in_order((
-            "**Fix review (#182),** in addition to the whole-PR review: in "
-            "every pass after the first, the previous reviewed head is the "
+            "**Fix review (#182),** in addition to the whole-PR review "
+            "outside a closing pass: in every pass after the first, the "
+            "previous reviewed head is the "
             "`head` of the latest tagged review in `reviews` of "
             "`status --json`.",
             "When that head is an ancestor of `head`, the Reviewer applies "
@@ -1480,3 +1486,284 @@ class ForgeFailureSkillTests(unittest.TestCase):
         self.assertIn(
             "the caller follows the forge-failure rule (§12.2 rule 12, §12.3"
             " rule 13)", self.recovery)
+
+
+class ClosingPassSkillTests(unittest.TestCase):
+    """#197: the closing pass in both skills and in spec §12.2 to §12.4."""
+
+    def setUp(self) -> None:
+        self.spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        spec = flat(self.spec_raw)
+        self.reviewer_raw = packaged_skill("squad-reviewer").decode()
+        self.reviewer = flat(self.reviewer_raw)
+        self.implementer_raw = packaged_skill("squad-implementer").decode()
+        self.implementer = flat(self.implementer_raw)
+        self.spec_implementer = section(
+            spec, "### 12.2 `squad-implementer`: mandatory rules", "### 12.3")
+        self.spec_reviewer = section(
+            spec, "### 12.3 `squad-reviewer`: mandatory rules", "### 12.4")
+        self.spec_invocation = section(
+            spec, "### 12.4 Invoking the installed `code-review` skill",
+            "### 12.5")
+
+    def assert_each(self, rules: tuple[str, ...], text: str) -> None:
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
+    def test_the_reviewer_reads_the_closing_pass_first(self) -> None:
+        self.assert_each((
+            "Read `closing_pass` in `status --json`. While it is `null`, "
+            "nothing in this skill changes, except that the rules for "
+            "deferred findings already on the PR still apply after a newer "
+            "stop or Task amendment ends the closing pass.",
+            "Never raise a deferred finding again under a new ID.",
+            "Open a thread for every blocking or deferred unanchored finding "
+            "with",
+        ), section(self.reviewer, "## 3. Read the PR first", "## 4."))
+        self.assert_each((
+            "In a closing pass, verify every disposition by execution "
+            "exactly as outside one; a fix that does not hold is still NOT "
+            "FIXED.",
+            "Verify a `Deferred to #<issue>` reply on a deferred finding as "
+            "`rejection-accepted` once you have read that issue with "
+            "`agent-squad issue view --issue <issue> --json` and found it "
+            "open and stating the finding.",
+        ), section(self.reviewer, "## 4. Verify dispositions", "## 5."))
+        self.assert_each((
+            "The Reviewer reads `closing_pass` in `status --json`: while it "
+            "is `null`, nothing in rules 4 to 7 changes, except that the "
+            "rules for deferred findings already on the PR still apply after "
+            "a newer stop or Task amendment ends the closing pass;",
+            "open a thread with `thread open` for every blocking or deferred "
+            "unanchored finding,",
+            "a deferred finding is never raised again under a new ID.",
+        ), section(self.spec_reviewer, "3. **Read the PR first",
+                   "4. **Verify dispositions"))
+        self.assertIn(
+            "A `Deferred to #<issue>` reply on a deferred finding is verified "
+            "as `rejection-accepted` once the Reviewer has read the issue "
+            "with `issue view` and found it open and stating the finding "
+            "(#197).", section(self.spec_reviewer, "4. **Verify dispositions",
+                               "5. **Two-axis review"))
+
+    def test_a_closing_pass_reviews_only_the_fixes(self) -> None:
+        review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
+        self.assert_each((
+            "Supply `base` as the fixed point, or in a closing pass the "
+            "previous reviewed head (below),",
+            "When `closing_pass` in `status --json` is not `null` and the "
+            "previous reviewed head is an ancestor of `head`, this pass is a "
+            "closing pass:",
+            "Do not review the whole PR again. Run the installed "
+            "`code-review` process with the previous reviewed head as its "
+            "fixed point, so that its diff is the fixes,",
+            "A finding about a defect that the fixes introduced keeps its "
+            "normal severity, wherever it is anchored. This includes PR code "
+            "that the fixes, or a base branch merged in between, broke.",
+            "Do not search the rest of the PR, and still publish any other "
+            "finding you come across.",
+            "it stays blocking if its effect is one of the four that the "
+            "severity block names (section 6), and is otherwise `optional` "
+            "with `\"deferred\": true` (section 7). One that would be "
+            "optional anyway is an ordinary optional finding.",
+            "A failed check still prevents approval.",
+            "The summary says that the pass was a closing pass, names the "
+            "previous reviewed head, and lists each deferred finding.",
+            "When `closing_pass` is not `null` and the previous reviewed head "
+            "is not an ancestor of `head`, review the whole PR as in a first "
+            "pass, at normal severity, set `deferred` on nothing, and say so "
+            "in Evidence.",
+            "When that diff is empty, as when the previous reviewed head is "
+            "`head` because the Implementer only rejected findings, do not "
+            "run `code-review`, which stops on an empty diff. Say in "
+            "Evidence that the fix diff is empty, so that neither axis has a "
+            "changed line to review, and go on with the rest of this list. A "
+            "failed Git command is not an empty diff.",
+        ), review)
+        rule = section(self.spec_reviewer, "5. **Two-axis review",
+                       "6. **Severity")
+        self.assert_each((
+            "with `base` as the fixed point outside a closing pass and the "
+            "previous reviewed head in one (below)",
+            "**Closing pass (#197).** When `closing_pass` is not `null` and "
+            "the previous reviewed head is an ancestor of `head`, the pass "
+            "is a closing pass. The Reviewer does not review the whole PR "
+            "again:",
+            "The Reviewer does not search the rest of the PR, and still "
+            "publishes any other finding it comes across:",
+            "The summary says that the pass was a closing pass, names the "
+            "previous reviewed head, and lists each deferred finding.",
+            "sets `deferred` on nothing, and says so in Evidence.",
+        ), rule)
+        self.assertIn(
+            "It supplies the fixed point as the `base` SHA outside a closing "
+            "pass, so the skill's three-dot diff equals the reviewed scope, "
+            "and as the previous reviewed head in one, so that the diff is "
+            "the fixes (§12.3 rule 5, #197), and does not invoke it in a "
+            "closing pass whose fix diff is empty;", self.spec_invocation)
+
+    def test_deferral_and_the_hold_follow_the_severity_block(self) -> None:
+        policy_raw = section(
+            self.reviewer_raw, "## 6. Severity and follow-up policy", "## 7.")
+        spec_rule_raw = section(
+            self.spec_raw, "6. **Severity and follow-up policy [adapted]:**",
+            "7. **Publish [adapted].**")
+        # The closing-pass rule follows the block, outside every quote.
+        for text in (policy_raw, spec_rule_raw):
+            for run in quote_runs(text.encode()):
+                self.assertNotIn(b"In a closing pass", run)
+        policy = flat(policy_raw)
+        self.assert_each((
+            "In a closing pass (section 5), a finding outside the fixes that "
+            "would otherwise be blocking, including an acceptance criterion "
+            "found unmet in code the fixes did not touch, is deferred: "
+            "`optional`, with `\"deferred\": true` in its `--threads` entry.",
+            "A deferred finding always gets a follow-up issue, although the "
+            "block says not to recommend one merely because an optional "
+            "finding exists:",
+            "Outside a closing pass, apply the following rule to the whole "
+            "PR on every pass, not only the latest changes:",
+            "In a closing pass, keep each item that the latest earlier tagged "
+            "review's `## Merge hold` names and add any item the fixes bring. "
+            "Drop an item 6 whose only reason was deferred findings that are "
+            "now all verified as fixed; keep it while one of them is not, or "
+            "while another reason for item 6 remains.",
+            "On every review of a PR that has a deferred finding whose latest "
+            "verification is not `VERIFIED fixed`, in a closing pass or not, "
+            "the hold also names item 6 and lists those findings,",
+        ), policy)
+        spec_rule = flat(spec_rule_raw)
+        self.assert_each((
+            "since #197, \"it is never optional\" holds outside a closing "
+            "pass.",
+            "**Closing pass (#197).** In a closing pass (rule 5), a finding "
+            "outside the fixes that would otherwise be blocking,",
+            "A deferred finding always gets a follow-up issue, although the "
+            "block says not to recommend one merely because an optional "
+            "finding exists:",
+            "Outside a closing pass, apply the following rule to the whole PR "
+            "on every pass, not only its latest changes.",
+            "**Hold (#197).** In a closing pass the Reviewer keeps each item "
+            "that the latest earlier tagged review's hold names and adds any "
+            "item the fixes bring, but drops an item 6 whose only reason was "
+            "deferred findings that are now all verified as fixed; it keeps "
+            "that item while one of them is not, or while another reason for "
+            "item 6 remains. On every review of a PR that has a "
+            "deferred finding not verified as fixed, in a closing pass or "
+            "not, and on a review that defers a finding, the hold also names "
+            "item 6 of the review-before-merge rule and lists those findings;",
+        ), spec_rule)
+        self.assert_each((
+            "optional `deferred`, and `body`. Set `\"deferred\": true` only "
+            "on an optional finding that a closing pass defers (section 6);",
+            "Never write that line in a body yourself.",
+        ), section(self.reviewer, "## 7. Publish one review", "## 8."))
+        self.assertIn(
+            "set `deferred: true` in a `--threads` entry only on an optional "
+            "finding that a closing pass defers (rule 6),",
+            section(self.spec_reviewer, "7. **Publish", "8. **Hand off"))
+
+    def test_the_implementer_recommends_a_closing_pass_at_a_budget_stop(
+        self,
+    ) -> None:
+        stop = section(self.implementer, "## 9. Manual intervention",
+                       "## 10.")
+        self.assert_each((
+            "On a stop with `reason=budget`, the report to the Developer "
+            "gives the reviews used, the findings still open, and what the "
+            "latest review's Evidence says about new blocking findings in "
+            "the fixes. It recommends exactly one option: a closing pass "
+            "with a budget of the reviews used plus two.",
+            "1. you dispute an open finding, or an open finding needs a "
+            "Developer decision; 2. a fix needs a design change or leaves "
+            "the Task; 3. you can state why another review of the whole PR "
+            "is needed.",
+            "Record the Developer's continuation with exactly one decision "
+            "whose body file quotes the Developer: when the Developer "
+            "chooses a closing pass, `agent-squad decision post --as "
+            "implementer --pr <PR> --finding none --kind closing-pass "
+            "--budget <n> --recommendation <value> --body <file>`; otherwise "
+            "`decision post --finding none --kind continuation`. Never "
+            "record both: a `continuation` lifts the stop, after which "
+            "`closing-pass` is refused. After either, record the standing "
+            "instruction again unless the Developer said otherwise or a hold "
+            "applies.",
+        ), stop)
+        self.assertNotIn("Record any continuation with", stop)
+        self.assertIn(
+            "Open a deferred one before you reply on it or report approval, "
+            "even when `next_action` is `approved`.", self.implementer)
+        self.assertIn(
+            "never both, because a `continuation` lifts the stop and "
+            "`closing-pass` is then refused.",
+            section(self.spec_implementer, "9. **Manual-intervention guard",
+                    "10. **Handoff"))
+        self.assertIn(
+            "- `closing-pass`: the Developer continues after a budget stop "
+            "with a closing pass (section 9); `--budget <n>` is required.",
+            self.implementer)
+        rule = section(self.spec_implementer,
+                       "9. **Manual-intervention guard", "10. **Handoff")
+        self.assert_each((
+            "On a stop with `reason=budget` (#197), the report to the "
+            "Developer gives the reviews used, the findings still open, and "
+            "what the latest review's Evidence says about new blocking "
+            "findings in the fixes, and recommends exactly one option: a "
+            "closing pass with a budget of the reviews used plus two,",
+            "`decision post --finding none --kind closing-pass --budget <n> "
+            "--recommendation <value>`",
+        ), rule)
+        self.assertIn(
+            "`answer`, or `closing-pass`, the last when the Developer "
+            "continues after a budget stop with a closing pass, with "
+            "`--budget` required (#197).",
+            section(self.spec_implementer, "7. **Needs-human",
+                    "8. **Approval"))
+
+    def test_the_implementer_tracks_every_deferred_finding(self) -> None:
+        optional = section(self.implementer_raw,
+                           "## 6. Non-blocking and optional findings",
+                           "## 7.")
+        for run in quote_runs(optional.encode()):
+            self.assertNotIn(b"Deferred findings", run)
+        self.assertIn(
+            "   > Do not automatically create a follow-up issue for an "
+            "optional finding.", optional)
+        self.assert_each((
+            "Deferred findings are the exception to \"Do not automatically "
+            "create a follow-up issue for an optional finding\".",
+            "file a follow-up issue with `agent-squad issue create --as "
+            "implementer --title <text> --body <file> --from-issue <N> "
+            "--from-pr <PR>` and reply `agent-squad thread reply --as "
+            "implementer --pr <PR> --finding REV-<n> --disposition rejected "
+            "--deferred-to <issue> --body <file>`. Related findings may "
+            "share one issue. Do not fix a deferred finding in this PR on "
+            "your own initiative.",
+            "when a follow-up issue was already filed for it, note on that "
+            "issue with `agent-squad issue comment` that the PR fixed it.",
+        ), flat(optional))
+        self.assertIn(
+            "it also refuses a rejection without `--deferred-to <issue>`, "
+            "`--not-pursued` included;",
+            section(self.implementer, "## 5. Consume feedback", "## 6."))
+        approval = section(self.implementer, "## 8. Approval", "## 9.")
+        self.assert_each((
+            "When you apply this rule, treat a deferred finding whose latest "
+            "verification is not `VERIFIED fixed` as item 6.",
+            "each deferred finding with its ID, title, and follow-up issue, "
+            "any hold's item and reason,",
+            "each deferred finding with its ID, title, and follow-up issue, "
+            "and every issue you filed",
+        ), approval)
+        self.assert_each((
+            "**Deferred findings (#197).** The block stays verbatim;",
+            "treating a deferred finding that is not verified as fixed as "
+            "item 6 (#197);",
+            "each deferred finding with its ID, title, and follow-up issue, "
+            "any hold's item and reason,",
+            "It names each deferred finding with its ID, title, and "
+            "follow-up issue (#197).",
+            "which refuses a rejection of a deferred finding without "
+            "`--deferred-to` (#197);",
+        ), self.spec_implementer)

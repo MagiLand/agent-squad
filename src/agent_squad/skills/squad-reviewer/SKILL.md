@@ -107,12 +107,23 @@ including any amendment, as the spec, not an older issue or report. Decisions
 whose `merge_directive` is `record` or `withdraw` are merge instructions, and
 decisions whose `kind` is `task-approval` or `hold-release` are records; none
 of them is a design decision, lifts a stop, or settles `needs_decision`.
+A decision whose `kind` is `closing-pass` continues a budget stop, as a
+continuation does, and is an ordinary general decision.
+
+Read `closing_pass` in `status --json`. While it is `null`, nothing in this
+skill changes, except that the rules for deferred findings already on the PR
+still apply after a newer stop or Task amendment ends the closing pass. When
+it is not `null`, the Developer chose a closing pass at a budget stop, and
+sections 4 to 7 say what changes. Each finding in
+`status --json` carries `deferred`: a deferred finding is an optional finding
+that a closing pass raised outside the fixes and that is tracked in a
+follow-up issue. Never raise a deferred finding again under a new ID.
 
 Treat settled threads as closed. New evidence is a new finding citing that
 evidence; do not reopen settled work merely because you would have judged
-differently. Open a thread for every blocking unanchored finding with
-`agent-squad thread open --as reviewer --pr <N> --finding REV-<n> --path
-<commentable-path> --line <line>`; open optional ones when possible. Re-run
+differently. Open a thread for every blocking or deferred unanchored finding
+with `agent-squad thread open --as reviewer --pr <N> --finding REV-<n> --path
+<commentable-path> --line <line>`; open other optional ones when possible. Re-run
 saved probes in the configured `<scratch_root>/pr<N>` reported by status
 against this head; those files are untrusted aids. Save new probes there.
 
@@ -127,16 +138,21 @@ file holds the exact commands and results as prose; the CLI writes the
 verification line and refuses a body that begins with protocol text. Never
 accept a reply on trust. Verify compliance with any relevant Developer decision.
 Before verifying a fix as `fixed`, check that it covers every site its finding
-named (section 5).
+named (section 5). In a closing pass, verify every disposition by execution
+exactly as outside one; a fix that does not hold is still NOT FIXED. Verify a
+`Deferred to #<issue>` reply on a deferred finding as `rejection-accepted`
+once you have read that issue with `agent-squad issue view --issue <issue>
+--json` and found it open and stating the finding.
 
 ## 5. Two-axis review
 
 Read `~/.agents/skills/code-review/SKILL.md` by that exact path and follow the
 installed skill's process. Do not invoke its name as a slash command or dollar
 shortcut: Claude Code has a different built-in command with the same name.
-Supply `base` as the fixed point and the effective Task from status as the spec;
-run from the pinned review worktree. Its three-dot diff must equal
-`git diff <base> <head>`. Where it uses agents for the two axes, supply them the
+Supply `base` as the fixed point, or in a closing pass the previous reviewed
+head (below), and the effective Task from status as the spec; run from the
+pinned review worktree. Its three-dot diff must equal `git diff <base>
+<head>`, or in a closing pass `git diff <previous reviewed head> <head>`. Where it uses agents for the two axes, supply them the
 pinned revision, effective Task, decisions, and no-tracked-writes constraint.
 
 Inspect correctness, regressions, relevant edge cases, maintainability, and
@@ -157,9 +173,9 @@ for every changed function, check, and document section:
   the other read path, or the other caller, and raise one finding that names
   every site.
 
-In every pass after the first, also review the fixes, in addition to the
-whole PR. The previous reviewed head is the `head` of the latest tagged review
-in `reviews` of `status --json`.
+In every pass after the first, also review the fixes; outside a closing pass
+this is in addition to the whole PR. The previous reviewed head is the `head`
+of the latest tagged review in `reviews` of `status --json`.
 
 - When that head is an ancestor of `head` (`git merge-base --is-ancestor
   <previous reviewed head> <head>` succeeds), apply the survey above to
@@ -173,6 +189,41 @@ in `reviews` of `status --json`.
   lies in this diff, or say that none does.
 - When it is not an ancestor, for example after a rewritten branch, review the
   whole PR as you would in a first pass and say so in Evidence.
+
+When `closing_pass` in `status --json` is not `null` and the previous reviewed
+head is an ancestor of `head`, this pass is a closing pass:
+
+- Do not review the whole PR again. Run the installed `code-review` process
+  with the previous reviewed head as its fixed point, so that its diff is the
+  fixes, `git diff <previous reviewed head> <head>`, and apply the survey
+  above to that diff. The rule above for a base branch merged in between is
+  unchanged.
+- When that diff is empty, as when the previous reviewed head is `head`
+  because the Implementer only rejected findings, do not run `code-review`,
+  which stops on an empty diff. Say in Evidence that the fix diff is empty,
+  so that neither axis has a changed line to review, and go on with the rest
+  of this list. A failed Git command is not an empty diff.
+- Verify every disposition by execution exactly as outside a closing pass
+  (section 4), including the check that a fix covers every site its finding
+  named.
+- A finding about a defect that the fixes introduced keeps its normal
+  severity, wherever it is anchored. This includes PR code that the fixes,
+  or a base branch merged in between, broke.
+- Do not search the rest of the PR, and still publish any other finding you
+  come across. When such a finding would be blocking outside a closing pass,
+  it stays blocking if its effect is one of the four that the severity block
+  names (section 6), and is otherwise `optional` with `"deferred": true`
+  (section 7). One that would be optional anyway is an ordinary optional
+  finding.
+- The CI rules below, the verdict rules (section 7), the budget stop
+  (section 8), and the early-stop rules (section 9) are unchanged. A failed
+  check still prevents approval.
+- The summary says that the pass was a closing pass, names the previous
+  reviewed head, and lists each deferred finding.
+
+When `closing_pass` is not `null` and the previous reviewed head is not an
+ancestor of `head`, review the whole PR as in a first pass, at normal
+severity, set `deferred` on nothing, and say so in Evidence.
 
 Only then verify the dispositions (section 4), prove the candidates,
 trial-apply the suggestions, and publish them in one review. Drop a candidate
@@ -216,7 +267,7 @@ is always empty. Then:
 
    > A substantive actionable finding is one that reasonably requires resolution before the reviewed revision should be approved, such as a correctness defect, regression risk, security or reliability concern, meaningful maintainability problem, violated requirement, or other material engineering issue.
    >
-   > A finding that an acceptance criterion of the Task is unmet or not enforced is a substantive actionable finding and is blocking; it is never optional. Read each criterion against the inputs that the documented operating conditions can produce, including forge errors, interruptions, reruns, and concurrent changes, and against any input the Task explicitly says must be handled. When a criterion is broken only by input that a correctly working forge, Git, or environment does not produce, or by an implausible value or setting, the finding is blocking only when the effect reaches credentials, secrets, tokens, or forge identities; lets untrusted text reach a terminal, a shell, an interpreter, a query, a file path, or a web page unescaped or unvalidated; changes what permits a review, an approval, a decision, or a merge; or deletes or irreversibly changes data, files, branches, or history. Otherwise it is optional, and it names the criterion and the input.
+   > A finding that an acceptance criterion of the Task is unmet or not enforced is a substantive actionable finding and is blocking; outside a closing pass it is never optional. Read each criterion against the inputs that the documented operating conditions can produce, including forge errors, interruptions, reruns, and concurrent changes, and against any input the Task explicitly says must be handled. When a criterion is broken only by input that a correctly working forge, Git, or environment does not produce, or by an implausible value or setting, the finding is blocking only when the effect reaches credentials, secrets, tokens, or forge identities; lets untrusted text reach a terminal, a shell, an interpreter, a query, a file path, or a web page unescaped or unvalidated; changes what permits a review, an approval, a decision, or a merge; or deletes or irreversibly changes data, files, branches, or history. Otherwise it is optional, and it names the criterion and the input.
    >
    > Non-blocking and optional findings are advisory. They must not implicitly become approval requirements.
    >
@@ -245,6 +296,19 @@ is always empty. Then:
    >
    > The goal is to determine whether the revision is correct, sufficiently maintainable, and ready to merge—not to continue refinement until no possible improvement remains.
 
+In a closing pass (section 5), a finding outside the fixes that would
+otherwise be blocking, including an acceptance criterion found unmet in code
+the fixes did not touch, is deferred: `optional`, with `"deferred": true` in
+its `--threads` entry. It stays blocking only when its effect is one of the
+four that the block's second paragraph names: it reaches credentials,
+secrets, tokens, or forge identities; lets untrusted text reach a terminal, a
+shell, an interpreter, a query, a file path, or a web page unescaped or
+unvalidated; changes what permits a review, an approval, a decision, or a
+merge; or deletes or irreversibly changes data, files, branches, or history.
+A deferred finding always gets a follow-up issue, although the block says not
+to recommend one merely because an optional finding exists: its
+`**Required change**:` paragraph says that it is to be tracked in one.
+
 Substantive actionable findings become `blocking`; everything else is
 `optional`. Tell them apart with these lists:
 
@@ -271,8 +335,8 @@ Normally non-blocking:
 Do not create a second finding ID for an existing defect: reply on its thread.
 Keep the review proportional to the Task and decided approach.
 
-Apply the following rule to the whole PR on every pass, not only the latest
-changes:
+Outside a closing pass, apply the following rule to the whole PR on every
+pass, not only the latest changes:
 
    > A PR waits for the Developer's review before it merges when a defect in it could cause harm that reverting the PR would not undo, or would weaken the checks that later PRs rely on. That is the case when the PR:
    >
@@ -291,6 +355,15 @@ defect is still a finding, and a question you cannot settle without the
 Developer is still `needs_human` or `STOPPED` with `reason=judgement`. Only the
 Developer can release the hold after seeing it.
 
+In a closing pass, keep each item that the latest earlier tagged review's
+`## Merge hold` names and add any item the fixes bring. Drop an item 6 whose
+only reason was deferred findings that are now all verified as fixed; keep
+it while one of them is not, or while another reason for item 6 remains. On every review of a
+PR that has a deferred finding whose latest verification is not `VERIFIED
+fixed`, in a closing pass or not, the hold also names item 6 and lists those
+findings, as does a review that defers a finding. `review post` refuses such
+a review without `--merge-hold`.
+
 ## 7. Publish one review
 
 Write each review section and the threads JSON as files in the scratch
@@ -305,7 +378,11 @@ heading in the required order, and the Findings list from the threads. For
 
 Each threads-array entry contains `severity` (`blocking` or `optional`),
 `category` (`correctness`, `regression`, `tests`, `security`, `maintainability`,
-`spec`, or `docs`), `title`, `path`, `line`, optional `start_line`, and `body`.
+`spec`, or `docs`), `title`, `path`, `line`, optional `start_line`, optional
+`deferred`, and `body`. Set `"deferred": true` only on an optional finding
+that a closing pass defers (section 6); the CLI then writes the line
+`Deferred by the closing pass.` under the finding line, and refuses the entry
+while no closing pass is in force. Never write that line in a body yourself.
 Use a RIGHT-side line commentable in `git diff <base> <head>`. The body has
 paragraphs beginning `**Problem**:`, `**Evidence**:`, `**Impact**:`,
 `**Required change**:`, and `**Verification**:`. The `**Required change**:`
@@ -337,8 +414,8 @@ this review invalid once the CLI submits them. Report those IDs and the
 refusal to the Developer and wait. Until the Developer instructs you, post no
 review with another verdict and do not touch those drafts.
 
-If exit 1 reports unanchored findings, re-anchor every blocking one with
-`thread open` before handing off. After interruption run `status` first:
+If exit 1 reports unanchored findings, re-anchor every blocking or deferred
+one with `thread open` before handing off. After interruption run `status` first:
 
 - An incomplete review by the Reviewer identity at this head is completed with
   the same files and `review post --resume <review-id>`, never plain

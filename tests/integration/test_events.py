@@ -481,7 +481,7 @@ class OutcomeTests:
         """The latest event's outcome, checking its command and exit."""
         event = read_events(self.store)[-1]
         self.assertEqual(list(event), list(FIELDS))
-        self.assertEqual(event["schema_version"], 2)
+        self.assertEqual(event["schema_version"], 3)
         self.assertEqual(
             (event["group"], event["command"], event["exit_code"]),
             (group, command, exit_code),
@@ -526,6 +526,7 @@ class OutcomeTests:
             "pass": 1, "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
+            "closing_pass": False, "deferred": 0,
         })
         for fid, options, expected in (
             ("REV-1", {"disposition": "rejected"},
@@ -604,6 +605,7 @@ class OutcomeTests:
             "pass": 2, "resumed": False, "diff_lines": 4,
             "diff_lines_since_previous": 4,
             "findings_on_changed_lines": 2,
+            "closing_pass": False, "deferred": 0,
         })
 
     def test_an_equal_or_unrelated_previous_head(self) -> None:
@@ -614,6 +616,7 @@ class OutcomeTests:
             "verdict": "approved", "blocking": 0, "optional": 0, "pass": 2,
             "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
+            "closing_pass": False, "deferred": 0,
         })
         # A rewritten branch: the reviewed head is no longer an ancestor.
         f.git("reset", "--hard", f.base, cwd=f.worktree)
@@ -626,6 +629,7 @@ class OutcomeTests:
             "pass": 3, "resumed": False, "diff_lines": 1,
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
+            "closing_pass": False, "deferred": 0,
         })
 
     def test_a_binary_file_counts_zero(self) -> None:
@@ -657,6 +661,7 @@ class OutcomeTests:
             "verdict": "changes_requested", "blocking": 1, "optional": 0,
             "pass": 2, "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 2, "findings_on_changed_lines": 1,
+            "closing_pass": False, "deferred": 0,
         }
         self.assertEqual(self.last("review", "post", 1), expected)
         f.settings(fail_roots=[])
@@ -989,7 +994,7 @@ class OutcomeTests:
         # its findings by severity, not the run's inputs, as when the
         # review is edited between the run's reads (REV-18).
         f = self.f
-        state = {"findings": [], "reviews": [{
+        state = {"findings": [], "closing_pass": None, "reviews": [{
             "id": 7, "head": self.head, "verdict": "needs_human",
             "findings": [
                 {"finding": "REV-1", "severity": "optional", "title": "A"},
@@ -1069,6 +1074,7 @@ class OutcomeTests:
             "verdict": "changes_requested", "blocking": 1, "optional": 0,
             "pass": 2, "resumed": True, "diff_lines": 2,
             "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
+            "closing_pass": False, "deferred": 0,
         }
         # Resumed with changed line 3: the published root's anchor counts
         # (REV-2) when the reads succeed, and the outcome is null when the

@@ -528,6 +528,18 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                     "Current review awaiting Implementer action:"
                     f' {review["id"]} {review["verdict"]} at {review["head"]}'
                 )
+            if result["closing_pass"]:
+                closing = result["closing_pass"]
+                print(
+                    "Closing pass in force: decision"
+                    f' {closing["id"]} by {one_line(closing["author"])} at'
+                    f' {one_line(closing["created_at"])}'
+                )
+            deferred = [
+                f["finding"] for f in result["findings"] if f["deferred"]
+            ]
+            if deferred:
+                print("Deferred findings: " + ", ".join(deferred))
             print(json.dumps(result, indent=2, default=json_default))
         elif args.group == "doctor":
             for d in result["diagnostics"]:
