@@ -369,6 +369,13 @@ class ClosingPassTests(unittest.TestCase):
             ({**finding("optional"), "body": "`Deferred by the closing"
               " pass. Really.`\n\n" + FINDING_BODY},
              "must not open with the line"),
+            ({**deferred(), "body": "*\u00a0" + DEFERRED_LINE + "\n\n"
+              + FINDING_BODY}, "must not open with the line"),
+            # A body-first review copies the body under its last section.
+            ({**deferred(), "body": FINDING_BODY + "\n\n## Merge hold\n\nX"},
+             "without a level-2 heading or an unclosed code fence"),
+            ({**finding(), "body": FINDING_BODY + "\n\n```\nopen"},
+             "without a level-2 heading or an unclosed code fence"),
         ):
             with self.subTest(entry=entry):
                 self.refused(

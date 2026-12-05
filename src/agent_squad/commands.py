@@ -984,11 +984,23 @@ def load_threads(value: object) -> list[FindingInput]:
                 " a blocking entry"
             )
         # Only the deferred field writes the fixed line (#197). The body is
-        # checked as root() writes it, without its surrounding whitespace.
-        if opens_with(item["body"].strip(), DEFERRED_LINE):
+        # checked as root() writes it, without its surrounding whitespace,
+        # and any whitespace mixed with the leading markers is ignored.
+        if re.sub(
+            r"^[\s*_`]+", "", first_line(item["body"].strip())
+        ).startswith(DEFERRED_LINE):
             raise AgentSquadError(
                 "thread body must not open with the line"
                 f' "{DEFERRED_LINE}"; set "deferred": true instead'
+            )
+        # A body-first review copies each root under its last section,
+        # ## Unanchored findings, so a heading or an open fence in a body
+        # would end that section or hide the next entry's fences (#197).
+        text = item["body"].strip()
+        if [h[0] for h in headings(f"{text}\n\n## End\n")] != ["End"]:
+            raise AgentSquadError(
+                "thread body must hold text without a level-2 heading or an"
+                " unclosed code fence"
             )
         render_line(
             "finding",
