@@ -121,7 +121,7 @@ class StoreTests(unittest.TestCase):
                 r"^\| `([a-z_]+)` \| (.*) \|$", documented_section("Fields"),
                 re.MULTILINE)
         }
-        self.assertIn("schema version 2", text)
+        self.assertIn("schema version 3", text)
         groups = events.subcommands(parser())
         self.assertEqual(rows["group"], list(groups))
         roles = {
