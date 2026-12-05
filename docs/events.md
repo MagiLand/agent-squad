@@ -243,6 +243,14 @@ outcome.
   for the diff algorithm, the indent heuristic, and the submodule format.
   This separates findings in fix code from findings in code an earlier
   pass could have reviewed.
+- **Closing pass and deferred findings.** `closing_pass` is `true` when the
+  read that decides reports a closing pass in force, that is, a
+  `closing-pass` decision with no newer `STOPPED` or Task amendment
+  (#197). It says which rules the Reviewer was asked to apply, not what it
+  reviewed: a pass in a closing pass whose previous reviewed head is not an
+  ancestor of `head` reviews the whole PR and still records `true`.
+  `deferred` counts this review's findings that the same read reports as
+  deferred; they are optional, so `optional` counts them too.
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head

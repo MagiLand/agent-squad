@@ -171,9 +171,9 @@ for every changed function, check, and document section:
   the other read path, or the other caller, and raise one finding that names
   every site.
 
-Outside a closing pass, in every pass after the first, also review the fixes,
-in addition to the whole PR. The previous reviewed head is the `head` of the
-latest tagged review in `reviews` of `status --json`.
+In every pass after the first, also review the fixes; outside a closing pass
+this is in addition to the whole PR. The previous reviewed head is the `head`
+of the latest tagged review in `reviews` of `status --json`.
 
 - When that head is an ancestor of `head` (`git merge-base --is-ancestor
   <previous reviewed head> <head>` succeeds), apply the survey above to

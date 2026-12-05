@@ -1126,8 +1126,7 @@ class ReviewPassSkillTests(unittest.TestCase):
             "Look for the same defect at similar sites, such as the other "
             "forge adapter, the other read path, or the other caller, and "
             "raise one finding that names every site.",
-            "Outside a closing pass, in every pass after the first, also "
-            "review the fixes,",
+            "In every pass after the first, also review the fixes;",
             "Only then verify the dispositions (section 4), prove the "
             "candidates, trial-apply the suggestions, and publish them in one "
             "review. Drop a candidate that a probe disproves.",
@@ -1171,8 +1170,8 @@ class ReviewPassSkillTests(unittest.TestCase):
     ) -> None:
         review = section(self.reviewer, "## 5. Two-axis review", "## 6.")
         self.assert_in_order((
-            "Outside a closing pass, in every pass after the first, also "
-            "review the fixes, in addition to the whole PR. The previous "
+            "In every pass after the first, also review the fixes; outside "
+            "a closing pass this is in addition to the whole PR. The previous "
             "reviewed head is the `head` of the latest tagged review in "
             "`reviews` of `status --json`.",
             "When that head is an ancestor of `head` (`git merge-base "

@@ -410,9 +410,10 @@ decision (`--finding none`) names its kind with `--kind`:
 
 The CLI writes both values into a `Decision record` line after the header and
 refuses a body file that begins with one. It refuses a kind that contradicts
-the PR: `continuation` unless the PR is stopped, `budget` and `answer` while
-it is stopped, `hold-release` unless the latest tagged review carries a merge
-hold. `task-approval` and `hold-release` are records: like a standing
+the PR: `continuation` unless the PR is stopped, `closing-pass` unless the
+PR is stopped and its latest `STOPPED` has `reason=budget`, `budget` and
+`answer` while it is stopped, `hold-release` unless the latest tagged review
+carries a merge hold. `task-approval` and `hold-release` are records: like a standing
 instruction, neither lifts a stop nor settles `needs_decision`.
 
 On `needs_human`, or before a `needs-human` disposition, relay the required
@@ -424,7 +425,8 @@ seek another review. A finding-specific needs-human gate needs a newer
 decision naming it. Do not invent a decision or extend the review budget
 yourself. An authorized extension uses `--budget <n>` greater than the
 reviews already used, with `--kind budget`, or `--kind continuation` when it
-continues a stopped PR.
+continues a stopped PR, or `--kind closing-pass` when the Developer continues
+a budget stop with a closing pass (section 9).
 
 When the Developer changes the Task, write the complete amended `## Task`
 section and run `agent-squad decision post --as implementer --pr <PR>
