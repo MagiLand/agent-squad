@@ -420,11 +420,13 @@ class ClosingPassTests(unittest.TestCase):
         self.budget_stop(f)
         self.closing_pass(f, 5)
         self.settle(f, "REV-3")
-        # A fence left open, a heading, a fenced quotation of the first
-        # finding's line, and prose after it stay in their entries (REV-1
-        # of PR #204).
-        first = {**deferred("First", line=1),
-                 "body": FINDING_BODY + "\n\n```\nleft open"}
+        # A fence left open, a heading, fenced quotations of finding lines,
+        # and prose after them stay in their entries (REV-1 of PR #204).
+        # An earlier review's finding line, quoted, is not an entry start.
+        earlier = self.finding_of(f.status(), "REV-1")["root"]["body"]
+        first = {**deferred("First", line=1), "body": (
+            FINDING_BODY + "\n\n```text\n" + earlier.partition("\n")[0]
+            + "\n```\n\nProse after the quotation.\n\n```\nleft open")}
         second = {**deferred("Second", line=2), "body": (
             FINDING_BODY + "\n\n## Merge hold\n\nNot a section.\n\n"
             "```text\n" + root_text("REV-4", first).partition("\n")[0]
@@ -527,11 +529,16 @@ class ClosingPassTests(unittest.TestCase):
         self.budget_stop(f)
         self.closing_pass(f, 5)
         self.settle(f, "REV-3")
-        plain = finding("optional", "Plain", line=1)
+        # A ## Merge hold heading inside an entry is not the review's hold
+        # (REV-1 of PR #204).
+        plain = {**finding("optional", "Plain", line=1),
+                 "body": FINDING_BODY + "\n\n## Merge hold\n\nItem 6: no."}
         f.settings(reject_batch=True, fail_roots=["REV-4"])
         f.review("approved", [plain], expected=1)
         f.settings(fail_roots=[])
-        ident = f.status()["reviews"][-1]["id"]
+        state = f.status()
+        ident = state["reviews"][-1]["id"]
+        self.assertIsNone(state["merge_hold"])
         self.refused(
             f, lambda code: f.review(
                 "approved", [{**plain, "deferred": True}], resume=ident,
