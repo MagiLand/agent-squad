@@ -632,14 +632,27 @@ def allocate_id(snapshot: Snapshot) -> int:
                 value = section(
                     review.evidence.body, name, FALLBACK
                 ) or ""
-                for text in value.splitlines():
-                    match = (
-                        LIST_PATTERN
-                        if name == "Findings"
-                        else PATTERNS["finding"]
-                    ).fullmatch(text)
-                    if match:
-                        maximum = max(maximum, int(match["finding"][4:]))
+                content = value.partition("\n")[2].lstrip()
+                first = FIRST_MARKER.match(content)
+                if name != "Findings" and first is not None:
+                    # A marked section names its findings in its markers;
+                    # a finding line quoted in an entry is text (#197).
+                    found = [
+                        mark[1] for mark in
+                        entry_marker(first[1]).finditer(content)
+                        if mark[1] is not None
+                    ]
+                else:
+                    found = [
+                        match["finding"] for text in value.splitlines()
+                        if (match := (
+                            LIST_PATTERN
+                            if name == "Findings"
+                            else PATTERNS["finding"]
+                        ).fullmatch(text))
+                    ]
+                for fid in found:
+                    maximum = max(maximum, int(fid[4:]))
         except AgentSquadError:
             continue
     return maximum + 1

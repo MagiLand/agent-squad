@@ -444,6 +444,51 @@ class ClosingPassTests(unittest.TestCase):
         self.assertEqual([x["root"]["body"] for x in state["findings"]],
                          [roots["REV-1"], roots["REV-2"]])
 
+    def test_recovered_roots_match_their_entries(self) -> None:
+        self.each_fake(self.check_recovery)
+
+    def check_recovery(self, f: ForgeFixture) -> None:
+        # Carriage returns before a line feed, which the forge adapters
+        # read as one line feed, never make a recovered root differ from
+        # its entry; a quoted finding line reserves no ID (REV-1 of
+        # PR #204).
+        first = {**finding(line=1), "body": (
+            FINDING_BODY + "\r\n\r\nOne.\r\r\nTwo.\r\r\r\n\r\n## Example"
+            "\n\n[REV-199][optional][tests] Quoted\n\nThree.")}
+        second = {**finding("optional", "Second", line=2), "body": (
+            FINDING_BODY + "\n\nFour.\r\r\nFive.")}
+        entries = [first, second]
+        f.settings(reject_batch=True, fail_roots=["REV-1", "REV-2"])
+        f.review("changes_requested", entries, expected=1)
+        f.settings(fail_roots=[])
+        expected = {
+            "REV-1": "[REV-1][blocking][tests] Fixture finding\n\n"
+            + FINDING_BODY + "\n\nOne.\nTwo.\n\n## Example\n\n"
+            "[REV-199][optional][tests] Quoted\n\nThree.",
+            "REV-2": "[REV-2][optional][tests] Second\n\n"
+            + FINDING_BODY + "\n\nFour.\nFive.",
+        }
+        state = f.status()
+        self.assertEqual(
+            {x["finding"]: x["unanchored_body"] for x in state["findings"]},
+            expected)
+        f.cli("thread", "open", "--as", "implementer", "--pr", "1",
+              "--finding", "REV-1", "--path", "example.py", "--line", "1")
+        f.review("changes_requested", entries,
+                 resume=state["reviews"][-1]["id"])
+        state = f.status()
+        self.assertEqual(
+            {x["finding"]: x["root"]["body"] for x in state["findings"]},
+            expected)
+        self.assertNotIn("unauthorized", json.dumps(state["diagnostics"]))
+        fixed = f.push("value = 10\nsecond = 2\nthird = 3\n")
+        f.reply("REV-1", "Fixed.", disposition="fixed", sha=fixed)
+        f.reply("REV-2", "Polish.", disposition="rejected", not_pursued=True)
+        f.review("changes_requested", [finding(line=2)])
+        self.assertEqual(
+            [x["finding"] for x in f.status()["findings"]],
+            ["REV-1", "REV-2", "REV-3"])
+
     def test_a_body_first_deferred_finding_keeps_its_line(self) -> None:
         self.each_fake(self.check_body_first)
 

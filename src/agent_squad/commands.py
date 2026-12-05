@@ -950,8 +950,13 @@ class FindingInput:
 
     def root(self, fid: str) -> str:
         """The finding line, the fixed line of a deferred finding (#197),
-        and the body, each followed by one blank line but the last."""
-        return (
+        and the body, each followed by one blank line but the last.
+
+        Carriage returns before a line feed become that line feed, as the
+        forge adapters read ``\\r\\n``, so a root copied from the review's
+        ``## Unanchored findings`` entry reads back unchanged (#197).
+        """
+        text = (
             render_line(
                 "finding",
                 finding=fid,
@@ -963,6 +968,7 @@ class FindingInput:
             + (DEFERRED_LINE + "\n\n" if self.deferred else "")
             + self.body.strip()
         )
+        return re.sub(r"\r+\n", "\n", text)
 
 
 def load_threads(value: object) -> list[FindingInput]:
