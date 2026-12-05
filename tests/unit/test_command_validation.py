@@ -122,39 +122,20 @@ class CommandValidationTests(unittest.TestCase):
                             "body": body + finding()["body"],
                         }])
 
-    def test_a_thread_body_holds_no_heading_or_open_fence(self) -> None:
-        # A body-first review copies each root under ## Unanchored findings,
-        # so the body must not end that section (REV-1 of PR #204).
-        accepted = (
-            "```text\n## Not a heading\n```\n\n",
-            "### A level-3 heading\n\n",
-            "##Not a heading\n\n",
-            "~~~\n## Fenced\n~~~\n\n",
-        )
-        for body in accepted:
-            with self.subTest(accepted=body):
-                load_threads([{**finding(), "body": body + finding()["body"]}])
-        refused = (
-            "## Additional context\n\n",
-            finding()["body"] + "\n\n## Merge hold\n\nNot one.",
+    def test_a_thread_body_may_hold_headings_and_open_fences(self) -> None:
+        # Ordinary Markdown stays accepted; the review parser keeps it inside
+        # ## Unanchored findings (REV-1 of PR #204).
+        for body in (
+            "## Technical detail\n\n",
             "```python\nvalue = 1\n\n",
-            finding()["body"] + "\n\n~~~\nopen",
-        )
-        for body in refused:
-            for severity, deferred in (("blocking", False),
-                                       ("optional", True)):
-                with self.subTest(refused=body, severity=severity):
-                    with self.assertRaisesRegex(
-                        AgentSquadError,
-                        "thread body must hold text without a level-2"
-                        " heading or an unclosed code fence",
-                    ):
-                        load_threads([{
-                            **finding(severity), "deferred": deferred,
-                            "body": (body if body.startswith(
-                                finding()["body"]) else
-                                body + finding()["body"]),
-                        }])
+            "~~~\n## Fenced\n~~~\n\n",
+        ):
+            for item in (finding(), {**finding("optional"), "deferred": True}):
+                with self.subTest(body=body, deferred="deferred" in item):
+                    loaded, = load_threads([
+                        {**item, "body": body + finding()["body"]}])
+                    self.assertTrue(loaded.root("REV-1").endswith(
+                        body + finding()["body"]))
 
     def test_positive_argument_is_canonical_decimal(self) -> None:
         self.assertEqual(positive_argument("12"), 12)

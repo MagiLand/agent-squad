@@ -31,6 +31,7 @@ from agent_squad.conventions import (  # noqa: E402
     review_findings,
     section,
     task_from_issue,
+    unanchored_text,
     validate_pr_body,
     validate_review_body,
     validate_section,
@@ -696,6 +697,41 @@ class DecisionRecordTests(unittest.TestCase):
                     ("unknown", "unknown"))
                 self.assertIn(reason, decision_record(
                     record(kind), finding, budget, task)[2])
+
+    def test_unanchored_findings_runs_to_the_end_of_a_review(self) -> None:
+        # REV-1 of PR #204: headings and fences inside the last section
+        # are entry text, never sections or entry starts.
+        first = "[REV-1][optional][spec] First"
+        second = "[REV-2][blocking][spec] Second"
+        entries = (
+            first + "\n\nBody.\n\n```\nleft open",
+            second + "\n\n## Merge hold\n\nNot one.\n\n```text\n"
+            + first + "\n```\n\nAfter.\n\n## Summary\n\nStill text.",
+        )
+        body = (
+            "## Summary\n\nS.\n\n## Verified dispositions\n\nnone\n\n"
+            "## Findings\n\nREV-1 [optional] First\n"
+            "REV-2 [blocking] Second\n\n## Unanchored findings\n\n"
+            + "\n\n".join(entries) + "\n"
+        )
+        self.assertEqual(
+            [f["finding"] for f in validate_review_body(body)],
+            ["REV-1", "REV-2"])
+        self.assertIsNone(section(body, "Merge hold", "Unanchored findings"))
+        self.assertEqual(unanchored_text(body),
+                         {"REV-1": entries[0], "REV-2": entries[1]})
+        # A repeated entry outside a fence is still malformed, and a finding
+        # line of a finding the list does not name is entry text.
+        with self.assertRaisesRegex(AgentSquadError, "duplicate Unanchored"):
+            unanchored_text(body + "\n" + first + "\n\nAgain.\n")
+        other = body + "\n[REV-9][optional][spec] Other\n"
+        self.assertEqual(unanchored_text(other)["REV-2"],
+                         entries[1] + "\n\n[REV-9][optional][spec] Other")
+        # Before that section the formal sections are validated as before.
+        with self.assertRaisesRegex(AgentSquadError, "out of order"):
+            validate_review_body(body.replace(
+                "## Unanchored findings", "## Unknown\n\nX.\n\n"
+                "## Unanchored findings"))
 
     def test_a_deferred_finding_has_the_fixed_line_first(self) -> None:
         # #197: the first non-empty line after the finding line, exactly.

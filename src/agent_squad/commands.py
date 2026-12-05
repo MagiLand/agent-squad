@@ -23,6 +23,7 @@ from .anchors import (
 from .conventions import (
     DECISION_RECORD,
     DEFERRED_LINE,
+    FALLBACK,
     GENERAL_KINDS,
     MERGE_INSTRUCTION,
     MERGE_WITHDRAWAL,
@@ -993,15 +994,6 @@ def load_threads(value: object) -> list[FindingInput]:
                 "thread body must not open with the line"
                 f' "{DEFERRED_LINE}"; set "deferred": true instead'
             )
-        # A body-first review copies each root under its last section,
-        # ## Unanchored findings, so a heading or an open fence in a body
-        # would end that section or hide the next entry's fences (#197).
-        text = item["body"].strip()
-        if [h[0] for h in headings(f"{text}\n\n## End\n")] != ["End"]:
-            raise AgentSquadError(
-                "thread body must hold text without a level-2 heading or an"
-                " unclosed code fence"
-            )
         render_line(
             "finding",
             finding="REV-1",
@@ -1332,7 +1324,7 @@ def post_review(
         ids = [f["finding"] for f in listed]
         # Before prepare_review, which can write (#197).
         if any(item.deferred for item in inputs) and section(
-            existing["body"], "Merge hold"
+            existing["body"], "Merge hold", FALLBACK
         ) is None:
             raise GateError(
                 f"review {resume} has no ## Merge hold section, which a"

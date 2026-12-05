@@ -371,11 +371,6 @@ class ClosingPassTests(unittest.TestCase):
              "must not open with the line"),
             ({**deferred(), "body": "*\u00a0" + DEFERRED_LINE + "\n\n"
               + FINDING_BODY}, "must not open with the line"),
-            # A body-first review copies the body under its last section.
-            ({**deferred(), "body": FINDING_BODY + "\n\n## Merge hold\n\nX"},
-             "without a level-2 heading or an unclosed code fence"),
-            ({**finding(), "body": FINDING_BODY + "\n\n```\nopen"},
-             "without a level-2 heading or an unclosed code fence"),
         ):
             with self.subTest(entry=entry):
                 self.refused(
@@ -391,6 +386,33 @@ class ClosingPassTests(unittest.TestCase):
         self.assertEqual(f.status()["budget"]["used"], 1)
         self.assertNotIn("--merge-hold", error["error"])
 
+    def test_ordinary_markdown_in_a_finding_body_is_kept(self) -> None:
+        self.each_fake(self.check_ordinary_markdown)
+
+    def check_ordinary_markdown(self, f: ForgeFixture) -> None:
+        # Without a closing pass, a heading and an open fence in a body are
+        # published as before, inline and body first.
+        body = (FINDING_BODY + "\n\n## Technical detail\n\nMore.\n\n"
+                "```python\nvalue = 1")
+        entry = {**finding(), "body": body}
+        f.review("changes_requested", [entry])
+        state = f.status()
+        self.assertEqual(len(state["reviews"]), 1)
+        item = self.finding_of(state, "REV-1")
+        self.assertTrue(item["root"]["body"].endswith(body))
+        self.assertFalse(item["deferred"])
+        fixed = f.push("value = 10\nsecond = 2\nthird = 3\n")
+        f.reply("REV-1", "Fixed.", disposition="fixed", sha=fixed)
+        f.settings(reject_batch=True, fail_roots=["REV-2"])
+        later = {**finding(line=2), "body": body}
+        f.review("changes_requested", [later], expected=1)
+        f.settings(fail_roots=[])
+        state = f.status()
+        self.assertEqual(len(state["reviews"]), 2)
+        item = self.finding_of(state, "REV-2")
+        self.assertIsNone(item["root"])
+        self.assertTrue(item["unanchored_body"].endswith(body))
+
     def test_a_body_first_deferred_finding_keeps_its_line(self) -> None:
         self.each_fake(self.check_body_first)
 
@@ -398,12 +420,26 @@ class ClosingPassTests(unittest.TestCase):
         self.budget_stop(f)
         self.closing_pass(f, 5)
         self.settle(f, "REV-3")
-        entries = [deferred("First", line=1), deferred("Second", line=2)]
+        # A fence left open, a heading, a fenced quotation of the first
+        # finding's line, and prose after it stay in their entries (REV-1
+        # of PR #204).
+        first = {**deferred("First", line=1),
+                 "body": FINDING_BODY + "\n\n```\nleft open"}
+        second = {**deferred("Second", line=2), "body": (
+            FINDING_BODY + "\n\n## Merge hold\n\nNot a section.\n\n"
+            "```text\n" + root_text("REV-4", first).partition("\n")[0]
+            + "\n```\n\nProse after the example.")}
+        entries = [first, second]
         f.settings(reject_batch=True, fail_roots=["REV-4", "REV-5"])
         f.review("approved", entries, sections=HOLD, expected=1)
         f.settings(fail_roots=[])
         state = f.status()
         review = state["reviews"][-1]
+        self.assertEqual(review["verdict"], "approved")
+        self.assertEqual(state["merge_hold"]["text"], HOLD["merge-hold"])
+        self.assertEqual(
+            [x["unanchored_body"] for x in state["findings"][-2:]],
+            [root_text("REV-4", first), root_text("REV-5", second)])
         self.assertIn(
             "## Unanchored findings\n\n" + root_text("REV-4", entries[0])
             + "\n\n" + root_text("REV-5", entries[1]), review["body"])
