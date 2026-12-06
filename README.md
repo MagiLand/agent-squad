@@ -221,10 +221,13 @@ continues: a continuation with a larger budget, after which every pass reviews
 the whole PR again, or a closing pass, which the Implementer recommends unless
 it gives a reason not to. In a closing pass the Reviewer verifies the fixes and
 reviews only the changes since the previous reviewed head. A finding outside
-them that would otherwise block becomes an optional *deferred finding*, unless
-it touches credentials, unvalidated untrusted input, review or merge
-authority, or irreversible changes. The Implementer files a follow-up issue for
-each deferred finding, and the PR then waits for your review before merging.
+them that would otherwise block stays blocking only when its evidence shows the
+defect itself reaching one of four effects: credentials or forge identities,
+untrusted text passed on unvalidated, a review, approval, or merge that the
+rules would refuse, or an irreversible change to data, files, branches, or
+history. Otherwise it becomes an optional *deferred finding*. The Implementer
+files a follow-up issue for each deferred finding, and the PR then waits for
+your review before merging.
 
 You can withdraw a standing instruction by telling the Implementer not to
 merge. A stop or Task amendment cancels it; after your continuation or

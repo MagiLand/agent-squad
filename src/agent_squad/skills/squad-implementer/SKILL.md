@@ -110,11 +110,14 @@ if absent and draft a file there starting with `## Task`: objective,
 acceptance criteria, constraints, and non-goals. Present it once and wait for
 approval before coding. Do not silently change the Task.
 
-In a Task you draft, a criterion meant to cover input that a correctly working
-forge, Git, or environment does not produce, such as malformed or hostile forge
-data, or an implausible value or setting, says so explicitly. Otherwise the
-Reviewer reads it against the inputs that the documented operating conditions
-can produce.
+In a Task you draft, write each criterion for the way the Reviewer judges it.
+The Reviewer judges an unmet criterion by ordinary use, as the severity block
+of the Reviewer skill (its section 6) defines it: what the repository's
+documentation and its recorded forge behaviour describe. When drafting, count
+every fault path that they describe as ordinary use, however rare the fault. A
+criterion that must also hold outside ordinary use describes that very input,
+fault, or sequence of events. A criterion that need not hold on a described
+fault path says that best effort is enough there.
 
 Deliver an issue in stages, one PR each, when the issue itself schedules its
 delivery in more than one PR or the Developer approves a staged delivery. A
@@ -206,11 +209,14 @@ issue with `agent-squad issue comment --as implementer --issue <M> --body
 <file>`; `<M>` is any open issue of the configured repository. Write the body
 file in `<scratch_root>/issue-<N>` as prose; the CLI writes the `NOTE` line.
 Do not use it for progress chatter, for questions to the Developer, or for
-anything the PR already records.
+anything the PR already records. The one exception is a later follow-up of a
+PR, which you state in a comment on that PR's follow-up issue (section 6).
 
 File follow-up work that has independent engineering value and lies outside
 the Task as a new issue with `agent-squad issue create --as implementer
---title <text> --body <file> --from-issue <N> [--from-pr <PR>]`. Section 6
+--title <text> --body <file> --from-issue <N> [--from-pr <PR>]`. The
+exception is a follow-up of a PR that already has its follow-up issue: section
+6 adds it to that issue with `issue comment` instead. Section 6
 decides whether an optional finding justifies such an issue. Write the body
 file in `<scratch_root>/issue-<N>` as prose stating the work and why it is
 worth doing; the CLI writes the `NOTE` line and the origin line and labels
@@ -325,6 +331,17 @@ writes the protocol text and refuses a body that begins with it. Choose:
 - `--disposition needs-human`: name the decision requiring Developer authority;
   follow section 7 before seeking another review.
 
+Do not reject a blocking finding on the ground that it should have been
+optional. Fix it. When you judge that the fix does not belong in this PR, use
+`--disposition needs-human` and name that decision; section 7 says how the
+question goes to the Developer and how the answer is recorded. When the
+Developer decides that the finding is not fixed in this PR, record the
+decision on the finding and then reply `--disposition rejected`, citing it.
+When the decision asks for a follow-up issue, the finding goes into the PR's
+follow-up issue (section 6): file that issue if the PR has none yet, and
+otherwise state the finding in a comment on it. The reply names that issue in
+its text.
+
 On an optional thread, `thread reply` refuses an Implementer reply without
 `--disposition`. On a deferred finding (`deferred: true` in `status --json`),
 it also refuses a rejection without `--deferred-to <issue>`, `--not-pursued`
@@ -372,6 +389,17 @@ initiative. When the Developer instructs the fix, fix the finding, reply with
 `--disposition fixed`, push, and request review; when a follow-up issue was
 already filed for it, note on that issue with `agent-squad issue comment`
 that the PR fixed it.
+
+The follow-ups that you accept for one PR go into one issue. The first time
+you defer an optional finding of the PR to follow-up work, file the issue with
+`agent-squad issue create --as implementer --title <text> --body <file>
+--from-issue <N> --from-pr <PR>` and state the finding in the body. A later
+one gets no new issue: state the finding in a comment on that issue with
+`agent-squad issue comment --as implementer --issue <M> --body <file>`. Each of
+these `--deferred-to` replies names that issue. If that issue is no longer
+open, file a new one and use it from then on. Whether an optional finding gets
+a follow-up at all is decided by the block above, as before. The deferred
+findings of a closing pass keep their own rules in the paragraph above.
 
 ## 7. Human decisions and Task amendments
 
