@@ -1900,9 +1900,19 @@ class SeverityRuleSkillTests(unittest.TestCase):
     def test_two_paragraphs_follow_the_lists_outside_the_block(self) -> None:
         policy_raw = section(
             self.reviewer_raw, "## 6. Severity and follow-up policy", "## 7.")
-        self.assertIn(
-            "- requests to expand the captured task. " + FIRST_LIST + " "
-            + IMPACT + " Do not create a second finding ID", flat(policy_raw))
+        # Paragraphs as Markdown separates them, by blank lines, each with
+        # its wrapping joined: the two stand alone between the list and the
+        # next rule (REV-4).
+        paragraphs = [flat(part) for part in policy_raw.split("\n\n")]
+        at = paragraphs.index(FIRST_LIST)
+        self.assertEqual(paragraphs[at - 2], "Normally non-blocking:")
+        self.assertTrue(paragraphs[at - 1].startswith(
+            "- naming preferences;"))
+        self.assertTrue(paragraphs[at - 1].endswith(
+            "- requests to expand the captured task."))
+        self.assertEqual(paragraphs[at + 1], IMPACT)
+        self.assertTrue(paragraphs[at + 2].startswith(
+            "Do not create a second finding ID"))
         spec_rule_raw = section(
             self.spec_raw, "6. **Severity and follow-up policy [adapted]:**",
             "7. **Publish [adapted].**")
@@ -1958,11 +1968,14 @@ class SeverityRuleSkillTests(unittest.TestCase):
         self.assertIn(
             "A finding outside them that would otherwise block stays "
             "blocking only when its evidence shows the defect itself "
-            "reaching one of four effects: credentials or forge identities, "
-            "untrusted text passed on unvalidated, a review, approval, or "
-            "merge that the rules would refuse, or an irreversible change to "
-            "data, files, branches, or history. Otherwise it becomes an "
-            "optional *deferred finding*.", readme)
+            "reaching one of four effects: credentials, secrets, tokens, or "
+            "forge identities; untrusted text reaching a terminal, a shell, "
+            "an interpreter, a query, a file path, or a web page unescaped "
+            "or unvalidated; a review, approval, decision, or merge that the "
+            "rules would refuse; or data, files, branches, or history "
+            "deleted or irreversibly changed when the command was not asked "
+            "to replace them. Otherwise it becomes an optional *deferred "
+            "finding*.", readme)
         self.assertNotIn("unless it touches credentials", readme)
 
     def test_a_rejection_that_argues_severity_goes_to_the_developer(
@@ -2003,10 +2016,8 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "decides that the finding is not fixed in this PR, record the "
             "decision on the finding and then reply `--disposition "
             "rejected`, citing it. When the decision asks for a follow-up "
-            "issue, the finding goes into the PR's follow-up issue (section "
-            "6): file that issue if the PR has none yet, and otherwise state "
-            "the finding in a comment on it. The reply names that issue in "
-            "its text.",
+            "issue, the finding goes into the PR's follow-up issue as "
+            "section 6 states, and the reply names that issue in its text.",
             section(self.implementer, "## 5. Consume feedback", "## 6."))
         self.assertIn(
             "the Implementer does not reject a blocking finding on the "
@@ -2018,11 +2029,25 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "the Implementer records the decision on the finding and then "
             "replies `--disposition rejected`, citing it, and when the "
             "decision asks for a follow-up issue, the finding goes into the "
-            "PR's follow-up issue (rule 6), filed if the PR has none yet and "
-            "otherwise stated in a comment on it, and the reply names that "
+            "PR's follow-up issue as rule 6 states, and the reply names that "
             "issue in its text (#205);",
             section(self.spec_implementer, "5. **Handling review feedback",
                     "6. **Non-blocking"))
+        # The general rule for a rejection allows citing that decision
+        # (REV-2).
+        self.assertIn(
+            "- `--disposition rejected`: for a blocking thread, cite concrete "
+            "existing code, tests, or evidence that demonstrates the finding "
+            "is wrong, or cite the Developer's decision on the finding that "
+            "it is not fixed in this PR (below).",
+            section(self.implementer, "## 5. Consume feedback", "## 6."))
+        self.assertIn(
+            "- `rejected` is followed by concrete evidence: the existing code "
+            "or test that already satisfies the finding, or the reason the "
+            "finding is wrong; or, on a blocking finding for which a "
+            "Developer decision says that it is not fixed in this PR, a "
+            "citation of that decision (§7.6, §12.2 rule 5, #205).",
+            section(self.spec, "### 7.5 Dispositions", "### 7.6"))
 
     def test_the_follow_ups_of_one_pr_share_one_issue(self) -> None:
         optional = section(self.implementer_raw,
@@ -2037,14 +2062,17 @@ class SeverityRuleSkillTests(unittest.TestCase):
             optional.encode())
         self.assertIn(
             "that the PR fixed it. The follow-ups that you accept for one PR "
-            "go into one issue. The first time you defer an optional finding "
-            "of the PR to follow-up work, file the issue with `agent-squad "
+            "go into one issue, the PR's follow-up issue. The first time you "
+            "defer a finding of the PR to follow-up work, whether an "
+            "optional finding or a blocking finding that the Developer sent "
+            "to a follow-up (section 5), file the issue with `agent-squad "
             "issue create --as implementer --title <text> --body <file> "
             "--from-issue <N> --from-pr <PR>` and state the finding in the "
             "body. A later one gets no new issue: state the finding in a "
             "comment on that issue with `agent-squad issue comment --as "
             "implementer --issue <M> --body <file>`. Each of these "
-            "`--deferred-to` replies names that issue. If that issue is no "
+            "`--deferred-to` replies names that issue, and the reply on a "
+            "blocking finding names it in its text. If that issue is no "
             "longer open, file a new one and use it from then on. Whether an "
             "optional finding gets a follow-up at all is still decided by the "
             "block above. The deferred findings of a closing pass keep their "
@@ -2055,13 +2083,16 @@ class SeverityRuleSkillTests(unittest.TestCase):
         self.assertIn(
             "that the PR fixed it. **One follow-up issue for each PR "
             "(#205).** Outside the block, the skill says that the follow-ups "
-            "the Implementer accepts for one PR go into one issue. The first "
-            "time it defers an optional finding of the PR to follow-up work, "
-            "it files the issue with `issue create --from-issue <N> "
-            "--from-pr <PR>` and states the finding in the body. A later one "
-            "gets no new issue: the Implementer states the finding in a "
-            "comment on that issue with `issue comment`. Each of these "
-            "`--deferred-to` replies names that issue. If that issue is no "
+            "the Implementer accepts for one PR go into one issue, the PR's "
+            "follow-up issue. The first time it defers a finding of the PR "
+            "to follow-up work, whether an optional finding or a blocking "
+            "finding that the Developer sent to a follow-up (rule 5), it "
+            "files the issue with `issue create --from-issue <N> --from-pr "
+            "<PR>` and states the finding in the body. A later one gets no "
+            "new issue: the Implementer states the finding in a comment on "
+            "that issue with `issue comment`. Each of these `--deferred-to` "
+            "replies names that issue, and the reply on a blocking finding "
+            "names it in its text. If that issue is no "
             "longer open, the Implementer files a new one and uses it from "
             "then on. Whether an optional finding gets a follow-up at all is "
             "decided by the block, as before, and the rules above for the "
@@ -2073,16 +2104,17 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "Do not use it for progress chatter, for questions to the "
             "Developer, or for anything the PR already records. The one "
             "exception is a later follow-up of a PR, which you state in a "
-            "comment on that PR's follow-up issue (section 6).",
+            "comment on that PR's open follow-up issue (section 6).",
             "--from-issue <N> [--from-pr <PR>]`. The exception is a "
-            "follow-up of a PR that already has its follow-up issue: section "
+            "follow-up of a PR whose follow-up issue is still open: section "
             "6 adds it to that issue with `issue comment` instead.",
         ), workflow)
         self.assert_each((
             "or for anything the PR already records, except to state a later "
-            "follow-up of a PR on that PR's follow-up issue (rule 6, #205).",
+            "follow-up of a PR on that PR's open follow-up issue (rule 6, "
+            "#205).",
             "`issue create --from-issue <N> [--from-pr <PR>]`, except a "
-            "follow-up of a PR that already has its follow-up issue, which "
+            "follow-up of a PR whose follow-up issue is still open, which "
             "rule 6 adds to that issue with `issue comment` (#205);",
         ), section(self.spec_implementer, "2. **Implementation workflow",
                    "3. **Request a review"))

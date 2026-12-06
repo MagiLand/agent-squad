@@ -210,12 +210,13 @@ issue with `agent-squad issue comment --as implementer --issue <M> --body
 file in `<scratch_root>/issue-<N>` as prose; the CLI writes the `NOTE` line.
 Do not use it for progress chatter, for questions to the Developer, or for
 anything the PR already records. The one exception is a later follow-up of a
-PR, which you state in a comment on that PR's follow-up issue (section 6).
+PR, which you state in a comment on that PR's open follow-up issue (section
+6).
 
 File follow-up work that has independent engineering value and lies outside
 the Task as a new issue with `agent-squad issue create --as implementer
 --title <text> --body <file> --from-issue <N> [--from-pr <PR>]`. The
-exception is a follow-up of a PR that already has its follow-up issue: section
+exception is a follow-up of a PR whose follow-up issue is still open: section
 6 adds it to that issue with `issue comment` instead. Section 6
 decides whether an optional finding justifies such an issue. Write the body
 file in `<scratch_root>/issue-<N>` as prose stating the work and why it is
@@ -323,7 +324,8 @@ writes the protocol text and refuses a body that begins with it. Choose:
   verification command. The commit must be reachable from the new head and not
   from the head where the finding was raised.
 - `--disposition rejected`: for a blocking thread, cite concrete existing code,
-  tests, or evidence that demonstrates the finding is wrong. On an optional
+  tests, or evidence that demonstrates the finding is wrong, or cite the
+  Developer's decision on the finding that it is not fixed in this PR (below). On an optional
   thread, add `--not-pursued` and start the body with the reason, or add
   `--deferred-to <issue>` naming an open issue of the same repository.
   `thread reply` refuses an optional rejection without one of them and reads
@@ -338,9 +340,8 @@ question goes to the Developer and how the answer is recorded. When the
 Developer decides that the finding is not fixed in this PR, record the
 decision on the finding and then reply `--disposition rejected`, citing it.
 When the decision asks for a follow-up issue, the finding goes into the PR's
-follow-up issue (section 6): file that issue if the PR has none yet, and
-otherwise state the finding in a comment on it. The reply names that issue in
-its text.
+follow-up issue as section 6 states, and the reply names that issue in its
+text.
 
 On an optional thread, `thread reply` refuses an Implementer reply without
 `--disposition`. On a deferred finding (`deferred: true` in `status --json`),
@@ -390,14 +391,16 @@ initiative. When the Developer instructs the fix, fix the finding, reply with
 already filed for it, note on that issue with `agent-squad issue comment`
 that the PR fixed it.
 
-The follow-ups that you accept for one PR go into one issue. The first time
-you defer an optional finding of the PR to follow-up work, file the issue with
-`agent-squad issue create --as implementer --title <text> --body <file>
---from-issue <N> --from-pr <PR>` and state the finding in the body. A later
-one gets no new issue: state the finding in a comment on that issue with
-`agent-squad issue comment --as implementer --issue <M> --body <file>`. Each of
-these `--deferred-to` replies names that issue. If that issue is no longer
-open, file a new one and use it from then on. Whether an optional finding gets
+The follow-ups that you accept for one PR go into one issue, the PR's
+follow-up issue. The first time you defer a finding of the PR to follow-up
+work, whether an optional finding or a blocking finding that the Developer
+sent to a follow-up (section 5), file the issue with `agent-squad issue create
+--as implementer --title <text> --body <file> --from-issue <N> --from-pr <PR>`
+and state the finding in the body. A later one gets no new issue: state the
+finding in a comment on that issue with `agent-squad issue comment --as
+implementer --issue <M> --body <file>`. Each of these `--deferred-to` replies
+names that issue, and the reply on a blocking finding names it in its text. If
+that issue is no longer open, file a new one and use it from then on. Whether an optional finding gets
 a follow-up at all is still decided by the block above. The deferred findings
 of a closing pass keep their own rules in the paragraph above.
 
