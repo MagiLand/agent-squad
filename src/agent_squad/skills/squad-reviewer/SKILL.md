@@ -137,6 +137,14 @@ last verification, run the stated checks and inspect the cited evidence. Reply w
 file holds the exact commands and results as prose; the CLI writes the
 verification line and refuses a body that begins with protocol text. Never
 accept a reply on trust. Verify compliance with any relevant Developer decision.
+Without a Developer decision on the finding, accept a rejection of a blocking
+finding only when its evidence shows that the finding is wrong or already
+satisfied. A reply that grants the defect is verified as `not-fixed`, whatever
+it says about how seldom the defect is reached or how little it matters: a
+disagreement about severity is the Developer's to decide. When a Developer
+decision on the finding says that it is not fixed in this PR, verify a
+rejection that cites the decision as `rejection-accepted`; the latest decision
+that names a finding is authoritative for it.
 Before verifying a fix as `fixed`, check that it covers every site its finding
 named (section 5). In a closing pass, verify every disposition by execution
 exactly as outside one; a fix that does not hold is still NOT FIXED. Verify a
@@ -211,9 +219,9 @@ head is an ancestor of `head`, this pass is a closing pass:
   or a base branch merged in between, broke.
 - Do not search the rest of the PR, and still publish any other finding you
   come across. When such a finding would be blocking outside a closing pass,
-  it stays blocking if its effect is one of the four that the severity block
-  names (section 6), and is otherwise `optional` with `"deferred": true`
-  (section 7). One that would be optional anyway is an ordinary optional
+  it stays blocking only when the severity block's paragraph that begins
+  "Whatever its likelihood" makes it blocking (section 6), and is otherwise
+  `optional` with `"deferred": true` (section 7). One that would be optional anyway is an ordinary optional
   finding.
 - The CI rules below, the verdict rules (section 7), the budget stop
   (section 8), and the early-stop rules (section 9) are unchanged. A failed
@@ -267,7 +275,15 @@ is always empty. Then:
 
    > A substantive actionable finding is one that reasonably requires resolution before the reviewed revision should be approved, such as a correctness defect, regression risk, security or reliability concern, meaningful maintainability problem, violated requirement, or other material engineering issue.
    >
-   > A finding that an acceptance criterion of the Task is unmet or not enforced is a substantive actionable finding and is blocking; outside a closing pass it is never optional. Read each criterion against the inputs that the documented operating conditions can produce, including forge errors, interruptions, reruns, and concurrent changes, and against any input the Task explicitly says must be handled. When a criterion is broken only by input that a correctly working forge, Git, or environment does not produce, or by an implausible value or setting, the finding is blocking only when the effect reaches credentials, secrets, tokens, or forge identities; lets untrusted text reach a terminal, a shell, an interpreter, a query, a file path, or a web page unescaped or unvalidated; changes what permits a review, an approval, a decision, or a merge; or deletes or irreversibly changes data, files, branches, or history. Otherwise it is optional, and it names the criterion and the input.
+   > A finding is blocking when it would be wrong to merge the reviewed revision without the fix, judged against what the Task is for. Weigh how the defect is reached and how often; what happens then, and whether a rerun or a manual step recovers; and what is lost if the fix comes in a later change instead. A defect with no effect that a user, an agent, or a later reader of the data would meet is optional, whatever requirement it cites. A missing test is judged by the behaviour it leaves unguarded: it is blocking when behaviour that the Task requires could break in ordinary use with every test still passing.
+   >
+   > An unmet acceptance criterion of the Task is a strong reason to block, not a sufficient one. The finding is blocking when the criterion fails in ordinary use, or in a case that the Task itself states, and someone would meet the effect. The Task states a case when it describes that very input, fault, or sequence of events. A case that merely belongs to a feature the Task describes is not a stated case, and neither is a stated case combined with an unusual value. Ordinary use means the settings, inputs, and forge answers that the repository's documentation and its recorded forge behaviour describe. A setting, an option spelling, a file name, or an answer that is valid but that they do not show in use is not ordinary use, however common it is elsewhere. The finding is optional when the criterion fails only through such an unusual value, through input that a correctly working forge, Git, or environment does not produce, or through a coincidence of faults.
+   >
+   > Whatever its likelihood, a finding is blocking when its Evidence shows the defect itself reaching credentials, secrets, tokens, or forge identities; letting untrusted text reach a terminal, a shell, an interpreter, a query, a file path, or a web page unescaped or unvalidated; letting a review, an approval, a decision, or a merge happen that the rules would refuse; or deleting or irreversibly changing data, files, branches, or history that the command was not asked to replace. A defect that only comes near one of these, that needs a further coincidence to do it, or that needs links or files planted beforehand in the user's own folders, is decided by the paragraphs above.
+   >
+   > Judge new behaviour by whether it works in the use the Task describes, and a change to existing behaviour also by whether what worked at the base still works. A weakness that was already present at the base, and that the PR does not make worse, is optional; that new behaviour passes through it does not by itself make it worse.
+   >
+   > Text that the agents follow, such as a skill or a rule of the specification, is judged as behaviour: by what an agent that follows it will do. Other text for people, such as release notes, is blocking only when a person who follows it would go wrong in the ordinary case and the program would not tell them; a summary that is incomplete, or wrong only in an exception, is optional.
    >
    > Non-blocking and optional findings are advisory. They must not implicitly become approval requirements.
    >
@@ -299,13 +315,8 @@ is always empty. Then:
 In a closing pass (section 5), a finding outside the fixes that would
 otherwise be blocking, including an acceptance criterion found unmet in code
 the fixes did not touch, is deferred: `optional`, with `"deferred": true` in
-its `--threads` entry. It stays blocking only when its effect is one of the
-four that the block's second paragraph names: it reaches credentials,
-secrets, tokens, or forge identities; lets untrusted text reach a terminal, a
-shell, an interpreter, a query, a file path, or a web page unescaped or
-unvalidated; changes what permits a review, an approval, a decision, or a
-merge; or deletes or irreversibly changes data, files, branches, or history.
-A deferred finding always gets a follow-up issue, although the block says not
+its `--threads` entry. It stays blocking only when the block's paragraph that
+begins "Whatever its likelihood" makes it blocking. A deferred finding always gets a follow-up issue, although the block says not
 to recommend one merely because an optional finding exists: its
 `**Required change**:` paragraph says that it is to be tracked in one.
 
@@ -331,6 +342,15 @@ Normally non-blocking:
 - speculative future improvements;
 - personal architectural preference without demonstrated impact;
 - requests to expand the captured task.
+
+The first list limits what may block; it does not by itself make a finding
+blocking. A finding of one of those kinds is still decided by the quoted rules
+above.
+
+The `**Impact**:` paragraph of a blocking finding states how the defect is
+reached and how often, what happens then and whether a rerun or a manual step
+recovers, and why the fix cannot wait for a later change. A finding for which
+these cannot be stated is optional.
 
 Do not create a second finding ID for an existing defect: reply on its thread.
 Keep the review proportional to the Task and decided approach.

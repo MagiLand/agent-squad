@@ -381,6 +381,96 @@ def section(text: str, start: str, end: str) -> str:
     return text.split(start, 1)[1].split(end, 1)[0]
 
 
+# #205: paragraphs 2 to 6 of the severity block, word for word.
+SEVERITY_WEIGH = (
+    "A finding is blocking when it would be wrong to merge the reviewed "
+    "revision without the fix, judged against what the Task is for. Weigh how "
+    "the defect is reached and how often; what happens then, and whether a "
+    "rerun or a manual step recovers; and what is lost if the fix comes in a "
+    "later change instead. A defect with no effect that a user, an agent, or "
+    "a later reader of the data would meet is optional, whatever requirement "
+    "it cites. A missing test is judged by the behaviour it leaves unguarded: "
+    "it is blocking when behaviour that the Task requires could break in "
+    "ordinary use with every test still passing."
+)
+SEVERITY_CRITERION = (
+    "An unmet acceptance criterion of the Task is a strong reason to block, "
+    "not a sufficient one. The finding is blocking when the criterion fails "
+    "in ordinary use, or in a case that the Task itself states, and someone "
+    "would meet the effect. The Task states a case when it describes that "
+    "very input, fault, or sequence of events. A case that merely belongs to "
+    "a feature the Task describes is not a stated case, and neither is a "
+    "stated case combined with an unusual value. Ordinary use means the "
+    "settings, inputs, and forge answers that the repository's documentation "
+    "and its recorded forge behaviour describe. A setting, an option "
+    "spelling, a file name, or an answer that is valid but that they do not "
+    "show in use is not ordinary use, however common it is elsewhere. The "
+    "finding is optional when the criterion fails only through such an "
+    "unusual value, through input that a correctly working forge, Git, or "
+    "environment does not produce, or through a coincidence of faults."
+)
+SEVERITY_EFFECTS = (
+    "Whatever its likelihood, a finding is blocking when its Evidence shows "
+    "the defect itself reaching credentials, secrets, tokens, or forge "
+    "identities; letting untrusted text reach a terminal, a shell, an "
+    "interpreter, a query, a file path, or a web page unescaped or "
+    "unvalidated; letting a review, an approval, a decision, or a merge "
+    "happen that the rules would refuse; or deleting or irreversibly changing "
+    "data, files, branches, or history that the command was not asked to "
+    "replace. A defect that only comes near one of these, that needs a "
+    "further coincidence to do it, or that needs links or files planted "
+    "beforehand in the user's own folders, is decided by the paragraphs "
+    "above."
+)
+SEVERITY_STAGE = (
+    "Judge new behaviour by whether it works in the use the Task describes, "
+    "and a change to existing behaviour also by whether what worked at the "
+    "base still works. A weakness that was already present at the base, and "
+    "that the PR does not make worse, is optional; that new behaviour passes "
+    "through it does not by itself make it worse."
+)
+SEVERITY_TEXT = (
+    "Text that the agents follow, such as a skill or a rule of the "
+    "specification, is judged as behaviour: by what an agent that follows it "
+    "will do. Other text for people, such as release notes, is blocking only "
+    "when a person who follows it would go wrong in the ordinary case and the "
+    "program would not tell them; a summary that is incomplete, or wrong only "
+    "in an exception, is optional."
+)
+FIRST_LIST = (
+    "The first list limits what may block; it does not by itself make a "
+    "finding blocking. A finding of one of those kinds is still decided by "
+    "the quoted rules above."
+)
+IMPACT = (
+    "The `**Impact**:` paragraph of a blocking finding states how the defect "
+    "is reached and how often, what happens then and whether a rerun or a "
+    "manual step recovers, and why the fix cannot wait for a later change. A "
+    "finding for which these cannot be stated is optional."
+)
+SEVERITY_PARAGRAPHS = (SEVERITY_WEIGH, SEVERITY_CRITERION,
+                       SEVERITY_EFFECTS, SEVERITY_STAGE, SEVERITY_TEXT)
+# The block's second paragraph from #182 to #205.
+OLD_CRITERION = (
+    "A finding that an acceptance criterion of the Task is unmet or not "
+    "enforced is a substantive actionable finding and is blocking; "
+    "outside a closing pass it is never optional. Read each criterion "
+    "against the inputs that the "
+    "documented operating conditions can produce, including forge "
+    "errors, interruptions, reruns, and concurrent changes, and against "
+    "any input the Task explicitly says must be handled. When a "
+    "criterion is broken only by input that a correctly working forge, "
+    "Git, or environment does not produce, or by an implausible value or "
+    "setting, the finding is blocking only when the effect reaches "
+    "credentials, secrets, tokens, or forge identities; lets untrusted "
+    "text reach a terminal, a shell, an interpreter, a query, a file "
+    "path, or a web page unescaped or unvalidated; changes what permits "
+    "a review, an approval, a decision, or a merge; or deletes or "
+    "irreversibly changes data, files, branches, or history. Otherwise "
+    "it is optional, and it names the criterion and the input."
+)
+
+
 class CiResultSkillTests(unittest.TestCase):
     """Both skills read CI results through the CLI and act on them (#145)."""
 
@@ -1013,34 +1103,26 @@ class ReviewPassSkillTests(unittest.TestCase):
     """#182: how criteria block, survey before proving, the fix review, the
     required change, and the `design` prompt."""
 
-    # Item 1 of #182, the severity block's second paragraph.
-    CRITERION = (
-        "A finding that an acceptance criterion of the Task is unmet or not "
-        "enforced is a substantive actionable finding and is blocking; "
-        "outside a closing pass it is never optional. Read each criterion "
-        "against the inputs that the "
-        "documented operating conditions can produce, including forge "
-        "errors, interruptions, reruns, and concurrent changes, and against "
-        "any input the Task explicitly says must be handled. When a "
-        "criterion is broken only by input that a correctly working forge, "
-        "Git, or environment does not produce, or by an implausible value or "
-        "setting, the finding is blocking only when the effect reaches "
-        "credentials, secrets, tokens, or forge identities; lets untrusted "
-        "text reach a terminal, a shell, an interpreter, a query, a file "
-        "path, or a web page unescaped or unvalidated; changes what permits "
-        "a review, an approval, a decision, or a merge; or deletes or "
-        "irreversibly changes data, files, branches, or history. Otherwise "
-        "it is optional, and it names the criterion and the input."
+    # #205's drafting rule, shared by the Task-drafting rules.
+    ORDINARY = (
+        "Reviewer judges an unmet criterion by ordinary use, as the severity "
+        "block"
     )
-    # Item 3 of #182, shared by the Task-drafting rules.
-    DRAFTING = (
-        "criterion meant to cover input that a correctly working forge, Git, "
-        "or environment does not produce, such as malformed or hostile forge "
-        "data, or an implausible value or setting, says so explicitly"
+    ORDINARY_USE = (
+        "what the repository's documentation and its recorded forge "
+        "behaviour describe."
     )
-    READING = (
-        "the Reviewer reads it against the inputs that the documented "
-        "operating conditions can produce"
+    FAULT_PATHS = (
+        "count every fault path that they describe as ordinary use, however "
+        "rare the fault."
+    )
+    OUTSIDE = (
+        "criterion that must also hold outside ordinary use describes that "
+        "very input, fault, or sequence of events"
+    )
+    BEST_EFFORT = (
+        "criterion that need not hold on a described fault path says that "
+        "best effort is enough there."
     )
 
     def setUp(self) -> None:
@@ -1062,15 +1144,21 @@ class ReviewPassSkillTests(unittest.TestCase):
                 positions.append(text.index(rule))
         self.assertEqual(positions, sorted(positions))
 
-    def test_criteria_are_read_against_the_operating_conditions(
+    def test_the_severity_block_weighs_how_a_defect_is_reached(
         self,
     ) -> None:
-        line = "   > " + self.CRITERION + "\n"
-        # The sentence before #182, and the one #197 qualified.
+        # Paragraphs 2 to 6 of the block (#205), one quoted line each.
+        lines = "   >\n".join(
+            "   > " + paragraph + "\n" for paragraph in SEVERITY_PARAGRAPHS)
+        # The sentence before #182, the paragraph of #182 that #197
+        # qualified, and that paragraph's opening, which #205 replaced.
         olds = ("   > A finding that an acceptance criterion of the Task is "
                 "unmet or not enforced is a substantive actionable finding "
                 "and is blocking; it is never optional.\n",
-                "and is blocking; it is never optional. Read")
+                "and is blocking; it is never optional. Read",
+                OLD_CRITERION,
+                "A finding that an acceptance criterion of the Task is unmet "
+                "or not enforced")
         spec_rule = section(
             self.spec_raw, "6. **Severity and follow-up policy [adapted]:**",
             "7. **Publish [adapted].**")
@@ -1078,13 +1166,19 @@ class ReviewPassSkillTests(unittest.TestCase):
             self.reviewer_raw, "## 6. Severity and follow-up policy", "## 7.")
         for name, text in (("spec", spec_rule), ("skill", skill_policy)):
             with self.subTest(source=name):
-                self.assertIn(line, text)
+                block = quote_runs(text.encode())[0].decode()
+                self.assertIn("   >\n" + lines + "   >\n   > Non-blocking "
+                              "and optional findings are advisory.", block)
+                self.assertTrue(block.startswith(
+                    "   > A substantive actionable finding is one that "
+                    "reasonably requires resolution"))
                 for old in olds:
                     self.assertNotIn(old, text)
+                    self.assertNotIn(old, flat(text))
         # The whole severity block, and the review-before-merge block after
         # it, are the same byte for byte (REV-4).
         spec_blocks = quote_runs(spec_rule.encode())
-        self.assertIn(line.encode(), spec_blocks[0])
+        self.assertIn(lines.encode(), spec_blocks[0])
         self.assertEqual(quote_runs(skill_policy.encode()), spec_blocks)
         self.assertNotIn("Severity and follow-up policy [verbatim]",
                          self.spec_raw)
@@ -1297,21 +1391,31 @@ class ReviewPassSkillTests(unittest.TestCase):
             "findings, suggesting that the underlying approach may be "
             "flawed\" |", self.spec_raw)
 
-    def test_a_task_says_when_it_covers_malformed_input(self) -> None:
+    def test_a_task_is_drafted_for_ordinary_use(self) -> None:
         task = section(self.implementer, "## 1. Read the issue as the Task",
                        "## 2.")
         self.assertIn(
-            "In a Task you draft, a " + self.DRAFTING + ". Otherwise "
-            + self.READING + ".", task)
+            "The " + self.ORDINARY + " of the Reviewer skill (its section 6) "
+            "defines it: " + self.ORDINARY_USE + " When drafting, "
+            + self.FAULT_PATHS + " A " + self.OUTSIDE + ". A "
+            + self.BEST_EFFORT, task)
         rule = section(self.spec_implementer, "1. **Task statement",
                        "2. **Implementation workflow")
         self.assertIn(
-            "In a drafted Task, a " + self.DRAFTING + "; otherwise "
-            + self.READING + " (§12.3 rule 6, #182).", rule)
+            "the " + self.ORDINARY + " defines it (§12.3 rule 6, #205), "
+            "that is, "
+            + self.ORDINARY_USE + " When drafting, the Implementer counts "
+            "every fault path that they describe as ordinary use, however "
+            "rare the fault. A " + self.OUTSIDE + ", and a "
+            + self.BEST_EFFORT, rule)
         triage = flat(
             (PROJECT_ROOT / "docs/agents/issue-tracker.md").read_text())
         self.assertIn(
-            "A " + self.DRAFTING + ". Otherwise " + self.READING, triage)
+            "The " + self.ORDINARY + " defines it ([spec §12.3]"
+            "(../agent-squad-spec.md#123-squad-reviewer-mandatory-rules) "
+            "rule 6): " + self.ORDINARY_USE + " Triage counts every fault "
+            "path that they describe as ordinary use, however rare the "
+            "fault. A " + self.OUTSIDE + ". A " + self.BEST_EFFORT, triage)
 
 
 class StrandedDraftSkillTests(unittest.TestCase):
@@ -1563,10 +1667,11 @@ class ClosingPassSkillTests(unittest.TestCase):
             "that the fixes, or a base branch merged in between, broke.",
             "Do not search the rest of the PR, and still publish any other "
             "finding you come across.",
-            "it stays blocking if its effect is one of the four that the "
-            "severity block names (section 6), and is otherwise `optional` "
-            "with `\"deferred\": true` (section 7). One that would be "
-            "optional anyway is an ordinary optional finding.",
+            "it stays blocking only when the severity block's paragraph that "
+            "begins \"Whatever its likelihood\" makes it blocking (section "
+            "6), and is otherwise `optional` with `\"deferred\": true` "
+            "(section 7). One that would be optional anyway is an ordinary "
+            "optional finding.",
             "A failed check still prevents approval.",
             "The summary says that the pass was a closing pass, names the "
             "previous reviewed head, and lists each deferred finding.",
@@ -1635,8 +1740,14 @@ class ClosingPassSkillTests(unittest.TestCase):
         ), policy)
         spec_rule = flat(spec_rule_raw)
         self.assert_each((
-            "since #197, \"it is never optional\" holds outside a closing "
-            "pass.",
+            "The block is marked adapted because its paragraphs 2 to 6 are "
+            "not in the original prompt (#182, #205).",
+            # The note keeps the conditions of the quoted rules (REV-5).
+            "blocking when the criterion fails in ordinary use or in a case "
+            "the Task itself states and someone would meet the effect,",
+            "other text for people by whether a person who follows it would "
+            "go wrong in the ordinary case without the program telling "
+            "them.",
             "**Closing pass (#197).** In a closing pass (rule 5), a finding "
             "outside the fixes that would otherwise be blocking,",
             "A deferred finding always gets a follow-up issue, although the "
@@ -1767,3 +1878,293 @@ class ClosingPassSkillTests(unittest.TestCase):
             "which refuses a rejection of a deferred finding without "
             "`--deferred-to` (#197);",
         ), self.spec_implementer)
+
+
+class SeverityRuleSkillTests(unittest.TestCase):
+    """#205: how a finding's severity is weighed, in both skills and in spec
+    §12.2, §12.3, and §20."""
+
+    def setUp(self) -> None:
+        self.spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        self.spec = flat(self.spec_raw)
+        self.reviewer_raw = packaged_skill("squad-reviewer").decode()
+        self.reviewer = flat(self.reviewer_raw)
+        self.implementer_raw = packaged_skill("squad-implementer").decode()
+        self.implementer = flat(self.implementer_raw)
+        self.spec_implementer = section(
+            self.spec, "### 12.2 `squad-implementer`: mandatory rules",
+            "### 12.3")
+        self.spec_reviewer = section(
+            self.spec, "### 12.3 `squad-reviewer`: mandatory rules",
+            "### 12.4")
+
+    def assert_each(self, rules: tuple[str, ...], text: str) -> None:
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
+    def test_two_paragraphs_follow_the_lists_outside_the_block(self) -> None:
+        policy_raw = section(
+            self.reviewer_raw, "## 6. Severity and follow-up policy", "## 7.")
+        # Paragraphs as Markdown separates them, by blank lines, each with
+        # its wrapping joined: the two stand alone between the list and the
+        # next rule (REV-4).
+        parts = policy_raw.split("\n\n")
+        paragraphs = [flat(part) for part in parts]
+        at = paragraphs.index(FIRST_LIST)
+        # Neither paragraph is indented into the list item before it, or
+        # quoted (REV-4).
+        for part in parts[at:at + 2]:
+            for line in part.strip("\n").split("\n"):
+                with self.subTest(line=line):
+                    self.assertEqual(line, line.lstrip())
+                    self.assertFalse(line.startswith(("-", ">")))
+        self.assertEqual(paragraphs[at - 2], "Normally non-blocking:")
+        self.assertTrue(paragraphs[at - 1].startswith(
+            "- naming preferences;"))
+        self.assertTrue(paragraphs[at - 1].endswith(
+            "- requests to expand the captured task."))
+        self.assertEqual(paragraphs[at + 1], IMPACT)
+        self.assertTrue(paragraphs[at + 2].startswith(
+            "Do not create a second finding ID"))
+        spec_rule_raw = section(
+            self.spec_raw, "6. **Severity and follow-up policy [adapted]:**",
+            "7. **Publish [adapted].**")
+        self.assertIn(
+            "the skill has two paragraphs as plain text, outside the quoted "
+            "block (#205): \"" + FIRST_LIST + "\" and \"" + IMPACT + "\"",
+            flat(spec_rule_raw))
+        for name, text in (("skill", policy_raw), ("spec", spec_rule_raw)):
+            for run in quote_runs(text.encode()):
+                with self.subTest(source=name, run=run[:40]):
+                    self.assertNotIn(b"The first list limits", run)
+                    self.assertNotIn(b"paragraph of a blocking finding", run)
+
+    def test_a_closing_pass_names_the_effects_paragraph(self) -> None:
+        self.assertIn(
+            "When such a finding would be blocking outside a closing pass, it "
+            "stays blocking only when the severity block's paragraph that "
+            "begins \"Whatever its likelihood\" makes it blocking (section "
+            "6), and is otherwise `optional` with `\"deferred\": true` "
+            "(section 7).",
+            section(self.reviewer, "## 5. Two-axis review", "## 6."))
+        self.assertIn(
+            "is deferred: `optional`, with `\"deferred\": true` in its "
+            "`--threads` entry. It stays blocking only when the block's "
+            "paragraph that begins \"Whatever its likelihood\" makes it "
+            "blocking. A deferred finding always gets a follow-up issue,",
+            section(self.reviewer, "## 6. Severity", "## 7."))
+        self.assertIn(
+            "when such a finding would be blocking outside a closing pass, "
+            "it stays blocking only when the severity block's paragraph that "
+            "begins \"Whatever its likelihood\" makes it blocking (rule 6, "
+            "#205), and is otherwise `optional` with `deferred: true`;",
+            section(self.spec_reviewer, "5. **Two-axis review",
+                    "6. **Severity"))
+        self.assertIn(
+            "is deferred: `optional`, with `deferred: true` in its "
+            "`--threads` entry. It stays blocking only when the block's "
+            "paragraph that begins \"Whatever its likelihood\" makes it "
+            "blocking (#205). A deferred finding always gets a follow-up "
+            "issue,",
+            section(self.spec_reviewer, "6. **Severity", "7. **Publish"))
+        # The effects are worded in the block alone.
+        for name, text in (("skill", self.reviewer),
+                           ("spec", self.spec_reviewer)):
+            with self.subTest(source=name):
+                for old in ("one of the four", "second paragraph",
+                            "reaches credentials",
+                            "lets untrusted text reach"):
+                    self.assertNotIn(old, text)
+                self.assertEqual(
+                    text.count("letting untrusted text reach a terminal"), 1)
+        readme = flat((PROJECT_ROOT / "README.md").read_text())
+        self.assertIn(
+            "A finding outside them that would otherwise block stays "
+            "blocking only when its evidence shows the defect itself "
+            "reaching one of four effects: credentials, secrets, tokens, or "
+            "forge identities; untrusted text reaching a terminal, a shell, "
+            "an interpreter, a query, a file path, or a web page unescaped "
+            "or unvalidated; a review, approval, decision, or merge that the "
+            "rules would refuse; or data, files, branches, or history "
+            "deleted or irreversibly changed when the command was not asked "
+            "to replace them. Otherwise it becomes an optional *deferred "
+            "finding*.", readme)
+        self.assertNotIn("unless it touches credentials", readme)
+
+    def test_a_rejection_that_argues_severity_goes_to_the_developer(
+        self,
+    ) -> None:
+        self.assertIn(
+            "Without a Developer decision on the finding, accept a rejection "
+            "of a blocking finding only when its evidence shows that the "
+            "finding is wrong or already satisfied. A reply that grants the "
+            "defect is verified as `not-fixed`, whatever it says about how "
+            "seldom the defect is reached or how little it matters: a "
+            "disagreement about severity is the Developer's to decide. When "
+            "a Developer decision on the finding says that it is not fixed "
+            "in this PR, verify a rejection that cites the decision as "
+            "`rejection-accepted`; the latest decision that names a finding "
+            "is authoritative for it.",
+            section(self.reviewer, "## 4. Verify dispositions", "## 5."))
+        self.assertIn(
+            "without a Developer decision on the finding, the Reviewer "
+            "accepts a rejection of a blocking finding only when its "
+            "evidence shows that the finding is wrong or already satisfied, "
+            "and a reply that grants the defect is verified as `not-fixed`, "
+            "whatever it says about how seldom the defect is reached or how "
+            "little it matters, because a disagreement about severity is "
+            "the Developer's to decide; when a Developer decision on the "
+            "finding says that it is not fixed in this PR, the Reviewer "
+            "verifies a rejection that cites the decision as "
+            "`rejection-accepted` (§7.6: the latest decision that names a "
+            "finding is authoritative for it, #205);",
+            section(self.spec_reviewer, "4. **Verify dispositions",
+                    "5. **Two-axis review"))
+        self.assertIn(
+            "Do not reject a blocking finding on the ground that it should "
+            "have been optional. Fix it. When you judge that the fix does "
+            "not belong in this PR, use `--disposition needs-human` and name "
+            "that decision; section 7 says how the question goes to the "
+            "Developer and how the answer is recorded. When the Developer "
+            "decides that the finding is not fixed in this PR, record the "
+            "decision on the finding and then reply `--disposition "
+            "rejected`, citing it. When the decision asks for a follow-up "
+            "issue, the finding goes into the PR's follow-up issue as "
+            "section 6 states, and the reply names that issue in its text.",
+            section(self.implementer, "## 5. Consume feedback", "## 6."))
+        self.assertIn(
+            "the Implementer does not reject a blocking finding on the "
+            "ground that it should have been optional but fixes it, and "
+            "when it judges that the fix does not belong in this PR, it uses "
+            "`--disposition needs-human` and names that decision, which "
+            "goes to the Developer and is recorded as rule 7 states; when "
+            "the Developer decides that the finding is not fixed in this PR, "
+            "the Implementer records the decision on the finding and then "
+            "replies `--disposition rejected`, citing it, and when the "
+            "decision asks for a follow-up issue, the finding goes into the "
+            "PR's follow-up issue as rule 6 states, and the reply names that "
+            "issue in its text (#205);",
+            section(self.spec_implementer, "5. **Handling review feedback",
+                    "6. **Non-blocking"))
+        # The general rule for a rejection allows citing that decision
+        # (REV-2).
+        self.assertIn(
+            "- `--disposition rejected`: for a blocking thread, cite concrete "
+            "existing code, tests, or evidence that demonstrates the finding "
+            "is wrong, or cite the Developer's decision on the finding that "
+            "it is not fixed in this PR (below).",
+            section(self.implementer, "## 5. Consume feedback", "## 6."))
+        self.assertIn(
+            "- `rejected` is followed by concrete evidence: the existing code "
+            "or test that already satisfies the finding, or the reason the "
+            "finding is wrong; or, on a blocking finding for which a "
+            "Developer decision says that it is not fixed in this PR, a "
+            "citation of that decision (§7.6, §12.2 rule 5, #205).",
+            section(self.spec, "### 7.5 Dispositions", "### 7.6"))
+
+    def test_the_follow_ups_of_one_pr_share_one_issue(self) -> None:
+        optional = section(self.implementer_raw,
+                           "## 6. Non-blocking and optional findings",
+                           "## 7.")
+        runs = quote_runs(optional.encode())
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn(b"go into one issue", runs[0])
+        # The deferred-findings paragraph still follows the block directly.
+        self.assertIn(
+            runs[0] + b"\nDeferred findings are the exception to",
+            optional.encode())
+        self.assertIn(
+            "that the PR fixed it. The follow-ups that you accept for one PR "
+            "go into one issue, the PR's follow-up issue. The first time you "
+            "defer a finding of the PR to follow-up work, whether an "
+            "optional finding or a blocking finding that the Developer sent "
+            "to a follow-up (section 5), file the issue with `agent-squad "
+            "issue create --as implementer --title <text> --body <file> "
+            "--from-issue <N> --from-pr <PR>` and state the finding in the "
+            "body. A later one gets no new issue: state the finding in a "
+            "comment on that issue with `agent-squad issue comment --as "
+            "implementer --issue <M> --body <file>`. Each of these "
+            "`--deferred-to` replies names that issue, and the reply on a "
+            "blocking finding names it in its text. If that issue is no "
+            "longer open, file a new one and use it from then on. Whether an "
+            "optional finding gets a follow-up at all is still decided by the "
+            "block above. The deferred findings of a closing pass keep their "
+            "own rules in the paragraph above.",
+            flat(optional))
+        rule = section(self.spec_implementer, "6. **Non-blocking",
+                       "7. **Needs-human")
+        self.assertIn(
+            "that the PR fixed it. **One follow-up issue for each PR "
+            "(#205).** Outside the block, the skill says that the follow-ups "
+            "the Implementer accepts for one PR go into one issue, the PR's "
+            "follow-up issue. The first time it defers a finding of the PR "
+            "to follow-up work, whether an optional finding or a blocking "
+            "finding that the Developer sent to a follow-up (rule 5), it "
+            "files the issue with `issue create --from-issue <N> --from-pr "
+            "<PR>` and states the finding in the body. A later one gets no "
+            "new issue: the Implementer states the finding in a comment on "
+            "that issue with `issue comment`. Each of these `--deferred-to` "
+            "replies names that issue, and the reply on a blocking finding "
+            "names it in its text. If that issue is no "
+            "longer open, the Implementer files a new one and uses it from "
+            "then on. Whether an optional finding gets a follow-up at all is "
+            "decided by the block, as before, and the rules above for the "
+            "deferred findings of a closing pass are unchanged.", rule)
+        # Section 2 and rule 2 name the exception after each sentence.
+        workflow = section(self.implementer, "## 2. Implement and publish",
+                           "## 3.")
+        self.assert_each((
+            "Do not use it for progress chatter, for questions to the "
+            "Developer, or for anything the PR already records. The one "
+            "exception is a later follow-up of a PR, which you state in a "
+            "comment on that PR's open follow-up issue (section 6).",
+            "--from-issue <N> [--from-pr <PR>]`. The exception is a "
+            "follow-up of a PR whose follow-up issue is still open: section "
+            "6 adds it to that issue with `issue comment` instead.",
+        ), workflow)
+        self.assert_each((
+            "or for anything the PR already records, except to state a later "
+            "follow-up of a PR on that PR's open follow-up issue (rule 6, "
+            "#205).",
+            "`issue create --from-issue <N> [--from-pr <PR>]`, except a "
+            "follow-up of a PR whose follow-up issue is still open, which "
+            "rule 6 adds to that issue with `issue comment` (#205);",
+        ), section(self.spec_implementer, "2. **Implementation workflow",
+                   "3. **Request a review"))
+
+    def test_the_retired_wording_is_gone(self) -> None:
+        history = section(self.spec, "## 20. Decision History",
+                          "# Appendix A")
+        outside_history = self.spec.replace(history, "")
+        triage = flat(
+            (PROJECT_ROOT / "docs/agents/issue-tracker.md").read_text())
+        for phrase in ("never optional",
+                       "documented operating conditions can produce"):
+            for name, text in (("reviewer", self.reviewer),
+                               ("implementer", self.implementer),
+                               ("issue-tracker", triage),
+                               ("spec outside §20", outside_history)):
+                with self.subTest(phrase=phrase, source=name):
+                    self.assertNotIn(phrase, text)
+
+    def test_the_decision_history_records_the_change(self) -> None:
+        history = section(self.spec, "## 20. Decision History",
+                          "# Appendix A")
+        entry = section(
+            history, "**Severity weighed by how a defect is reached in "
+            "v0.10.0.**", "# Appendix A")
+        self.assert_each((
+            "On the eight pull requests #185, #188, #189, #190, #191, #192, "
+            "#194, and #204 the Reviewer raised 71 findings, 68 of them "
+            "blocking.",
+            "On 2026-12-05 the Developer decided eight things.",
+            "Eighth, this change merges before #195,",
+            "Its effect cannot be shown before release, because the "
+            "automated suite calls no model and no PR is reviewed under its "
+            "own changed skill rules (§13).",
+        ), entry)
+        # It follows the paragraph of #197, which ends §20 before it.
+        self.assertIn(
+            "and the `deferred` counts of the reviews after it. **Severity "
+            "weighed by how a defect is reached in v0.10.0.**", history)
