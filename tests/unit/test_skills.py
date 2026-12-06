@@ -1742,6 +1742,12 @@ class ClosingPassSkillTests(unittest.TestCase):
         self.assert_each((
             "The block is marked adapted because its paragraphs 2 to 6 are "
             "not in the original prompt (#182, #205).",
+            # The note keeps the conditions of the quoted rules (REV-5).
+            "blocking when the criterion fails in ordinary use or in a case "
+            "the Task itself states and someone would meet the effect,",
+            "other text for people by whether a person who follows it would "
+            "go wrong in the ordinary case without the program telling "
+            "them.",
             "**Closing pass (#197).** In a closing pass (rule 5), a finding "
             "outside the fixes that would otherwise be blocking,",
             "A deferred finding always gets a follow-up issue, although the "
@@ -1903,8 +1909,16 @@ class SeverityRuleSkillTests(unittest.TestCase):
         # Paragraphs as Markdown separates them, by blank lines, each with
         # its wrapping joined: the two stand alone between the list and the
         # next rule (REV-4).
-        paragraphs = [flat(part) for part in policy_raw.split("\n\n")]
+        parts = policy_raw.split("\n\n")
+        paragraphs = [flat(part) for part in parts]
         at = paragraphs.index(FIRST_LIST)
+        # Neither paragraph is indented into the list item before it, or
+        # quoted (REV-4).
+        for part in parts[at:at + 2]:
+            for line in part.strip("\n").split("\n"):
+                with self.subTest(line=line):
+                    self.assertEqual(line, line.lstrip())
+                    self.assertFalse(line.startswith(("-", ">")))
         self.assertEqual(paragraphs[at - 2], "Normally non-blocking:")
         self.assertTrue(paragraphs[at - 1].startswith(
             "- naming preferences;"))
