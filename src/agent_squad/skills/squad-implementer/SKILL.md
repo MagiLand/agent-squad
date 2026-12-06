@@ -398,8 +398,8 @@ one gets no new issue: state the finding in a comment on that issue with
 `agent-squad issue comment --as implementer --issue <M> --body <file>`. Each of
 these `--deferred-to` replies names that issue. If that issue is no longer
 open, file a new one and use it from then on. Whether an optional finding gets
-a follow-up at all is decided by the block above, as before. The deferred
-findings of a closing pass keep their own rules in the paragraph above.
+a follow-up at all is still decided by the block above. The deferred findings
+of a closing pass keep their own rules in the paragraph above.
 
 ## 7. Human decisions and Task amendments
 
