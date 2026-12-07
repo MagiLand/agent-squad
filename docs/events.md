@@ -184,8 +184,9 @@ before that line existed. `budget` comes from its header.
 `closing_pass`, `deferred`, `merge_hold`, and `hold_item` come from the
 same read as the other keys of a `review post` outcome, so the rules for a
 `null` outcome and for best effort apply to them as to the others. The four
-`paths_*` keys come from the review's two commits alone: a failed path check
-makes only them `null` ([Path check](#path-check)).
+`paths_*` keys come instead from the review's two commits and the
+configuration the run read, not from the read that decides, and a failed
+path check makes only them `null` ([Path check](#path-check)).
 
 ### Which read decides a review
 
@@ -459,6 +460,10 @@ and then every argument up to the next one that looks like an option.
   - A configured pattern that matches nothing, such as one with braces or a
     mistyped folder, records `false` for every PR without a message. Only
     a leading `/` or `./` is refused.
+  - A CLI older than schema version 4 refuses a configuration that has
+    `review_before_merge_paths`, as it refuses any field it does not know,
+    so while machines that share such a configuration run different
+    versions, the older ones post no review and record no outcome for it.
 - **Counting each write once.** Count each review once by `project`, `pr`, and
   `outcome.pass`: a `--resume` run repeats the pass of the run that published
   it. A published review whose run recorded `outcome: null` is not counted
@@ -503,9 +508,11 @@ and then every argument up to the next one that looks like an option.
   error while computing it, such as a failing `git diff`, records
   `outcome: null` and leaves the exit code, standard output, and standard
   error unchanged. A failed path check is the one exception: it makes only
-  the four `paths_*` keys `null` ([Path check](#path-check)). So does a Ctrl-C while it is computed, and a Ctrl-C
-  while the event is written can lose the event instead: either way the
-  command has already finished. Recording never writes to or flushes
+  the four `paths_*` keys `null` ([Path check](#path-check)). A Ctrl-C
+  while the outcome is computed, the path check included, makes the whole
+  outcome `null` and leaves the command unchanged in the same way, and a
+  Ctrl-C while the event is written can lose the event instead: either way
+  the command has already finished. Recording never writes to or flushes
   standard output or standard error, so waiting for a slow reader of the
   output, and a Ctrl-C during that wait, come after recording, as they
   would with recording off. Computing the outcome can therefore delay, by

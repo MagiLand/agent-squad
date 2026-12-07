@@ -9,8 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_squad.anchors import PATH_GROUPS, path_check
+from agent_squad.anchors import path_check
 from agent_squad.events import OUTCOME_FIELDS
+from tests._support import PROJECT_ROOT
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
 from tests.integration.test_events import (
     forge_calls, read_events, wrap_git, without_commits,
@@ -25,6 +26,33 @@ GROUP_FILES = {
     "ci": ".github/workflows/ci.yml",
 }
 REGULAR, EXECUTABLE, LINK, SUBMODULE = "100644", "100755", "120000", "160000"
+# The built-in patterns as the brief of #200 lists them, kept apart from
+# the CLI's own list so that an entry missing there fails a test (REV-2).
+BRIEF_PATTERNS = {
+    "fixed": ("**/.gitattributes",),
+    "instructions": (
+        "**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md",
+        "**/CLAUDE.local.md", "**/.claude/**", "**/.codex/**",
+        "**/.agents/**", "**/.mcp.json",
+    ),
+    "ci": (
+        ".github/workflows/**", ".forgejo/workflows/**",
+        ".gitea/workflows/**", "**/action.yml", "**/action.yaml",
+    ),
+}
+
+
+def isolated_environment(home: Path) -> dict[str, str]:
+    """The caller's environment without any Git variable, and with no
+    system, global, or user Git configuration or attributes, as the forge
+    fixtures run Git (REV-3)."""
+    return {
+        **{key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")},
+        "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
 
 
 class Repository:
@@ -33,7 +61,9 @@ class Repository:
 
     def __init__(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name) / "repository"
+        self.root.mkdir()
+        self.env = isolated_environment(Path(self.directory.name) / "home")
         self.blobs: dict[str, str] = {}
         self.commits: dict[str, str] = {}
         self.git("init", "-q")
@@ -49,7 +79,7 @@ class Repository:
             env: dict | None = None) -> str:
         result = subprocess.run(
             ["git", *args], cwd=self.root, input=data, capture_output=True,
-            env={**os.environ, **(env or {})}, timeout=90, shell=False,
+            env={**self.env, **(env or {})}, timeout=90, shell=False,
         )
         if result.returncode:
             raise AssertionError(result.stderr.decode(errors="replace"))
@@ -90,6 +120,11 @@ class PathCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = Repository()
         self.addCleanup(self.repo.close)
+        # The path check reads the process environment: give it the
+        # fixture's, so no caller's GIT_DIR or configuration reaches it.
+        isolated = patch.dict(os.environ, self.repo.env, clear=True)
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.base_entries = {"README": "readme\n"}
 
     def check(self, base: dict, head: dict,
@@ -108,7 +143,7 @@ class PathCheckTests(unittest.TestCase):
                            {**self.base_entries, path: "content\n"})
 
     def test_every_builtin_pattern_counts_for_its_group(self) -> None:
-        for group, patterns in PATH_GROUPS.items():
+        for group, patterns in BRIEF_PATTERNS.items():
             for pattern in patterns:
                 name = pattern.removeprefix("**/").replace("/**",
                                                            "/settings.json")
@@ -184,6 +219,29 @@ class PathCheckTests(unittest.TestCase):
                     base, {**base, "guide.md": "x\n"},
                     patterns)["paths_configured"])
 
+    def test_a_callers_git_variables_reach_neither_fixture_nor_check(
+        self,
+    ) -> None:
+        sibling = Path(self.repo.directory.name) / "sibling"
+        subprocess.run(["git", "init", "-q", str(sibling)], check=True,
+                       env=self.repo.env)
+        subprocess.run(["git", "-C", str(sibling), "config", "user.name",
+                        "Sibling marker"], check=True, env=self.repo.env)
+        caller = {"GIT_DIR": str(sibling / ".git"),
+                  "GIT_WORK_TREE": str(sibling)}
+        with patch.dict(os.environ, caller):
+            repo = Repository()
+            self.addCleanup(repo.close)
+            base = repo.commit({"README": "x\n"})
+            head = repo.commit({"README": "x\n", "AGENTS.md": "rules\n"})
+            with patch.dict(os.environ, repo.env, clear=True):
+                result = path_check(repo.root, base, head, None)
+        self.assertEqual(result["paths_instructions"], True)
+        self.assertEqual(subprocess.run(
+            ["git", "-C", str(sibling), "config", "user.name"],
+            capture_output=True, text=True, env=self.repo.env,
+        ).stdout.strip(), "Sibling marker")
+
     def test_git_settings_do_not_change_the_result(self) -> None:
         repo = self.repo
         submodule = repo.commit({"inner": "x\n"})
@@ -250,6 +308,89 @@ def shape(value: object) -> object:
     if isinstance(value, list):
         return [shape(item) for item in value]
     return None
+
+
+# What the run of matching_run gave at the base of this change, 1a4c276,
+# on each fake. To capture it again, check out that commit's src/ and run
+# python -m tests.integration.test_path_check capture <its src folder>.
+BASE_RUNS = PROJECT_ROOT / "tests/fixtures/path_check_base_runs.json"
+
+
+def forge_name(f: ForgeFixture) -> str:
+    return "forgejo" if isinstance(f, ForgejoFixture) else "github"
+
+
+def matching_run(f: ForgeFixture, configured: bool,
+                 source: Path | None = None) -> dict:
+    """Run reviewer launch, an approving review post, status, and pr merge
+    on a PR that adds a symbolic link and a file of each group, with
+    ``*.py`` configured when ``configured``; return each output's keys and
+    the forge and Herdr calls, with what differs between fixtures
+    replaced. ``source`` runs another CLI's sources."""
+    f.initialize()
+    f.candidate()
+    f.create_pr()
+    if configured:
+        path = f.repo / ".agent-squad/config.json"
+        config = json.loads(path.read_text())
+        config["review_before_merge_paths"] = ["*.py"]
+        path.write_text(json.dumps(config))
+    (f.worktree / "link").symlink_to("example.py")
+    f.git("add", "link", cwd=f.worktree)
+    for name in GROUP_FILES.values():
+        target = f.worktree / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# fixture\n")
+        f.git("add", name, cwd=f.worktree)
+    f.git("commit", "-q", "-m", "test: add files", cwd=f.worktree)
+    f.git("push", "-q", "origin", "HEAD", cwd=f.worktree)
+    head = f.git("rev-parse", "HEAD", cwd=f.worktree)
+    if source is not None:
+        f.env["PYTHONPATH"] = str(source)
+    start = len(f.read_model()["calls"])
+    herdr = len(f.herdr_model()["calls"])
+    outputs = {}
+    for args in (
+        ("reviewer", "launch", "--pr", "1"),
+        ("review", "post", "--as", "reviewer", "--pr", "1", "--head", head,
+         "--base", f.base, "--verdict", "approved", "--summary", f.summary,
+         "--verified-dispositions", f.verified, "--threads",
+         f.write("threads.json", "[]")),
+        ("status", "--pr", "1"),
+        ("pr", "merge", "--as", "implementer", "--pr", "1"),
+    ):
+        merge = args[0] == "pr"
+        result = f.run([sys.executable, "-m", "agent_squad", *args, "--json"],
+                       cwd=f.repo if merge else f.worktree)
+        if (result.returncode, result.stderr) != (0, ""):
+            raise AssertionError(f"{args}: {result.returncode}"
+                                 f" {result.stderr}")
+        output = json.loads(result.stdout)
+        if merge and output.get("merged") is not True:
+            raise AssertionError(f"not merged: {output}")
+        outputs[" ".join(args[:2])] = shape(output)
+    return {
+        "outputs": outputs,
+        "calls": [
+            json.loads(without_commits(calls).replace(str(f.root), "<root>")
+                       .replace(head[:7], "<short>"))
+            for calls in (forge_calls(f, start),
+                          f.herdr_model()["calls"][herdr:])
+        ],
+    }
+
+
+def capture(source: Path) -> None:
+    """Write BASE_RUNS from the CLI at ``source``, which predates the
+    configuration field, so the run configures no pattern."""
+    runs = {}
+    for fixture in (ForgeFixture, ForgejoFixture):
+        f = fixture()
+        try:
+            runs[forge_name(f)] = matching_run(f, False, source)
+        finally:
+            f.close()
+    BASE_RUNS.write_text(json.dumps(runs, indent=1, sort_keys=True) + "\n")
 
 
 class ReviewPostContract:
@@ -429,50 +570,15 @@ class ReviewPostContract:
         self.assertEqual(disabled[0], 0)
 
     def test_matching_paths_change_no_command(self) -> None:
-        # The same run on a PR that touches every group and a configured
-        # pattern, and on one that touches none in a repository without
-        # patterns.
-        plain, matching = self.f, self.fresh()
-        self.configure(["*.py"], f=matching)
-        (matching.worktree / "link").symlink_to("example.py")
-        matching.git("add", "link", cwd=matching.worktree)
-        self.add(*GROUP_FILES.values(), f=matching)
-        runs = []
-        for f in (plain, matching):
-            start = len(f.read_model()["calls"])
-            herdr = len(f.herdr_model()["calls"])
-            outputs = []
-            for args in (
-                ("reviewer", "launch", "--pr", "1"),
-                ("review", "post", "--as", "reviewer", "--pr", "1",
-                 "--head", f.git("rev-parse", "HEAD", cwd=f.worktree),
-                 "--base", f.base, "--verdict", "approved", "--summary",
-                 f.summary, "--verified-dispositions", f.verified,
-                 "--threads", f.write("threads.json", "[]")),
-                ("status", "--pr", "1"),
-            ):
-                result = f.run(
-                    [sys.executable, "-m", "agent_squad", *args, "--json"],
-                    cwd=f.worktree)
-                self.assertEqual((result.returncode, result.stderr),
-                                 (0, ""), args)
-                outputs.append(shape(json.loads(result.stdout)))
-            # Each fixture has its own folder, and the Reviewer's name
-            # holds its head's short commit ID.
-            short = f.git("rev-parse", "--short=7", "HEAD", cwd=f.worktree)
-            runs.append([
-                without_commits(calls).replace(str(f.root), "<root>")
-                .replace(short, "<short>")
-                for calls in (forge_calls(f, start),
-                              f.herdr_model()["calls"][herdr:])
-            ] + [outputs])
-        self.assertEqual(runs[0], runs[1])
-        self.assertEqual(self.paths(matching), (True, True, True, True))
-        status = matching.status()
-        self.assertIsNone(status["merge_hold"])
-        merged = matching.cli("pr", "merge", "--as", "implementer", "--pr",
-                              "1", cwd=matching.repo)
-        self.assertTrue(merged["merged"])
+        # A PR that touches every group and a configured pattern gives the
+        # keys, the forge calls, and the Herdr calls that the same run gave
+        # at the base of this change (REV-1).
+        f = self.fixture()
+        self.addCleanup(f.close)
+        result = matching_run(f, configured=True)
+        self.assertEqual(self.paths(f), (True, True, True, True))
+        expected = json.loads(BASE_RUNS.read_text())[forge_name(f)]
+        self.assertEqual(result, expected)
 
     def test_no_event_holds_a_path_a_pattern_or_the_hold_text(self) -> None:
         f = self.f
@@ -567,4 +673,7 @@ class ForgejoReviewPostTests(ReviewPostContract, unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["capture"]:
+        capture(Path(sys.argv[2]).resolve())
+    else:
+        unittest.main()

@@ -1,0 +1,1273 @@
+{
+ "forgejo": {
+  "calls": [
+   [
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/issues/1/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/issues/1/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/user"
+    ],
+    [
+     "GET",
+     "/api/v1/version"
+    ],
+    [
+     "POST",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews/102"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=2"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews/102/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/issues/1/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=2"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews/102/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/issues/1/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=2"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews/102/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/issues/1/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/commits/<commit>/status?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/branch_protections/main"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews?limit=50&page=2"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1/reviews/102/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/issues/1/comments"
+    ],
+    [
+     "GET",
+     "/api/v1/user"
+    ],
+    [
+     "GET",
+     "/api/v1/version"
+    ],
+    [
+     "POST",
+     "/api/v1/repos/MagiLand/trial/pulls/1/merge"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/pulls/1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/branches/issue-1"
+    ],
+    [
+     "GET",
+     "/api/v1/repos/MagiLand/trial/branches/issue-1"
+    ]
+   ],
+   [
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "agent",
+     "get",
+     "implementer"
+    ],
+    [
+     "agent",
+     "get",
+     "reviewer-pr1-<short>"
+    ],
+    [
+     "--version"
+    ],
+    [
+     "api",
+     "schema",
+     "--json"
+    ],
+    [
+     "agent",
+     "--help"
+    ],
+    [
+     "agent",
+     "start",
+     "--help"
+    ],
+    [
+     "agent",
+     "prompt",
+     "--help"
+    ],
+    [
+     "agent",
+     "get",
+     "--help"
+    ],
+    [
+     "worktree",
+     "--help"
+    ],
+    [
+     "worktree",
+     "open",
+     "--help"
+    ],
+    [
+     "worktree",
+     "remove",
+     "--help"
+    ],
+    [
+     "workspace",
+     "--help"
+    ],
+    [
+     "workspace",
+     "get",
+     "--help"
+    ],
+    [
+     "workspace",
+     "close",
+     "--help"
+    ],
+    [
+     "api",
+     "snapshot",
+     "--help"
+    ],
+    [
+     "api",
+     "snapshot"
+    ],
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "integration",
+     "status"
+    ],
+    [
+     "worktree",
+     "open",
+     "--cwd",
+     "<root>/repository",
+     "--path",
+     "<root>/repository/.agent-squad/worktrees/reviewer-pr1-<short>",
+     "--label",
+     "reviewer-pr1-<short>",
+     "--no-focus"
+    ],
+    [
+     "workspace",
+     "get",
+     "w1"
+    ],
+    [
+     "api",
+     "snapshot"
+    ],
+    [
+     "agent",
+     "start",
+     "reviewer-pr1-<short>",
+     "--kind",
+     "claude",
+     "--pane",
+     "w1:p1"
+    ],
+    [
+     "agent",
+     "prompt",
+     "reviewer-pr1-<short>",
+     "/squad-reviewer pr=1 head=<commit> base=<commit> implementer=implementer"
+    ],
+    [
+     "agent",
+     "get",
+     "reviewer-pr1-<short>"
+    ],
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "agent",
+     "get",
+     "implementer"
+    ],
+    [
+     "agent",
+     "get",
+     "reviewer-pr1-<short>"
+    ],
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "agent",
+     "get",
+     "implementer"
+    ],
+    [
+     "workspace",
+     "get",
+     "w1"
+    ],
+    [
+     "api",
+     "snapshot"
+    ],
+    [
+     "worktree",
+     "remove",
+     "--workspace",
+     "w1",
+     "--force"
+    ]
+   ]
+  ],
+  "outputs": {
+   "pr merge": {
+    "approved_head": null,
+    "branch_rules": {
+     "visibility": null
+    },
+    "cleanup": [
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": {
+       "kind": null,
+       "pane_id": null,
+       "removed": null,
+       "terminal_id": null,
+       "workspace_id": null
+      },
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     }
+    ],
+    "cleanup_command": null,
+    "closes_issue": null,
+    "exit_code": null,
+    "fast_forward": {
+     "command": null,
+     "from": null,
+     "reason": null,
+     "result": null,
+     "to": null
+    },
+    "forge_head": null,
+    "forge_head_branch": null,
+    "head": null,
+    "integration": null,
+    "merge_answer": null,
+    "merge_commit": null,
+    "merge_method": null,
+    "merge_record": {
+     "path": null,
+     "reason": null,
+     "result": null
+    },
+    "mergeable_state": null,
+    "merged": null,
+    "merged_head": null,
+    "merged_outside_pr_merge": null,
+    "message": null,
+    "moved_base": null,
+    "pr": null
+   },
+   "review post": {
+    "findings": [],
+    "head": null,
+    "resumed": null,
+    "review_id": null,
+    "verdict": null
+   },
+   "reviewer launch": {
+    "delivery": null,
+    "kind": null,
+    "name": null,
+    "observed_state": null,
+    "pane_id": null,
+    "reused": null,
+    "scratch": null,
+    "target": {
+     "base": null,
+     "base_branch": null,
+     "base_tip": null,
+     "head": null,
+     "head_branch": null,
+     "pr": null
+    },
+    "terminal_id": null,
+    "workspace_id": null,
+    "worktree": null
+   },
+   "status --pr": {
+    "approval": {
+     "approved": null,
+     "reasons": []
+    },
+    "budget": {
+     "effective": null,
+     "remaining": null,
+     "used": null
+    },
+    "can_read_branch_rules": null,
+    "can_read_thread_resolution": null,
+    "can_resolve_threads": null,
+    "capabilities": {
+     "can_read_branch_rules": null,
+     "can_read_thread_resolution": null,
+     "can_resolve_threads": null
+    },
+    "ci": {
+     "checks": [],
+     "head": null,
+     "summary": null,
+     "unfinished_runs": []
+    },
+    "closes_issue": null,
+    "closing_pass": null,
+    "current_review_unacted": {
+     "author": null,
+     "base": null,
+     "body": null,
+     "commit_id": null,
+     "created_at": null,
+     "current": null,
+     "findings": [],
+     "head": null,
+     "id": null,
+     "pr": null,
+     "state": null,
+     "verdict": null
+    },
+    "decisions": [],
+    "diagnostics": [],
+    "effective_task": null,
+    "findings": [],
+    "gates": {
+     "budget_exhausted": null,
+     "needs_decision": null,
+     "not_pushed": null,
+     "reviewer_live": null,
+     "same_head_requires_rejections": null,
+     "stopped": null,
+     "task_amended": null,
+     "unaddressed_findings": null,
+     "unanchored_findings": null
+    },
+    "general_decisions": [],
+    "implementation_report": null,
+    "merge_hold": null,
+    "merge_instruction": null,
+    "next_action": null,
+    "optional_findings": [],
+    "paths": {
+     "base_branch": null,
+     "issue_scratch": null,
+     "primary": null,
+     "scratch": null,
+     "scratch_root": null,
+     "worktree_root": null
+    },
+    "pending_draft": null,
+    "pending_drafts": [],
+    "pr": {
+     "base": null,
+     "base_branch": null,
+     "evidence": {
+      "author": null,
+      "body": null,
+      "created_at": null,
+      "id": null
+     },
+     "head": null,
+     "head_branch": null,
+     "merge_commit": null,
+     "mergeable_state": null,
+     "merged": null,
+     "number": null,
+     "state": null,
+     "title": null
+    },
+    "reasons": [
+     null
+    ],
+    "reviews": [
+     {
+      "author": null,
+      "base": null,
+      "body": null,
+      "commit_id": null,
+      "created_at": null,
+      "current": null,
+      "findings": [],
+      "head": null,
+      "id": null,
+      "pr": null,
+      "state": null,
+      "verdict": null
+     }
+    ],
+    "stops": [],
+    "target": {
+     "base": null,
+     "base_branch": null,
+     "base_tip": null,
+     "head": null,
+     "head_branch": null,
+     "pr": null
+    },
+    "task": null,
+    "task_body_stale": null,
+    "unaddressed_findings": [],
+    "worktrees": [
+     {
+      "branch": null,
+      "head": null,
+      "path": null
+     },
+     {
+      "branch": null,
+      "head": null,
+      "path": null
+     },
+     {
+      "branch": null,
+      "head": null,
+      "path": null
+     }
+    ]
+   }
+  }
+ },
+ "github": {
+  "calls": [
+   [
+    [
+     "auth",
+     "token",
+     "--user",
+     "developer"
+    ],
+    [
+     "api",
+     "graphql",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "auth",
+     "token",
+     "--user",
+     "reviewer"
+    ],
+    [
+     "api",
+     "graphql",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "api",
+     "/user",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/pulls/1/reviews",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "api",
+     "graphql",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "api",
+     "graphql",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "auth",
+     "token",
+     "--user",
+     "developer"
+    ],
+    [
+     "api",
+     "graphql",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "auth",
+     "token",
+     "--user",
+     "developer"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/pulls/1",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/branches/main/protection",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/rules/branches/main?per_page=100&page=1",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "graphql",
+     "--hostname",
+     "github.com",
+     "--method",
+     "POST",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "api",
+     "/user",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/pulls/1/merge",
+     "--hostname",
+     "github.com",
+     "--method",
+     "PUT",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28",
+     "--input",
+     "-"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/git/ref/heads/issue-1",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/git/refs/heads/issue-1",
+     "--hostname",
+     "github.com",
+     "--method",
+     "DELETE",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/git/ref/heads/issue-1",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ],
+    [
+     "api",
+     "/repos/MagiLand/trial/git/ref/heads/issue-1",
+     "--hostname",
+     "github.com",
+     "--method",
+     "GET",
+     "-H",
+     "Accept: application/vnd.github+json",
+     "-H",
+     "X-GitHub-Api-Version: 2022-11-28"
+    ]
+   ],
+   [
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "agent",
+     "get",
+     "implementer"
+    ],
+    [
+     "agent",
+     "get",
+     "reviewer-pr1-<short>"
+    ],
+    [
+     "--version"
+    ],
+    [
+     "api",
+     "schema",
+     "--json"
+    ],
+    [
+     "agent",
+     "--help"
+    ],
+    [
+     "agent",
+     "start",
+     "--help"
+    ],
+    [
+     "agent",
+     "prompt",
+     "--help"
+    ],
+    [
+     "agent",
+     "get",
+     "--help"
+    ],
+    [
+     "worktree",
+     "--help"
+    ],
+    [
+     "worktree",
+     "open",
+     "--help"
+    ],
+    [
+     "worktree",
+     "remove",
+     "--help"
+    ],
+    [
+     "workspace",
+     "--help"
+    ],
+    [
+     "workspace",
+     "get",
+     "--help"
+    ],
+    [
+     "workspace",
+     "close",
+     "--help"
+    ],
+    [
+     "api",
+     "snapshot",
+     "--help"
+    ],
+    [
+     "api",
+     "snapshot"
+    ],
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "integration",
+     "status"
+    ],
+    [
+     "worktree",
+     "open",
+     "--cwd",
+     "<root>/repository",
+     "--path",
+     "<root>/repository/.agent-squad/worktrees/reviewer-pr1-<short>",
+     "--label",
+     "reviewer-pr1-<short>",
+     "--no-focus"
+    ],
+    [
+     "workspace",
+     "get",
+     "w1"
+    ],
+    [
+     "api",
+     "snapshot"
+    ],
+    [
+     "agent",
+     "start",
+     "reviewer-pr1-<short>",
+     "--kind",
+     "claude",
+     "--pane",
+     "w1:p1"
+    ],
+    [
+     "agent",
+     "prompt",
+     "reviewer-pr1-<short>",
+     "/squad-reviewer pr=1 head=<commit> base=<commit> implementer=implementer"
+    ],
+    [
+     "agent",
+     "get",
+     "reviewer-pr1-<short>"
+    ],
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "agent",
+     "get",
+     "implementer"
+    ],
+    [
+     "agent",
+     "get",
+     "reviewer-pr1-<short>"
+    ],
+    [
+     "session",
+     "list",
+     "--json"
+    ],
+    [
+     "agent",
+     "get",
+     "implementer"
+    ],
+    [
+     "workspace",
+     "get",
+     "w1"
+    ],
+    [
+     "api",
+     "snapshot"
+    ],
+    [
+     "worktree",
+     "remove",
+     "--workspace",
+     "w1",
+     "--force"
+    ]
+   ]
+  ],
+  "outputs": {
+   "pr merge": {
+    "approved_head": null,
+    "branch_rules": {
+     "protection": {},
+     "rules": []
+    },
+    "cleanup": [
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": {
+       "kind": null,
+       "pane_id": null,
+       "removed": null,
+       "terminal_id": null,
+       "workspace_id": null
+      },
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     },
+     {
+      "detail": null,
+      "ok": null,
+      "step": null
+     }
+    ],
+    "cleanup_command": null,
+    "closes_issue": null,
+    "exit_code": null,
+    "fast_forward": {
+     "command": null,
+     "from": null,
+     "reason": null,
+     "result": null,
+     "to": null
+    },
+    "forge_head": null,
+    "forge_head_branch": null,
+    "head": null,
+    "integration": null,
+    "merge_answer": null,
+    "merge_commit": null,
+    "merge_method": null,
+    "merge_record": {
+     "path": null,
+     "reason": null,
+     "result": null
+    },
+    "mergeable_state": null,
+    "merged": null,
+    "merged_head": null,
+    "merged_outside_pr_merge": null,
+    "message": null,
+    "moved_base": null,
+    "pr": null
+   },
+   "review post": {
+    "findings": [],
+    "head": null,
+    "resumed": null,
+    "review_id": null,
+    "verdict": null
+   },
+   "reviewer launch": {
+    "delivery": null,
+    "kind": null,
+    "name": null,
+    "observed_state": null,
+    "pane_id": null,
+    "reused": null,
+    "scratch": null,
+    "target": {
+     "base": null,
+     "base_branch": null,
+     "base_tip": null,
+     "head": null,
+     "head_branch": null,
+     "pr": null
+    },
+    "terminal_id": null,
+    "workspace_id": null,
+    "worktree": null
+   },
+   "status --pr": {
+    "approval": {
+     "approved": null,
+     "reasons": []
+    },
+    "budget": {
+     "effective": null,
+     "remaining": null,
+     "used": null
+    },
+    "can_read_branch_rules": null,
+    "can_read_thread_resolution": null,
+    "can_resolve_threads": null,
+    "capabilities": {
+     "can_read_branch_rules": null,
+     "can_read_thread_resolution": null,
+     "can_resolve_threads": null
+    },
+    "ci": {
+     "checks": [],
+     "head": null,
+     "summary": null,
+     "unfinished_runs": []
+    },
+    "closes_issue": null,
+    "closing_pass": null,
+    "current_review_unacted": {
+     "author": null,
+     "base": null,
+     "body": null,
+     "commit_id": null,
+     "created_at": null,
+     "current": null,
+     "findings": [],
+     "head": null,
+     "id": null,
+     "pr": null,
+     "state": null,
+     "verdict": null
+    },
+    "decisions": [],
+    "diagnostics": [],
+    "effective_task": null,
+    "findings": [],
+    "gates": {
+     "budget_exhausted": null,
+     "needs_decision": null,
+     "not_pushed": null,
+     "reviewer_live": null,
+     "same_head_requires_rejections": null,
+     "stopped": null,
+     "task_amended": null,
+     "unaddressed_findings": null,
+     "unanchored_findings": null
+    },
+    "general_decisions": [],
+    "implementation_report": null,
+    "merge_hold": null,
+    "merge_instruction": null,
+    "next_action": null,
+    "optional_findings": [],
+    "paths": {
+     "base_branch": null,
+     "issue_scratch": null,
+     "primary": null,
+     "scratch": null,
+     "scratch_root": null,
+     "worktree_root": null
+    },
+    "pending_draft": null,
+    "pending_drafts": [],
+    "pr": {
+     "base": null,
+     "base_branch": null,
+     "evidence": {
+      "author": null,
+      "body": null,
+      "created_at": null,
+      "id": null
+     },
+     "head": null,
+     "head_branch": null,
+     "merge_commit": null,
+     "mergeable_state": null,
+     "merged": null,
+     "number": null,
+     "state": null,
+     "title": null
+    },
+    "reasons": [
+     null
+    ],
+    "reviews": [
+     {
+      "author": null,
+      "base": null,
+      "body": null,
+      "commit_id": null,
+      "created_at": null,
+      "current": null,
+      "findings": [],
+      "head": null,
+      "id": null,
+      "pr": null,
+      "state": null,
+      "verdict": null
+     }
+    ],
+    "stops": [],
+    "target": {
+     "base": null,
+     "base_branch": null,
+     "base_tip": null,
+     "head": null,
+     "head_branch": null,
+     "pr": null
+    },
+    "task": null,
+    "task_body_stale": null,
+    "unaddressed_findings": [],
+    "worktrees": [
+     {
+      "branch": null,
+      "head": null,
+      "path": null
+     },
+     {
+      "branch": null,
+      "head": null,
+      "path": null
+     },
+     {
+      "branch": null,
+      "head": null,
+      "path": null
+     }
+    ]
+   }
+  }
+ }
+}
