@@ -210,10 +210,10 @@ say “Let's start on issue #42” (use your issue number).
    `pr checks --wait` and fixes a failed check first.
 3. A fresh Reviewer checks the full PR HEAD SHA against repository standards
    and the effective Task, then publishes its review and inline findings.
-   It starts with the base's instruction files, so a PR that changes
-   `AGENTS.md`, `CLAUDE.md`, or a file below `.claude/`, `.codex/`, or
-   `.agents/` cannot change what its own Reviewer is told; the Reviewer
-   reviews the PR's versions through Git.
+   Where the PR changes an instruction file, such as `AGENTS.md`,
+   `CLAUDE.md`, or a file below `.claude/`, `.codex/`, or `.agents/`, the
+   Reviewer starts with the base's version and reviews the PR's version
+   through Git.
 4. The Implementer evaluates findings, records dispositions, fixes valid
    problems, validates, and requests a fresh review. Optional suggestions
    remain advisory; each receives a disposition.
