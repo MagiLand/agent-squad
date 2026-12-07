@@ -11,8 +11,7 @@
     "tests/integration/test_forge_failures.py",
     "tests/integration/test_anchor_validation.py",
     "tests/integration/test_stranded_drafts.py",
-    "tests/integration/test_closing_pass.py",
-    "tests/integration/test_base_copies.py"
+    "tests/integration/test_closing_pass.py"
   ],
   "forge-commands": [
     "tests/integration/test_forge_commands.py",
@@ -25,7 +24,8 @@
   ],
   "smoke": [
     "tests/integration/test_smoke_workflow.py",
-    "tests/integration/test_events.py"
+    "tests/integration/test_events.py",
+    "tests/integration/test_base_copies.py"
   ],
   "rest": [
     "tests/unit/test_anchors.py",
