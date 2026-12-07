@@ -186,6 +186,13 @@ class FunctionTests(unittest.TestCase):
         self.assertNotIn("agents.md", names)
         self.assertEqual((tree / "AGENTS.md").read_text(), "base\n")
 
+    def test_a_rename_that_changes_the_case_of_a_folder(self) -> None:
+        tree, _, _ = self.prepared({"sub/AGENTS.md": "base\n"},
+                                   {"SUB/AGENTS.md": "pr\n"})
+        self.assertIn("sub", os.listdir(tree))
+        self.assertNotIn("SUB", os.listdir(tree))
+        self.assertEqual((tree / "sub/AGENTS.md").read_text(), "base\n")
+
     def test_a_submodule_pointer_is_never_replaced(self) -> None:
         base = {"README": "readme\n",
                 ".claude/skills/shared": (SUBMODULE, SUBMODULE_COMMIT)}
@@ -539,8 +546,8 @@ class LaunchContract:
         f = self.f
         self.launch()
         implementer = f.worktree
-        # The Reviewer's commands run in the prepared review worktree, as
-        # the Reviewer runs them (REV-1).
+        # Every command of the loop runs in the prepared review worktree
+        # (REV-1).
         f.worktree = self.path
         self.assertEqual(f.status()["target"]["head"], self.head)
         thread = {"severity": "blocking", "category": "tests",
@@ -562,10 +569,12 @@ class LaunchContract:
              ["agent-squad", "handoff", "review-result"],
              ["agent-squad", "status", "--pr"]])
         self.assert_prepared()
-        # The Implementer closes the Reviewer from its own checkout.
-        f.worktree = implementer
+        # reviewer close too, from the worktree that it removes (REV-1).
         f.cli("reviewer", "close", "--pr", "1")
+        self.assertEqual(f.history[-1]["command"][:3],
+                         ["agent-squad", "reviewer", "close"])
         self.assertFalse(self.path.exists())
+        f.worktree = implementer
 
     def test_review_worktree_create_refuses_a_prepared_worktree(self) -> None:
         f = self.f

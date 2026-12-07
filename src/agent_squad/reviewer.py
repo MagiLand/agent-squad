@@ -225,14 +225,20 @@ def real_folders(tree: Path, path: str, *, strict: bool = False) -> bool:
 
 def exact_mode(tree: Path, path: str) -> int | None:
     """The mode of the entry at ``path``, without following a symbolic
-    link, when its folder lists that very name; None otherwise.
+    link, when each folder on the way lists that very name; None otherwise.
 
-    The listing keeps letter case apart where the file system does not,
-    so ``agents.md`` is not found where only ``AGENTS.md`` is."""
-    folder, _, name = f"/{path}".rpartition("/")
-    if name not in os.listdir(tree / folder.lstrip("/")):
-        return None
-    return os.lstat(tree / path).st_mode
+    The listings keep letter case apart where the file system does not,
+    so ``agents.md`` is not found where only ``AGENTS.md`` is, nor
+    ``SUB/AGENTS.md`` where only ``sub/AGENTS.md`` is (REV-5)."""
+    entry = tree
+    for name in path.split("/"):
+        try:
+            if name not in os.listdir(entry):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        entry = entry / name
+    return os.lstat(entry).st_mode
 
 
 def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
