@@ -238,6 +238,23 @@ class FunctionTests(unittest.TestCase):
         self.assertEqual(listing(tree), before)
         self.assertEqual(self.status(tree), "")
 
+    def test_an_inherited_index_file_is_not_used(self) -> None:
+        base = {"AGENTS.md": "base\n", "README": "readme\n"}
+        tree, _, _ = self.prepared(base, {**base, "AGENTS.md": "pr\n"})
+        # The worktree is prepared; prepare it again with an alternate
+        # index in the environment, after clearing its bit (REV-2).
+        self.repo.git("update-index", "--no-skip-worktree", "AGENTS.md",
+                      cwd=tree)
+        other = self.repo.trees / "other-index"
+        base_sha = self.repo.commit(base)
+        head_sha = self.repo.git("rev-parse", "HEAD", cwd=tree)
+        with patch.dict(os.environ, GIT_INDEX_FILE=str(other)):
+            prepare(tree, base_sha, base_copies(self.repo.root, base_sha,
+                                                head_sha))
+        self.assertFalse(other.exists())
+        self.assertEqual(self.skipped(tree), {"AGENTS.md"})
+        self.assertEqual(self.status(tree), "")
+
     def test_obstructed_paths_are_found_and_nothing_is_touched(self) -> None:
         cases = (
             ({"pkg/AGENTS.md": "rules\n"}, {"pkg": "a file\n"}, "pkg"),
@@ -470,6 +487,17 @@ class LaunchContract:
         self.assertTrue(self.launch()["reused"])
         self.assert_prepared()
 
+    def test_staged_replaced_paths_are_set_back_to_the_head(self) -> None:
+        self.retain()
+        self.tree_git("update-index", "--no-skip-worktree", "AGENTS.md")
+        (self.path / "AGENTS.md").write_text("staged\n")
+        self.tree_git("add", "AGENTS.md", "CLAUDE.md")
+        self.assertEqual(
+            sorted(self.tree_git("status", "--porcelain").splitlines()),
+            ["A  CLAUDE.md", "M  AGENTS.md"])
+        self.assertTrue(self.launch()["reused"])
+        self.assert_prepared()
+
     def test_other_changes_keep_a_retained_worktree_from_reuse(self) -> None:
         changes = {
             "untracked": lambda: (self.path / "new.txt").write_text("x\n"),
@@ -510,6 +538,10 @@ class LaunchContract:
     def test_the_loop_works_in_a_prepared_worktree(self) -> None:
         f = self.f
         self.launch()
+        implementer = f.worktree
+        # The Reviewer's commands run in the prepared review worktree, as
+        # the Reviewer runs them (REV-1).
+        f.worktree = self.path
         self.assertEqual(f.status()["target"]["head"], self.head)
         thread = {"severity": "blocking", "category": "tests",
                   "title": "Instruction finding", "path": "AGENTS.md",
@@ -523,6 +555,15 @@ class LaunchContract:
             [(item["finding"], item["anchor"]["path"], item["anchor"]["line"])
              for item in status["findings"]],
             [("REV-1", "AGENTS.md", 3)])
+        self.assertEqual(
+            [entry["command"][:3] for entry in f.history[-4:]],
+            [["agent-squad", "status", "--pr"],
+             ["agent-squad", "review", "post"],
+             ["agent-squad", "handoff", "review-result"],
+             ["agent-squad", "status", "--pr"]])
+        self.assert_prepared()
+        # The Implementer closes the Reviewer from its own checkout.
+        f.worktree = implementer
         f.cli("reviewer", "close", "--pr", "1")
         self.assertFalse(self.path.exists())
 

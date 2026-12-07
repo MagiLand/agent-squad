@@ -56,14 +56,20 @@ FILE_MODES = ("100644", "100755", "120000")
 def git_bytes(root: Path, *arguments: str, data: bytes | None = None,
               env: dict[str, str] | None = None) -> bytes:
     """Git's output on local objects only, read without the variables that
-    change a pathspec; a failure raises AgentSquadError."""
+    change a pathspec and without an inherited ``GIT_INDEX_FILE``, so that
+    the worktree at ``root`` uses its own index unless ``env`` names
+    another (REV-2); a failure raises AgentSquadError."""
     # The subcommand, after any ``-c <key>=<value>``.
     name = next(a for a in arguments if not a.startswith("-") and "=" not in a)
     try:
         result = subprocess.run(
             ["git", *arguments], cwd=root, input=data, shell=False,
             capture_output=True, timeout=45,
-            env={**pathspec_environment(), **(env or {})},
+            env={
+                **{key: value for key, value in pathspec_environment().items()
+                   if key != "GIT_INDEX_FILE"},
+                **(env or {}),
+            },
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AgentSquadError(f"git {name} failed: {error}") from None
@@ -235,9 +241,10 @@ def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
 
     Removes each file or link that the base lacks, with each folder that
     this empties, writes the base's file or link where the base has one,
-    and sets the skip-worktree bit on every replaced path that the head
-    tracks. Any failure raises AgentSquadError, and so does a result that
-    differs from the one that §6.8 describes.
+    sets each replaced path's index entry back to the head's, and sets the
+    skip-worktree bit on every replaced path that the head tracks. Any
+    failure raises AgentSquadError, and so does a result that differs from
+    the one that §6.8 describes.
     """
     if copies.obstructed:
         raise AgentSquadError(
@@ -285,6 +292,12 @@ def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
             git_bytes(tree, "read-tree", base, env=index)
             git_bytes(tree, "checkout-index", "--force", "-z", "--stdin",
                       env=index, data=nul_paths(wanted))
+    # A staged entry at a replaced path goes back to the head's, and one
+    # that the head lacks leaves the index (REV-3); other entries keep
+    # what they hold.
+    git_bytes(tree, "reset", "-q", "--no-refresh", "--pathspec-from-file=-",
+              "--pathspec-file-nul", env={"GIT_LITERAL_PATHSPECS": "1"},
+              data=nul_paths(list(copies.paths)))
     tracked = sorted(copies.in_head)
     if tracked:
         git_bytes(tree, "update-index", "--skip-worktree", "-z", "--stdin",
