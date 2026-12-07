@@ -371,9 +371,13 @@ def matching_run(f: ForgeFixture, configured: bool,
         outputs[" ".join(args[:2])] = shape(output)
     return {
         "outputs": outputs,
+        # The fixture folder goes first, since its path can hold anything,
+        # a full commit ID included; the short head ID goes last, so that
+        # it cannot cut into a full commit ID (REV-5).
         "calls": [
-            replaced(json.loads(without_commits(calls)),
-                     {str(f.root): "<root>", head[:7]: "<short>"})
+            replaced(json.loads(without_commits(
+                replaced(calls, {str(f.root): "<root>"}))),
+                {head[:7]: "<short>"})
             for calls in (forge_calls(f, start),
                           f.herdr_model()["calls"][herdr:])
         ],
@@ -382,7 +386,7 @@ def matching_run(f: ForgeFixture, configured: bool,
 
 def replaced(value: object, replacements: dict[str, str]) -> object:
     """``value`` with each key of ``replacements`` replaced in every string
-    it holds, before any serialization can escape it (REV-5)."""
+    it holds, so no serialization has escaped it yet (REV-5)."""
     if isinstance(value, dict):
         return {replaced(key, replacements): replaced(item, replacements)
                 for key, item in value.items()}
@@ -586,9 +590,18 @@ class ReviewPostContract:
     def test_matching_paths_change_no_command(self) -> None:
         # A PR that touches every group and a configured pattern gives the
         # keys, the forge calls, and the Herdr calls that the same run gave
-        # at the base of this change (REV-1).
-        f = self.fixture()
+        # at the base of this change (REV-1). The fixture's folder holds a
+        # non-ASCII character, a quote, and a full commit ID, which the
+        # replacement of the folder must survive (REV-5).
+        outer = tempfile.TemporaryDirectory()
+        self.addCleanup(outer.cleanup)
+        awkward = (Path(outer.name).resolve()
+                   / 'café "q" 1a4c276b034973bab76fbe81c84e698dd2f1182b')
+        awkward.mkdir()
+        with patch.object(tempfile, "tempdir", str(awkward)):
+            f = self.fixture()
         self.addCleanup(f.close)
+        self.assertTrue(str(f.root).startswith(str(awkward)))
         result = matching_run(f, configured=True)
         self.assertEqual(self.paths(f), (True, True, True, True))
         expected = json.loads(BASE_RUNS.read_text())[forge_name(f)]
