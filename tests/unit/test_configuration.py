@@ -90,6 +90,36 @@ class ConfigurationTests(unittest.TestCase):
                     Configuration.from_dict(
                         {**base, "pr_hold_label": value})
 
+    def test_optional_path_patterns_round_trip_and_validation(self) -> None:
+        # Absent stays absent, and an empty array stays an empty array
+        # (#200).
+        base = config().to_dict()
+        self.assertNotIn("review_before_merge_paths", base)
+        self.assertIsNone(
+            Configuration.from_dict(base).review_before_merge_paths)
+        for patterns in ([], ["docs/**"], ["*.md", "{a,b}.md", "a/./b",
+                                           "src", ":(exclude)x", " docs"]):
+            with self.subTest(patterns=patterns):
+                data = {**base, "review_before_merge_paths": patterns}
+                loaded = Configuration.from_dict(data)
+                self.assertEqual(loaded.review_before_merge_paths,
+                                 tuple(patterns))
+                self.assertEqual(loaded.to_dict(), data)
+        for value, message in (
+            ("docs/**", "review_before_merge_paths must be an array"),
+            (None, "review_before_merge_paths must be an array"),
+            ({"a": "b"}, "review_before_merge_paths must be an array"),
+            ([7], r"review_before_merge_paths\[0\] must be a non-empty"),
+            (["a", ""], r"review_before_merge_paths\[1\] must be a non-empty"),
+            (["a\x00b"], r"review_before_merge_paths\[0\] must not contain"),
+            (["/docs/**"], r"review_before_merge_paths\[0\] must not begin"),
+            (["ok", "./docs"], r"review_before_merge_paths\[1\] must not"),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ConfigurationError, message):
+                    Configuration.from_dict(
+                        {**base, "review_before_merge_paths": value})
+
     def test_unknown_fields_wrong_types_and_limits(self) -> None:
         mutations = [
             ("schema_version", True),

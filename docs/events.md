@@ -16,17 +16,20 @@ repository hash, the digest of the Reviewer's skill file, and the
 Reviewer's model and reasoning-effort level. Those two are the only argument
 values stored, and only in the short form that
 [Reviewer configuration](#reviewer-configuration) allows. No title, body,
-account name, finding ID, or commit ID is stored, and no path or branch of
-the repository. No content of a client repository leaves that repository
-through this file.
+account name, finding ID, or commit ID is stored, no path or branch of the
+repository, and no pattern of its configuration. No content of a client
+repository leaves that repository through this file.
 
-This is schema version 3. Version 1, introduced by
+This is schema version 4. Version 1, introduced by
 [#148](https://github.com/MagiLand/agent-squad/issues/148), recorded CLI runs
 only; version 2 adds `outcome`
 ([#184](https://github.com/MagiLand/agent-squad/issues/184)); version 3 adds
 `closing_pass` and `deferred` to the outcome of `review post`, and the kind
 `closing-pass` to the outcome of `decision post`
-([#197](https://github.com/MagiLand/agent-squad/issues/197)). An outcome
+([#197](https://github.com/MagiLand/agent-squad/issues/197)); version 4 adds
+`merge_hold`, `hold_item`, `paths_fixed`, `paths_instructions`, `paths_ci`,
+and `paths_configured` to the outcome of `review post`
+([#200](https://github.com/MagiLand/agent-squad/issues/200)). An outcome
 describes a write but is not the record of it: reviews, decisions, and stops
 stay on the forge, which remains their record.
 
@@ -69,7 +72,7 @@ Each event has exactly these keys, in this order:
 
 | Field | Value |
 | --- | --- |
-| `schema_version` | `3` |
+| `schema_version` | `4` |
 | `id` | a random version 4 UUID in its lowercase hyphenated form |
 | `time` | UTC time at the end of the run, `YYYY-MM-DDTHH:MM:SS.mmmZ` |
 | `tool_version` | the package version, such as `0.7.0` |
@@ -151,6 +154,12 @@ Each outcome has exactly these keys, in this order:
 | `review post` | `findings_on_changed_lines` | how many of this review's findings have an anchored line added or changed since the previous reviewed head; `null` when `diff_lines_since_previous` is |
 | `review post` | `closing_pass` | `true` when the read that decides reports a closing pass in force (`closing_pass` in `status`), otherwise `false`; also `true` for a pass that reviewed the whole PR because the previous reviewed head is not an ancestor of `head`, whose `diff_lines_since_previous` is `null` |
 | `review post` | `deferred` | the number of this review's findings that the same read reports as deferred |
+| `review post` | `merge_hold` | `true` when the review carries a merge hold as `status` reads one, a `## Merge hold` section with text; otherwise `false` |
+| `review post` | `hold_item` | the item that the hold names first, read from the first line of its text ([Merge hold](#review-measures)): a number from `1` to `6` when the line begins with `Item <n>:` for that number, the word `task` when it begins with `Task:`; `null` when it begins with anything else, another letter case included, and when the review has no hold |
+| `review post` | `paths_fixed` | `true` when the PR touches the `fixed` group of the path check ([Path check](#path-check)), otherwise `false`; `null` when the path check failed |
+| `review post` | `paths_instructions` | `true` when the PR touches the `instructions` group, otherwise `false`; `null` when the path check failed |
+| `review post` | `paths_ci` | `true` when the PR touches the `ci` group, otherwise `false`; `null` when the path check failed |
+| `review post` | `paths_configured` | `true` when the PR touches a file that a pattern of `review_before_merge_paths` matches, otherwise `false`; `null` when the configuration has no pattern, and when the path check failed |
 | `thread reply` | `disposition` | `fixed`, `rejected`, or `needs-human`, as given; otherwise `null` |
 | `thread reply` | `verification` | `fixed`, `rejection-accepted`, or `not-fixed`, as given; otherwise `null` |
 | `thread reply` | `rejection` | `not-pursued` for `--not-pursued`, `deferred` for `--deferred-to` (the issue number is not recorded), otherwise `null` |
@@ -172,9 +181,12 @@ amendment as the forge holds it, not the run's own options. `kind` and
 `null` when it has no line that `status` accepts, as for an amendment posted
 before that line existed. `budget` comes from its header.
 
-`closing_pass` and `deferred` come from the same read as the other keys of a
-`review post` outcome, so the rules for a `null` outcome and for best effort
-apply to them as to the others.
+`closing_pass`, `deferred`, `merge_hold`, and `hold_item` come from the
+same read as the other keys of a `review post` outcome, so the rules for a
+`null` outcome and for best effort apply to them as to the others. The four
+`paths_*` keys come instead from the review's two commits and the
+configuration the run read, not from the read that decides, and a failed
+path check makes only them `null` ([Path check](#path-check)).
 
 ### Which read decides a review
 
@@ -251,12 +263,67 @@ outcome.
   ancestor of `head` reviews the whole PR and still records `true`.
   `deferred` counts this review's findings that the same read reports as
   deferred; they are optional, so `optional` counts them too.
+- **Merge hold.** `merge_hold` and `hold_item` describe the review as the
+  read that decides shows it, as `verdict` does, also for `--resume`. The
+  hold is read as `status` reads the latest review's: the text of its
+  `## Merge hold` section, without the blank lines and spaces around it.
+  `hold_item` reads only the first line of that text, so a hold that names
+  several items records the first. A review body that `review post` does
+  not write, such as one with two `## Merge hold` sections, is not covered.
+  No text of the hold is stored (#200).
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head
   equals `head`, both are `0`. A Git error in the outcome's own ancestry
   check or diffs, as opposed to a "not an ancestor" answer, makes the whole
-  outcome `null`.
+  outcome `null`. A failure of the path check does not
+  ([Path check](#path-check)).
+
+### Path check
+
+The path check compares the files that a review's diff touches with three
+built-in groups and with the configured patterns of
+`review_before_merge_paths` (§6.6 and §9 of the specification, #200). Its
+result is recorded in the four `paths_*` keys and nowhere else: no command
+reads it, prints it, or acts on it.
+
+- **Its two commits.** The `--base` and `--head` that `review post` ran
+  with, the same two that `diff_lines` measures. A `--resume` run computes
+  the keys from its own `--base` and `--head`, with the configuration it
+  read.
+- **Touched files.** The files that `git diff <base> <head>` lists with
+  rename detection off: each file that is added, deleted, or changed in
+  content, mode, or type. A renamed file is touched at its old path and at
+  its new one.
+- **Groups.** A PR touches a group when it touches at least one file of it.
+  `fixed` holds every file that `**/.gitattributes` matches, every symbolic
+  link (mode `120000` at the base or at the head), and every submodule
+  pointer (mode `160000` at the base or at the head). `instructions` holds
+  the files that `**/AGENTS.md`, `**/AGENTS.override.md`, `**/CLAUDE.md`,
+  `**/CLAUDE.local.md`, `**/.claude/**`, `**/.codex/**`, `**/.agents/**`, or
+  `**/.mcp.json` match. `ci` holds the files that `.github/workflows/**`,
+  `.forgejo/workflows/**`, `.gitea/workflows/**`, `**/action.yml`, or
+  `**/action.yaml` match.
+- **Matching.** Git does all the matching. A built-in pattern `<p>` is the
+  pathspec `:(top,glob,icase)<p>` and a configured one `:(top,glob)<p>`: every
+  pattern is read from the top of the repository, and only the built-in
+  patterns ignore letter case.
+- **Git settings.** The four values are the same whatever the repository,
+  the user, or the environment sets for `diff.relative`, also when the
+  command runs in a subfolder, for `diff.ignoreSubmodules` and a
+  submodule's `ignore` setting, for `diff.renames`, and for the variables
+  `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, and
+  `GIT_ICASE_PATHSPECS`. Its diffs run on local objects only, as the other
+  measures do.
+- **A failed path check.** When a Git command of the path check fails or
+  cannot be started, the four `paths_*` keys are `null` and the other keys
+  keep their values. This is the one case in which only part of an outcome
+  is `null`. `paths_fixed` is `null` only then, which tells a failed path
+  check from a repository without configured patterns.
+- **Best effort beyond this.** The path check is not guarded against a Git
+  older than 2.56.1, the version its matching was probed with, a list of
+  patterns too long for one command line, or a repository whose objects are
+  missing.
 
 ### Reviewer configuration
 
@@ -353,14 +420,50 @@ and then every argument up to the next one that looks like an option.
 
 ## Reading the events
 
-- **Versions.** A version 1 event has no `outcome` key, and a version 2
-  `review post` outcome has no `closing_pass` or `deferred` key. One month's
-  file can hold all three versions, because the version changes with the
-  installed CLI. Older events are not rewritten.
+- **Versions.** A version 1 event has no `outcome` key, a version 2
+  `review post` outcome has no `closing_pass` or `deferred` key, and a
+  version 3 one has none of the six keys that version 4 adds. One month's
+  file can hold events of every version up to 4, because the version
+  changes with the installed CLI. Older events are not rewritten.
 - **Closing passes.** To see what a closing pass changes, take the passes to
   approval after a `stop post` event whose `reason` is `budget`, split by the
   `kind` of the `decision post` event that follows it, `continuation` or
   `closing-pass`, and the `deferred` counts of the reviews after it.
+- **Holds and paths.** To see how a list of paths and the agents' holds
+  agree, compare `merge_hold` and `hold_item` with the `paths_*` keys of
+  the same reviews, one group at a time, and leave out a group that fits a
+  repository badly. Read the figures with these limits:
+  - They exist only for reviews posted with a CLI of schema version 4 on
+    that machine. A PR merged outside the loop has no review event.
+  - The built-in groups follow from the event's `tool_version`. A change of
+    `review_before_merge_paths` is not recorded, so `paths_configured`
+    values before and after it are not comparable, and the store cannot say
+    when it changed.
+  - No agent is told the result, but the configured patterns are in
+    `.agent-squad/config.json`, the groups are in the specification, and an
+    agent can see a PR's changed files itself. The figures show how the
+    lists and the holds agree, not what the agents would have done without
+    knowing of the lists.
+  - A match is not an item of the review-before-merge rule. A list matches
+    a PR that only rewords a listed file, which the rule excludes, and sees
+    no item that has no path.
+  - `hold_item` is the first item only; a hold can name several.
+  - A review of a PR with a deferred finding not verified as fixed must
+    carry a hold (#197). Such a hold is not the Reviewer's judgement of the
+    rule. `closing_pass` and `deferred` mark the reviews of a closing pass
+    and those that defer a finding themselves, not every later review of
+    such a PR.
+  - The patterns of the `instructions` and `ci` groups come from the
+    documentation and source named in §19 of the specification, not from a
+    trial. A file that a harness or forge reads under another name is not
+    covered.
+  - A configured pattern that matches nothing, such as one with braces or a
+    mistyped folder, records `false` for every PR without a message. Only
+    a leading `/` or `./` is refused.
+  - A CLI older than schema version 4 refuses a configuration that has
+    `review_before_merge_paths`, as it refuses any field it does not know,
+    so while machines that share such a configuration run different
+    versions, the older ones post no review and record no outcome for it.
 - **Counting each write once.** Count each review once by `project`, `pr`, and
   `outcome.pass`: a `--resume` run repeats the pass of the run that published
   it. A published review whose run recorded `outcome: null` is not counted
@@ -404,9 +507,12 @@ and then every argument up to the next one that looks like an option.
   read-only `git` commands (`diff` and `merge-base`) on local objects. Any
   error while computing it, such as a failing `git diff`, records
   `outcome: null` and leaves the exit code, standard output, and standard
-  error unchanged. So does a Ctrl-C while it is computed, and a Ctrl-C
-  while the event is written can lose the event instead: either way the
-  command has already finished. Recording never writes to or flushes
+  error unchanged. A failed path check is the one exception: it makes only
+  the four `paths_*` keys `null` ([Path check](#path-check)). A Ctrl-C
+  while the outcome is computed, the path check included, makes the whole
+  outcome `null` and leaves the command unchanged in the same way, and a
+  Ctrl-C while the event is written can lose the event instead: either way
+  the command has already finished. Recording never writes to or flushes
   standard output or standard error, so waiting for a slow reader of the
   output, and a Ctrl-C during that wait, come after recording, as they
   would with recording off. Computing the outcome can therefore delay, by

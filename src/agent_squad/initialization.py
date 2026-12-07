@@ -104,6 +104,8 @@ class Configuration:
     scratch_root: str
     # The label pr create puts on every PR it opens (#174); None: no label.
     pr_hold_label: str | None = None
+    # The path check's own patterns (spec §6.6, #200); None: field absent.
+    review_before_merge_paths: tuple[str, ...] | None = None
 
     @classmethod
     def from_dict(cls, value: object) -> Configuration:
@@ -128,7 +130,7 @@ class Configuration:
             },
             optional={
                 "developer_accounts", "identity_mode", "approver_accounts",
-                "pr_hold_label",
+                "pr_hold_label", "review_before_merge_paths",
             },
             path="configuration",
         )
@@ -244,6 +246,12 @@ class Configuration:
             validate_label_name(data["pr_hold_label"], "pr_hold_label")
             if "pr_hold_label" in data else None
         )
+        paths = (
+            validate_path_patterns(
+                data["review_before_merge_paths"], "review_before_merge_paths",
+            )
+            if "review_before_merge_paths" in data else None
+        )
         return cls(
             2,
             ForgeConfiguration(**forge),
@@ -259,6 +267,7 @@ class Configuration:
             method,
             *roots,
             hold,
+            paths,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -271,8 +280,9 @@ class Configuration:
                 del value[section][field]
         # Absent, not null: a configuration without the field keeps its
         # earlier shape (#174).
-        if value["pr_hold_label"] is None:
-            del value["pr_hold_label"]
+        for field in ("pr_hold_label", "review_before_merge_paths"):
+            if value[field] is None:
+                del value[field]
         return value
 
     def account(self, role: str) -> str:
@@ -292,6 +302,20 @@ def validate_label_name(value: object, label: str) -> str:
             " whitespace or null bytes"
         )
     return value
+
+
+def validate_path_patterns(value: object, label: str) -> tuple[str, ...]:
+    """Configured patterns of the path check (spec §6.6, #200): non-empty
+    strings without null bytes that do not begin with / or ./, which Git
+    would match nothing with. Nothing else about a pattern is checked."""
+    patterns = string_list(value, label)
+    for index, pattern in enumerate(patterns):
+        if pattern.startswith(("/", "./")):
+            raise ConfigurationError(
+                f"{label}[{index}] must not begin with / or ./: a pattern is"
+                " read from the top of the repository"
+            )
+    return patterns
 
 
 def validate_base_url(value: object) -> str:

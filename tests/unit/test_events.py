@@ -16,7 +16,9 @@ from tests._support import PROJECT_ROOT, add_src_to_path
 
 add_src_to_path()
 
-from agent_squad import __version__, conventions, events  # noqa: E402
+from agent_squad import (  # noqa: E402
+    __version__, commands, conventions, events,
+)
 from agent_squad.cli import main, parser  # noqa: E402
 from agent_squad.initialization import (  # noqa: E402
     AgentKind, ForgeConfiguration,
@@ -121,7 +123,7 @@ class StoreTests(unittest.TestCase):
                 r"^\| `([a-z_]+)` \| (.*) \|$", documented_section("Fields"),
                 re.MULTILINE)
         }
-        self.assertIn("schema version 3", text)
+        self.assertIn("schema version 4", text)
         groups = events.subcommands(parser())
         self.assertEqual(rows["group"], list(groups))
         roles = {
@@ -179,6 +181,9 @@ class StoreTests(unittest.TestCase):
             (("stop", "post", "reason"), pattern_words("stop", "reason")),
             (("reviewer", "launch", "reviewer_kind"),
              [kind.value for kind in AgentKind]),
+            # The one word of hold_item; its numbers are not words (#200).
+            (("review", "post", "hold_item"),
+             [commands.hold_item("Task: The Task asks for it.")]),
         ):
             with self.subTest(key=key):
                 self.assertEqual(values[(key[0], key[1]), key[2]], expected)
@@ -277,7 +282,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(
             {k: event[k] for k in events.FIELDS
              if k not in ("id", "time", "duration_ms")},
-            {"schema_version": 3, "tool_version": __version__,
+            {"schema_version": 4, "tool_version": __version__,
              "project": None, "forge": None,
              "group": "pr", "command": "head", "role": None, "pr": 7,
              "issue": None, "exit_code": 0, "outcome": None},

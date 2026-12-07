@@ -781,14 +781,14 @@ class ClosingPassTests(unittest.TestCase):
                 for path in sorted(store.glob("events-*.jsonl"))
                 for line in path.read_text().splitlines()
             ][-1]
-            self.assertEqual(event["schema_version"], 3)
+            self.assertEqual(event["schema_version"], 4)
             self.assertEqual((event["group"], event["command"]),
                              (group, command))
             return event["outcome"]
 
         f.review("changes_requested", [finding(line=1)])
         outcome = last("review", "post")
-        self.assertEqual(list(outcome)[-2:], ["closing_pass", "deferred"])
+        self.assertEqual(list(outcome)[-8:-6], ["closing_pass", "deferred"])
         self.assertEqual((outcome["closing_pass"], outcome["deferred"]),
                          (False, 0))
         self.settle(f, "REV-1")

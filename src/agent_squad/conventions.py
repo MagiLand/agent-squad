@@ -227,6 +227,15 @@ def section_content(
     return value.partition("\n")[2].strip()
 
 
+def merge_hold_text(body: str) -> str | None:
+    """The text of a review's ``## Merge hold`` section, as ``status``
+    reports it; None when the review has no such section or it has no
+    text. Two such sections raise."""
+    if section(body, "Merge hold", FALLBACK) is None:
+        return None
+    return section_content(body, "Merge hold", FALLBACK) or None
+
+
 def validate_pr_body(body: str) -> None:
     names = [h[0] for h in headings(body)]
     if names.count("Task") != 1 or names.count("Implementation report") != 1:
@@ -1144,12 +1153,7 @@ def derive(
         and newer(closing, amendment)
         else None
     )
-    hold_text = section_content(
-        latest["body"], "Merge hold", FALLBACK
-    ) if (
-        latest and section(latest["body"], "Merge hold", FALLBACK)
-        is not None
-    ) else None
+    hold_text = merge_hold_text(latest["body"]) if latest else None
     # Only a release newer than the review that carries the hold counts, so a
     # later held review needs its own (§7.10).
     releases = [

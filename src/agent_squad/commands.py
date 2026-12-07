@@ -18,6 +18,7 @@ from .anchors import (
     changed_line_count,
     changed_lines,
     commentable_lines,
+    path_check,
     validate_anchor,
 )
 from .conventions import (
@@ -35,6 +36,7 @@ from .conventions import (
     first_line,
     headings,
     is_note,
+    merge_hold_text,
     newer,
     opens_with,
     parse_line,
@@ -1102,6 +1104,20 @@ def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
     return code == 0
 
 
+# The first line of a merge hold that names an item of the
+# review-before-merge rule, or the Task (#200).
+HOLD_ITEM = re.compile(r"Item ([1-6]):|(Task):")
+
+
+def hold_item(text: str | None) -> int | str | None:
+    """The item a hold's first line names first: 1 to 6, ``task``, or None
+    for any other line and for no hold (#200)."""
+    match = HOLD_ITEM.match(text.partition("\n")[0]) if text else None
+    if match is None:
+        return None
+    return int(match[1]) if match[1] else "task"
+
+
 def review_outcome(
     root: Path,
     base: str,
@@ -1110,15 +1126,18 @@ def review_outcome(
     ids: list[str],
     resumed: bool,
     basis: dict,
+    patterns: tuple[str, ...] | None = None,
 ) -> events.Outcome:
     """Describe a published review; the diffs run only when recorded.
 
     ``basis`` holds the review's ``id`` and ``state``, the state derived
     from the command's latest read after publishing, or ``None`` when that
     read failed (#184 decision 7). That state decides the verdict, the
-    findings by severity, the pass, the previous reviewed head, and the
-    anchor of each root it lists (REV-2, REV-15, REV-18). A root it does
-    not list counts at the anchor the run requested.
+    findings by severity, the pass, the previous reviewed head, the merge
+    hold, and the anchor of each root it lists (REV-2, REV-15, REV-18). A
+    root it does not list counts at the anchor the run requested.
+    ``patterns`` is the configuration's ``review_before_merge_paths``. A
+    failure of the path check leaves only its four keys None (#200).
     """
     def compute() -> dict[str, object]:
         state = basis["state"]
@@ -1162,6 +1181,16 @@ def review_outcome(
                 for anchor in anchors
             )
         listed = reviews[at]["findings"]
+        hold = merge_hold_text(reviews[at]["body"])
+        try:
+            paths = path_check(root, base, head, patterns)
+        except Exception:
+            # Only the path check's keys are lost (#200 decision 15). A
+            # Ctrl-C still ends the whole computation.
+            paths = dict.fromkeys(
+                ("paths_fixed", "paths_instructions", "paths_ci",
+                 "paths_configured"),
+            )
         return {
             "verdict": reviews[at]["verdict"],
             "blocking": sum(f["severity"] == "blocking" for f in listed),
@@ -1177,6 +1206,10 @@ def review_outcome(
                 f["deferred"] for f in state["findings"]
                 if f["finding"] in ids
             ),
+            # This review's hold, as status reads the latest one (#200).
+            "merge_hold": hold is not None,
+            "hold_item": hold_item(hold),
+            **paths,
         }
     return compute
 
@@ -1348,6 +1381,7 @@ def post_review(
     basis: dict = {"id": None, "state": None}
     outcome = review_outcome(
         repository.root, base, head, inputs, ids, existing is not None, basis,
+        repository.configuration.review_before_merge_paths,
     )
     if existing is None:
         held = "Merge hold" in sections
