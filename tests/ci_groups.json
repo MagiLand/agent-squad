@@ -24,7 +24,8 @@
   ],
   "smoke": [
     "tests/integration/test_smoke_workflow.py",
-    "tests/integration/test_events.py"
+    "tests/integration/test_events.py",
+    "tests/integration/test_base_copies.py"
   ],
   "rest": [
     "tests/unit/test_anchors.py",

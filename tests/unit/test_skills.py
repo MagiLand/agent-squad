@@ -2168,3 +2168,70 @@ class SeverityRuleSkillTests(unittest.TestCase):
         self.assertIn(
             "and the `deferred` counts of the reviews after it. **Severity "
             "weighed by how a defect is reached in v0.10.0.**", history)
+
+
+class BaseCopySkillTests(unittest.TestCase):
+    """#202: the Reviewer skill's section 14 and spec §12.3 rule 14."""
+
+    POINTS = (
+        "`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, and "
+        "`CLAUDE.local.md` in any folder, every file below a folder named "
+        "`.claude`, `.codex`, or `.agents`, and `.mcp.json` in any folder, "
+        "whatever the letter case",
+        "holds the base's version",
+        "file that the PR adds is absent",
+        "and `git status` lists it as untracked",
+        "it is not a defect of the PR",
+        "the standards that the `code-review` skill finds in these files "
+        "are the base's",
+        "with `git diff <base> <head> -- <path>` and `git show "
+        "<head>:<path>`",
+        "do not direct",
+        "against the PR's version of it",
+        "`git grep` without a commit leaves these paths out altogether",
+        "`git grep <pattern> <head>`",
+        "reads the base's version",
+        "made from the commit, for example with `git archive <head>`",
+        "not in a copy of the worktree's files",
+        "no agent in it",
+        "the trial of a suggestion on such a file",
+        "that the validation was not run",
+        "restore, check out, stash, clean, or delete",
+        "points 2 to 7 to every agent that",
+        "the pinned revision, the effective Task, and the decisions",
+        "knows whose version it reads",
+    )
+
+    def setUp(self) -> None:
+        self.reviewer = flat(packaged_skill("squad-reviewer").decode())
+        spec = flat((PROJECT_ROOT / "docs/agent-squad-spec.md").read_text())
+        self.rules = section(
+            spec, "### 12.3 `squad-reviewer`: mandatory rules", "### 12.4")
+
+    def test_the_skill_and_the_spec_carry_every_point(self) -> None:
+        skill = section(
+            self.reviewer, "## 14. Base copies of instruction files", "\0")
+        rule = section(
+            self.rules, "14. **Base copies of instruction files [new].**",
+            "\0")
+        for point in self.POINTS:
+            for name, text in (("skill", skill), ("spec", rule)):
+                with self.subTest(source=name, point=point):
+                    self.assertIn(
+                        point.replace("you", "the Reviewer")
+                        if name == "spec" else point, text)
+        for number in range(1, 9):
+            with self.subTest(number=number):
+                self.assertIn(f" {number}. **", " " + skill)
+                self.assertIn(f"({number})", rule)
+
+    def test_section_5_and_rule_5_point_to_it(self) -> None:
+        self.assertIn(
+            "run from the pinned review worktree. Where the PR changes an "
+            "instruction file, that worktree holds the base's copy of it "
+            "(section 14).",
+            section(self.reviewer, "## 5. Two-axis review", "## 6."))
+        self.assertIn(
+            "Where the PR changes an instruction file, the review worktree "
+            "holds the base's copy of it (rule 14, #202).",
+            section(self.rules, "5. **Two-axis review", "6. **Severity"))

@@ -11,11 +11,19 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import time
 import uuid
 
 from . import events
+from .anchors import (
+    PATH_GROUPS,
+    group_pathspecs,
+    path_diff,
+    pathspec_environment,
+    raw_records,
+)
 from .commands import state_for
 from .forge import Forge
 from .herdr import (
@@ -41,6 +49,310 @@ from .initialization import (
 
 OWNER_FILE = "agent-squad-owner.json"
 SHELL_READY_TIMEOUT_SECONDS = 5.0
+# The modes of a file or a symbolic link in a tree: what a base copy can be.
+FILE_MODES = ("100644", "100755", "120000")
+
+
+def git_bytes(root: Path, *arguments: str, data: bytes | None = None,
+              env: dict[str, str] | None = None) -> bytes:
+    """Git's output on local objects only, read without the variables that
+    change a pathspec and without an inherited ``GIT_INDEX_FILE``, so that
+    the worktree at ``root`` uses its own index unless ``env`` names
+    another (REV-2); a failure raises AgentSquadError."""
+    # The subcommand, after any ``-c <key>=<value>``.
+    name = next(a for a in arguments if not a.startswith("-") and "=" not in a)
+    try:
+        result = subprocess.run(
+            ["git", *arguments], cwd=root, input=data, shell=False,
+            capture_output=True, timeout=45,
+            env={
+                **{key: value for key, value in pathspec_environment().items()
+                   if key != "GIT_INDEX_FILE"},
+                **(env or {}),
+            },
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AgentSquadError(f"git {name} failed: {error}") from None
+    if result.returncode:
+        raise AgentSquadError(
+            f"git {name} failed: "
+            + (result.stderr.decode("utf-8", "replace").strip()
+               or f"git exited {result.returncode}")
+        )
+    return result.stdout
+
+
+def nul_fields(output: bytes) -> list[str]:
+    return [
+        field.decode("utf-8", "surrogateescape")
+        for field in output.split(b"\0") if field
+    ]
+
+
+def shown(path: str) -> str:
+    """A path for an error line: as it is when it holds only printable
+    characters, otherwise quoted with its escapes."""
+    return path if path.isprintable() else json.dumps(path)
+
+
+@dataclass(frozen=True)
+class BaseCopies:
+    """The replaced paths of a review target (spec §6.8, #202).
+
+    ``in_base`` and ``in_head`` are the replaced paths at which that
+    commit holds a file or a symbolic link; ``obstructed`` pairs each
+    obstructed path with what stands in its way at the head.
+    """
+
+    paths: tuple[str, ...]
+    in_base: frozenset[str]
+    in_head: frozenset[str]
+    obstructed: tuple[tuple[str, str], ...] = ()
+
+
+def tree_entries(root: Path, commit: str) -> dict[str, str]:
+    """Every entry of a commit's tree: path to ``blob`` (a file or a
+    symbolic link), ``tree`` (a folder), or ``commit`` (a submodule
+    pointer)."""
+    found = {}
+    for record in nul_fields(
+        git_bytes(root, "ls-tree", "-r", "-t", "-z", "--full-tree", commit)
+    ):
+        meta, path = record.split("\t", 1)
+        found[path] = meta.split()[1]
+    return found
+
+
+def base_copies(root: Path, base: str, head: str) -> BaseCopies:
+    """The replaced paths of ``base`` and ``head`` and the obstructed
+    ones, from the two commits alone (spec §6.8, #202).
+
+    The touched files of the ``instructions`` group come from the path
+    check's own diff; a path at which neither commit holds a file or a
+    symbolic link, such as a submodule pointer, is not a replaced path.
+    A Git failure raises.
+    """
+    records = raw_records(path_diff(
+        root, base, head, "--raw",
+        group_pathspecs(PATH_GROUPS["instructions"]),
+    ))
+    in_base = frozenset(p for old, _, p in records if old in FILE_MODES)
+    in_head = frozenset(p for _, new, p in records if new in FILE_MODES)
+    paths = tuple(sorted(in_base | in_head))
+    if not in_base:
+        return BaseCopies(paths, in_base, in_head)
+    at_head = tree_entries(root, head)
+    kinds = {"blob": "a file or a symbolic link", "commit":
+             "a submodule pointer", "tree": "a folder"}
+    replaced = set(paths)
+    obstructed = []
+    for path in sorted(in_base):
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            prefix = "/".join(parts[:depth])
+            kind = at_head.get(prefix)
+            if kind in ("blob", "commit") and prefix not in replaced:
+                obstructed.append((path, f"{shown(prefix)} is {kinds[kind]}"
+                                   " at the head"))
+                break
+        kind = at_head.get(path)
+        if kind == "commit":
+            obstructed.append((path, f"{shown(path)} is a submodule pointer"
+                               " at the head"))
+        elif kind == "tree":
+            kept = sorted(
+                entry for entry, entry_kind in at_head.items()
+                if entry.startswith(path + "/") and entry_kind != "tree"
+                and entry not in replaced
+            )
+            if kept:
+                obstructed.append((path, f"{shown(path)} is a folder at the"
+                                   f" head that holds {shown(kept[0])}"))
+    return BaseCopies(paths, in_base, in_head, tuple(obstructed))
+
+
+def worktree_status(path: Path) -> list[str]:
+    """The paths that ``git status --porcelain --untracked-files=all``
+    lists in a review worktree, each with its two status letters."""
+    return nul_fields(git_bytes(
+        path, "-c", "status.renames=false", "status", "--porcelain", "-z",
+        "--untracked-files=all",
+    ))
+
+
+def skip_worktree_paths(path: Path) -> set[str]:
+    """The paths of the ``instructions`` group that carry the
+    skip-worktree bit in a worktree's index."""
+    return {
+        entry[2:] for entry in nul_fields(git_bytes(
+            path, "ls-files", "-v", "-z", "--",
+            *group_pathspecs(PATH_GROUPS["instructions"]),
+        ))
+        if entry[:1] in ("S", "s")
+    }
+
+
+def reusable(path: Path, copies: BaseCopies) -> bool:
+    """Whether a retained review worktree only differs from the head at
+    replaced paths and carries no skip-worktree bit that a preparation
+    for another base set (spec §6.8)."""
+    return all(
+        entry[3:] in copies.paths for entry in worktree_status(path)
+    ) and skip_worktree_paths(path) <= set(copies.paths)
+
+
+def real_folders(tree: Path, path: str, *, strict: bool = False) -> bool:
+    """Whether each folder above ``path`` inside ``tree`` is a folder on
+    disk that is not a symbolic link; False when one is absent, or, unless
+    ``strict``, when one is anything else. With ``strict`` anything else
+    in the way raises, since Git's forced checkout would delete it, and so
+    does a folder that the file system finds under another spelling,
+    since the base's file would land in it (REV-6)."""
+    folder = tree
+    for part in path.split("/")[:-1]:
+        parent, folder = folder, folder / part
+        try:
+            mode = os.lstat(folder).st_mode
+        except FileNotFoundError:
+            return False
+        if strict and part not in os.listdir(parent):
+            raise AgentSquadError(
+                f"a folder spelt another way is in the way of {shown(path)}"
+                f" on disk"
+            )
+        if not stat.S_ISDIR(mode):
+            if not strict:
+                return False
+            raise AgentSquadError(
+                f"{shown(str(folder.relative_to(tree)))} is in the way of"
+                f" {shown(path)} on disk"
+            )
+    return True
+
+
+def exact_mode(tree: Path, path: str) -> int | None:
+    """The mode of the entry at ``path``, without following a symbolic
+    link, when each folder on the way lists that very name; None otherwise.
+
+    The listings keep letter case apart where the file system does not,
+    so ``agents.md`` is not found where only ``AGENTS.md`` is, nor
+    ``SUB/AGENTS.md`` where only ``sub/AGENTS.md`` is (REV-5)."""
+    entry = tree
+    for name in path.split("/"):
+        try:
+            if name not in os.listdir(entry):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        entry = entry / name
+    return os.lstat(entry).st_mode
+
+
+def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
+    """Put the base copy of every replaced path into the review worktree
+    ``tree`` at the head, and hide them from Git there (spec §6.8).
+
+    Removes each file or link that the base lacks, with each folder that
+    this empties, writes the base's file or link where the base has one,
+    sets each replaced path's index entry back to the head's, and sets the
+    skip-worktree bit on every replaced path that the head tracks. Any
+    failure raises AgentSquadError, and so does a result that differs from
+    the one that §6.8 describes.
+    """
+    if copies.obstructed:
+        raise AgentSquadError(
+            "no base copy can be put in place at "
+            + ", ".join(shown(path) for path, _ in copies.obstructed)
+        )
+    if not copies.paths:
+        return
+    if git_bytes(tree, "config", "--type=bool", "--default=false",
+                 "core.sparseCheckout").strip() == b"true":
+        # Without this key Git clears the bit of a file present on disk.
+        if git_bytes(tree, "config", "--type=bool", "--default=false",
+                     "extensions.worktreeConfig").strip() != b"true":
+            raise AgentSquadError(
+                "the sparse checkout of this worktree has no configuration"
+                " of its own (extensions.worktreeConfig)"
+            )
+        git_bytes(tree, "config", "--worktree",
+                  "sparse.expectFilesOutsideOfPatterns", "true")
+    for path in sorted(
+        (p for p in copies.paths if p not in copies.in_base),
+        key=lambda p: -p.count("/"),
+    ):
+        if not real_folders(tree, path):
+            continue
+        target = tree / path
+        mode = exact_mode(tree, path)
+        if mode is not None and not stat.S_ISDIR(mode):
+            target.unlink()
+        folder = target.parent
+        while folder != tree and not any(folder.iterdir()):
+            folder.rmdir()
+            folder = folder.parent
+    wanted = sorted(copies.in_base)
+    for path in wanted:
+        if real_folders(tree, path, strict=True):
+            # What the file system finds at the path, under any spelling
+            # it takes for this one: Git's forced checkout would delete a
+            # folder there, or an entry spelt another way (REV-6).
+            try:
+                found = os.lstat(tree / path).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if stat.S_ISDIR(found):
+                raise AgentSquadError(
+                    f"a folder is in the way of {shown(path)} on disk"
+                )
+            if exact_mode(tree, path) is None:
+                raise AgentSquadError(
+                    f"an entry spelt another way is in the way of"
+                    f" {shown(path)} on disk"
+                )
+    if wanted:
+        with tempfile.TemporaryDirectory() as scratch:
+            index = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+            git_bytes(tree, "read-tree", base, env=index)
+            git_bytes(tree, "checkout-index", "--force", "-z", "--stdin",
+                      env=index, data=nul_paths(wanted))
+    # A staged entry at a replaced path goes back to the head's, and one
+    # that the head lacks leaves the index (REV-3); other entries keep
+    # what they hold.
+    git_bytes(tree, "reset", "-q", "--no-refresh", "--pathspec-from-file=-",
+              "--pathspec-file-nul", env={"GIT_LITERAL_PATHSPECS": "1"},
+              data=nul_paths(list(copies.paths)))
+    tracked = sorted(copies.in_head)
+    if tracked:
+        git_bytes(tree, "update-index", "--skip-worktree", "-z", "--stdin",
+                  data=nul_paths(tracked))
+    check_prepared(tree, copies)
+
+
+def nul_paths(paths: list[str]) -> bytes:
+    return b"".join(
+        path.encode("utf-8", "surrogateescape") + b"\0" for path in paths
+    )
+
+
+def check_prepared(tree: Path, copies: BaseCopies) -> None:
+    """Raise unless the worktree holds the result of a preparation."""
+    untracked = copies.in_base - copies.in_head
+    unexpected = [
+        entry for entry in worktree_status(tree)
+        if not (entry[:3] == "?? " and entry[3:] in untracked)
+    ]
+    missing = set(copies.in_head) - skip_worktree_paths(tree)
+    for path in copies.paths:
+        mode = exact_mode(tree, path) if real_folders(tree, path) else None
+        present = mode is not None and not stat.S_ISDIR(mode)
+        if present != (path in copies.in_base):
+            unexpected.append(path)
+    if unexpected or missing:
+        raise AgentSquadError(
+            "the base copies are not in place: "
+            + ", ".join(shown(p) for p in sorted(set(unexpected) | missing))
+        )
 
 
 @dataclass(frozen=True)
@@ -150,7 +462,14 @@ class ReviewWorktree:
         finally:
             Path(temporary).unlink(missing_ok=True)
 
-    def create(self) -> dict:
+    def create(self, copies: BaseCopies | None = None) -> dict:
+        """Create the detached worktree at the head, or reuse an owned one.
+
+        Without ``copies``, as for ``review-worktree create``, only a
+        worktree that ``git status`` finds clean is reused. With the base
+        copies of ``reviewer launch``, a worktree that differs from the
+        head only at replaced paths is reused too (spec §6.8).
+        """
         actual = git_output(
             self.repository.primary,
             "rev-parse",
@@ -165,8 +484,13 @@ class ReviewWorktree:
         )
         if self.path.exists() or self.path.is_symlink() or registered:
             self.owner()
-            if git_output(
-                self.path, "status", "--porcelain", "--untracked-files=all"
+            if (
+                git_output(
+                    self.path, "status", "--porcelain",
+                    "--untracked-files=all",
+                )
+                if copies is None
+                else not reusable(self.path, copies)
             ):
                 raise RetainedError(
                     f"review worktree is not clean: {self.path}"
@@ -635,11 +959,22 @@ def launch(
         target["head"],
     ):
         raise GateError("reviewer launch refused: review scope is empty")
+    # A failure here exits 1 before anything is created (spec §6.8).
+    copies = base_copies(repository.primary, target["base"], target["head"])
+    if copies.obstructed:
+        raise GateError(
+            "reviewer launch refused: no base copy can be put in place at "
+            + "; ".join(
+                f"{shown(path)} ({reason})"
+                for path, reason in copies.obstructed
+            )
+        )
     worktree = ReviewWorktree.for_pr(repository, pr, target["head"])
-    created = worktree.create()
+    created = worktree.create(copies)
     config = repository.configuration
     resource = {}
     try:
+        prepare(worktree.path, target["base"], copies)
         scratch = repository.resolve_root(config.scratch_root) / f"pr{pr}"
         if scratch.is_symlink():
             raise AgentSquadError(f"scratch directory is a symlink: {scratch}")

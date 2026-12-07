@@ -55,12 +55,67 @@ PATHSPEC_VARIABLES = (
 # every touched file at each of its paths (no rename or copy detection,
 # whatever diff.renames says), every file of the repository whatever
 # diff.relative says, and every changed submodule pointer whatever
-# diff.ignoreSubmodules or a submodule's ignore setting says. No other Git
-# command of the CLI passes --no-renames, so a test can tell these apart.
+# diff.ignoreSubmodules or a submodule's ignore setting says. No Git
+# command of the CLI but path_diff() passes --no-renames, so a test can
+# tell its diffs apart: the path check's and the one that lists the
+# replaced paths of #202.
 PATH_CHECK_OPTIONS = (
     "--no-renames", "--no-relative", "--ignore-submodules=none",
     "--no-ext-diff", "--no-textconv", "--no-color", "-z",
 )
+# The pathspec magic of every built-in group's pattern.
+BUILTIN_MAGIC = "top,glob,icase"
+
+
+def pathspec_environment() -> dict[str, str]:
+    """A Git process's environment for local objects only, without the
+    variables that change how Git reads a pathspec."""
+    return {
+        key: value for key, value in local_git_environment().items()
+        if key not in PATHSPEC_VARIABLES
+    }
+
+
+def path_diff(
+    root: Path, base: str, head: str, form: str, specs: tuple[str, ...] = (),
+) -> str:
+    """``git diff`` of the two commits as the path check runs it, in
+    ``form`` (``--name-only`` or ``--raw``), limited to ``specs``.
+
+    Paths that are not UTF-8 keep their bytes as escapes, so a caller can
+    give them back to Git or to the file system. A Git failure raises.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "diff", *PATH_CHECK_OPTIONS, form, base, head, "--",
+             *specs],
+            cwd=root, shell=False, capture_output=True, timeout=45,
+            env=pathspec_environment(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AgentSquadError(f"git diff failed: {error}") from None
+    if result.returncode:
+        raise AgentSquadError(
+            result.stderr.decode("utf-8", "replace").strip()
+            or f"git exited {result.returncode}"
+        )
+    return result.stdout.decode("utf-8", "surrogateescape")
+
+
+def group_pathspecs(group: tuple[str, ...], magic: str = BUILTIN_MAGIC
+                    ) -> tuple[str, ...]:
+    return tuple(f":({magic}){pattern}" for pattern in group)
+
+
+def raw_records(output: str) -> list[tuple[str, str, str]]:
+    """``(old mode, new mode, path)`` for each record of a ``--raw -z``
+    diff without rename detection: its status fields,
+    ``:<old mode> <new mode> <old> <new> <status>``, then one path."""
+    fields = output.split("\0")[:-1]
+    return [
+        (*fields[index][1:].split()[:2], fields[index + 1])
+        for index in range(0, len(fields), 2)
+    ]
 
 
 def path_check(
@@ -73,46 +128,23 @@ def path_check(
     ``review_before_merge_paths``; ``paths_configured`` is None when it is
     absent or empty. A Git failure raises.
     """
-    environment = {
-        key: value for key, value in local_git_environment().items()
-        if key not in PATHSPEC_VARIABLES
-    }
-
-    def diff(form: str, specs: tuple[str, ...] = ()) -> str:
-        try:
-            result = subprocess.run(
-                ["git", "diff", *PATH_CHECK_OPTIONS, form, base, head, "--",
-                 *specs],
-                cwd=root, shell=False, capture_output=True, timeout=45,
-                env=environment,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise AgentSquadError(f"git diff failed: {error}") from None
-        if result.returncode:
-            raise AgentSquadError(
-                result.stderr.decode("utf-8", "replace").strip()
-                or f"git exited {result.returncode}"
-            )
-        return result.stdout.decode("utf-8", "replace")
 
     def touches(magic: str, group: tuple[str, ...]) -> bool:
-        return bool(diff(
-            "--name-only",
-            tuple(f":({magic}){pattern}" for pattern in group),
+        return bool(path_diff(
+            root, base, head, "--name-only", group_pathspecs(group, magic),
         ))
 
-    builtin = "top,glob,icase"
-    # With -z and no rename detection, each record is its status fields,
-    # ":<old mode> <new mode> <old> <new> <status>", then one path.
-    records = diff("--raw").split("\0")[0:-1:2]
     linked = any(
         mode in FIXED_MODES
-        for record in records for mode in record[1:].split()[:2]
+        for record in raw_records(path_diff(root, base, head, "--raw"))
+        for mode in record[:2]
     )
     return {
-        "paths_fixed": linked or touches(builtin, PATH_GROUPS["fixed"]),
-        "paths_instructions": touches(builtin, PATH_GROUPS["instructions"]),
-        "paths_ci": touches(builtin, PATH_GROUPS["ci"]),
+        "paths_fixed": linked or touches(BUILTIN_MAGIC, PATH_GROUPS["fixed"]),
+        "paths_instructions": touches(
+            BUILTIN_MAGIC, PATH_GROUPS["instructions"]
+        ),
+        "paths_ci": touches(BUILTIN_MAGIC, PATH_GROUPS["ci"]),
         "paths_configured": (
             touches("top,glob", patterns) if patterns else None
         ),

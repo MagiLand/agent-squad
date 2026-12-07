@@ -448,6 +448,9 @@ and then every argument up to the next one that looks like an option.
     a PR that only rewords a listed file, which the rule excludes, and sees
     no item that has no path.
   - `hold_item` is the first item only; a hold can name several.
+  - For the `instructions` group the agreement of paths and holds says less
+    about what a Reviewer would have decided unprompted, because the
+    Reviewer skill names these files (#202).
   - A review of a PR with a deferred finding not verified as fixed must
     carry a hold (#197). Such a hold is not the Reviewer's judgement of the
     rule. `closing_pass` and `deferred` mark the reviews of a closing pass
