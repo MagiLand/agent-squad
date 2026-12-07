@@ -30,3 +30,7 @@ _Avoid_: postponed finding, backlog finding
 **Path check**:
 The comparison of the files a pull request touches with fixed groups of files and with a repository's own patterns. Its result is recorded in the event store and is not loop state: it holds nothing and no agent reads it.
 _Avoid_: path rule, path hold, policy
+
+**Base copy**:
+The base's version of an instruction file, placed in the review worktree where the pull request changes that file. The Reviewer's session starts with it, and the pull request's version is what the Reviewer reviews.
+_Avoid_: neutral profile, clean worktree

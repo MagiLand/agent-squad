@@ -34,7 +34,8 @@ agent-squad reviewer launch --pr 43
 ```
 
 A successful launch hands off and the Implementer becomes idle. The fresh
-Reviewer receives fixed full head/base SHAs and a detached checkout. It
+Reviewer receives fixed full head/base SHAs and a detached checkout, which
+holds the base's instruction files where the PR changes them. It
 executes its review, publishes findings and notifies the Implementer through
 the CLI. The review's forge state mirrors the protocol verdict in its body:
 approve, request changes, or a comment for `needs_human`.

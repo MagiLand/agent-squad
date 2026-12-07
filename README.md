@@ -3,7 +3,9 @@
 Agent Squad coordinates an Implementer and an independent Reviewer through
 Herdr. The forge pull request carries the Task, reviews, findings, dispositions,
 Developer decisions, and approval. Each review identifies an exact commit and
-runs in a fresh detached worktree. Starting an issue authorizes routine work through merge; higher-risk PRs wait
+runs in a fresh detached worktree, which holds the base's copy of each
+instruction file that the PR changes, such as `AGENTS.md` or a file below
+`.claude/`. Starting an issue authorizes routine work through merge; higher-risk PRs wait
 for the Developer's review before merging.
 
 The long-term goal of Agent Squad is to reliably achieve a high degree of
@@ -208,6 +210,10 @@ say “Let's start on issue #42” (use your issue number).
    `pr checks --wait` and fixes a failed check first.
 3. A fresh Reviewer checks the full PR HEAD SHA against repository standards
    and the effective Task, then publishes its review and inline findings.
+   It starts with the base's instruction files, so a PR that changes
+   `AGENTS.md`, `CLAUDE.md`, or a file below `.claude/`, `.codex/`, or
+   `.agents/` cannot change what its own Reviewer is told; the Reviewer
+   reviews the PR's versions through Git.
 4. The Implementer evaluates findings, records dispositions, fixes valid
    problems, validates, and requests a fresh review. Optional suggestions
    remain advisory; each receives a disposition.

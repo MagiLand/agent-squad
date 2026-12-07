@@ -285,7 +285,8 @@ def wrap_git(f: ForgeFixture) -> None:
     wrapper.write_text(
         "#!/bin/sh\n"
         'case "$BASE_COPIES_FAIL: $* " in\n'
-        '  "prepare:"*" checkout-index "*|"list:"*" --no-renames "*" --raw "*)\n'
+        '  "prepare:"*" checkout-index "*|\\\n'
+        '  "list:"*" --no-renames "*" --raw "*)\n'
         '    echo "injected failure" >&2; exit 1;;\n'
         "esac\n"
         f'exec "{real}" "$@"\n'
@@ -474,6 +475,7 @@ class LaunchContract:
         self,
     ) -> None:
         error = self.launch(expected=1, fail="prepare")["error"]
+        self.assertIn("injected failure", error)
         self.assertIn("resources retained:", error)
         self.assertIn(str(self.path), error)
         self.assertEqual(self.starts(), [])
@@ -481,7 +483,8 @@ class LaunchContract:
         self.assert_prepared()
 
     def test_a_failed_listing_creates_nothing(self) -> None:
-        self.launch(expected=1, fail="list")
+        self.assertIn("injected failure",
+                      self.launch(expected=1, fail="list")["error"])
         self.assertFalse(self.path.exists())
         self.assertEqual(self.starts(), [])
 
