@@ -57,6 +57,8 @@ def git_bytes(root: Path, *arguments: str, data: bytes | None = None,
               env: dict[str, str] | None = None) -> bytes:
     """Git's output on local objects only, read without the variables that
     change a pathspec; a failure raises AgentSquadError."""
+    # The subcommand, after any ``-c <key>=<value>``.
+    name = next(a for a in arguments if not a.startswith("-") and "=" not in a)
     try:
         result = subprocess.run(
             ["git", *arguments], cwd=root, input=data, shell=False,
@@ -64,10 +66,10 @@ def git_bytes(root: Path, *arguments: str, data: bytes | None = None,
             env={**pathspec_environment(), **(env or {})},
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
+        raise AgentSquadError(f"git {name} failed: {error}") from None
     if result.returncode:
         raise AgentSquadError(
-            f"git {arguments[0]} failed: "
+            f"git {name} failed: "
             + (result.stderr.decode("utf-8", "replace").strip()
                or f"git exited {result.returncode}")
         )
