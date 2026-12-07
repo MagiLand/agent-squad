@@ -26,3 +26,7 @@ _Avoid_: narrow pass, fix-only review, final pass
 **Deferred finding**:
 A finding that a closing pass raises outside those changes and that would otherwise block. It is optional and is tracked in a follow-up issue.
 _Avoid_: postponed finding, backlog finding
+
+**Path check**:
+The comparison of the files a pull request touches with fixed groups of files and with a repository's own patterns. Its result is recorded in the event store and is not loop state: it holds nothing and no agent reads it.
+_Avoid_: path rule, path hold, policy

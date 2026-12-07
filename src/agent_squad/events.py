@@ -24,7 +24,7 @@ from . import __version__
 if TYPE_CHECKING:
     from .initialization import ForgeConfiguration
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 FIELDS = (
     "schema_version", "id", "time", "tool_version", "project", "forge",
     "group", "command", "role", "pr", "issue", "exit_code", "duration_ms",
@@ -36,7 +36,8 @@ OUTCOME_FIELDS: dict[tuple[str, str], tuple[str, ...]] = {
     ("review", "post"): (
         "verdict", "blocking", "optional", "pass", "resumed", "diff_lines",
         "diff_lines_since_previous", "findings_on_changed_lines",
-        "closing_pass", "deferred",
+        "closing_pass", "deferred", "merge_hold", "hold_item",
+        "paths_fixed", "paths_instructions", "paths_ci", "paths_configured",
     ),
     ("thread", "reply"): ("disposition", "verification", "rejection"),
     ("decision", "post"): (
@@ -158,7 +159,9 @@ def outcome(compute: Outcome) -> None:
 
     ``compute`` runs only when the event is recorded, so a run with
     recording disabled computes nothing, and an error in it records
-    ``outcome: null`` without changing the command.
+    ``outcome: null`` without changing the command. A ``compute`` may
+    instead absorb an error of its own: a failed path check leaves only
+    its four keys null in a ``review post`` outcome (#200).
     """
     global _outcome
     _outcome = compute

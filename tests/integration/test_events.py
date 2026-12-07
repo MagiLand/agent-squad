@@ -343,7 +343,9 @@ def digest(content: bytes) -> str:
 def wrap_git(f: ForgeFixture) -> Path:
     """Log every ``git`` invocation of the fixture; return the log.
 
-    ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff.
+    ``OUTCOME_GIT_FAIL`` in the environment fails each ``--numstat`` diff,
+    and ``OUTCOME_PATHS_FAIL`` each diff of the path check, which alone
+    passes ``--no-renames`` (#200).
     ``OUTCOME_GIT_DENY_FETCH`` names a number n and refuses every fetch
     after the first n the log holds, so a test empties the log before the
     run it measures.
@@ -372,6 +374,9 @@ def wrap_git(f: ForgeFixture) -> Path:
         'printf "%s%s\\n" "$*" "$mark" >> "$OUTCOME_GIT_LOG"\n'
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
+        "esac\n"
+        'case " $* " in *" --no-renames "*)\n'
+        '  [ -n "$OUTCOME_PATHS_FAIL" ] && exit 1;;\n'
         "esac\n"
         f'exec "{real}" "$@"\n'
     )
@@ -412,6 +417,16 @@ def outcomes(f: ForgeFixture, group: str, command: str) -> list:
             Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events")
         if (event["group"], event["command"]) == (group, command)
     ]
+
+
+# The keys #200 adds to the outcome of a review without a merge hold, of a
+# PR that touches no file of a built-in group, in a repository without
+# configured patterns.
+NO_HOLD_OR_PATHS = {
+    "merge_hold": False, "hold_item": None, "paths_fixed": False,
+    "paths_instructions": False, "paths_ci": False,
+    "paths_configured": None,
+}
 
 
 def without_commits(value: object) -> str:
@@ -481,7 +496,7 @@ class OutcomeTests:
         """The latest event's outcome, checking its command and exit."""
         event = read_events(self.store)[-1]
         self.assertEqual(list(event), list(FIELDS))
-        self.assertEqual(event["schema_version"], 3)
+        self.assertEqual(event["schema_version"], 4)
         self.assertEqual(
             (event["group"], event["command"], event["exit_code"]),
             (group, command, exit_code),
@@ -527,6 +542,7 @@ class OutcomeTests:
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
             "closing_pass": False, "deferred": 0,
+            **NO_HOLD_OR_PATHS,
         })
         for fid, options, expected in (
             ("REV-1", {"disposition": "rejected"},
@@ -606,6 +622,7 @@ class OutcomeTests:
             "diff_lines_since_previous": 4,
             "findings_on_changed_lines": 2,
             "closing_pass": False, "deferred": 0,
+            **NO_HOLD_OR_PATHS,
         })
 
     def test_an_equal_or_unrelated_previous_head(self) -> None:
@@ -617,6 +634,7 @@ class OutcomeTests:
             "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
             "closing_pass": False, "deferred": 0,
+            **NO_HOLD_OR_PATHS,
         })
         # A rewritten branch: the reviewed head is no longer an ancestor.
         f.git("reset", "--hard", f.base, cwd=f.worktree)
@@ -630,6 +648,7 @@ class OutcomeTests:
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
             "closing_pass": False, "deferred": 0,
+            **NO_HOLD_OR_PATHS,
         })
 
     def test_a_binary_file_counts_zero(self) -> None:
@@ -662,6 +681,7 @@ class OutcomeTests:
             "pass": 2, "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 2, "findings_on_changed_lines": 1,
             "closing_pass": False, "deferred": 0,
+            **NO_HOLD_OR_PATHS,
         }
         self.assertEqual(self.last("review", "post", 1), expected)
         f.settings(fail_roots=[])
@@ -1075,6 +1095,7 @@ class OutcomeTests:
             "pass": 2, "resumed": True, "diff_lines": 2,
             "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
             "closing_pass": False, "deferred": 0,
+            **NO_HOLD_OR_PATHS,
         }
         # Resumed with changed line 3: the published root's anchor counts
         # (REV-2) when the reads succeed, and the outcome is null when the
@@ -1121,7 +1142,7 @@ class OutcomeTests:
                         self.assertEqual(self.last("review", "post"),
                                          expected)
                         # The outcome's Git work, and only it, may fetch no
-                        # missing object: its ancestry check and its three
+                        # missing object: its ancestry check and its
                         # diffs.
                         self.assertEqual(
                             [line.split()[0] for line in local
@@ -1129,11 +1150,14 @@ class OutcomeTests:
                         self.assertEqual(
                             sorted(line for line in lines
                                    if "--numstat" in line
-                                   or "--unified=0" in line),
+                                   or "--unified=0" in line
+                                   or "--no-renames" in line),
                             sorted(line for line in local if "diff" in line))
+                        # Three measures, and the path check's raw diff
+                        # and one diff for each built-in group (#200).
                         self.assertEqual(
                             len([line for line in local if "diff" in line]),
-                            3)
+                            3 + 4)
             with self.subTest(failed_read=read):
                 self.assertEqual(runs["on"], runs["off"])
                 self.assertEqual(runs["refused"], runs["off"])

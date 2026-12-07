@@ -27,6 +27,98 @@ PATCH_SETTINGS = (
 )
 
 
+# The path check's built-in groups (spec §6.6, #200). Git matches each
+# pattern as the pathspec ``:(top,glob,icase)<pattern>``. The ``fixed``
+# group also holds every symbolic link and submodule pointer, which no
+# pattern names.
+PATH_GROUPS: dict[str, tuple[str, ...]] = {
+    "fixed": ("**/.gitattributes",),
+    "instructions": (
+        "**/AGENTS.md", "**/AGENTS.override.md", "**/CLAUDE.md",
+        "**/CLAUDE.local.md", "**/.claude/**", "**/.codex/**",
+        "**/.agents/**", "**/.mcp.json",
+    ),
+    "ci": (
+        ".github/workflows/**", ".forgejo/workflows/**",
+        ".gitea/workflows/**", "**/action.yml", "**/action.yaml",
+    ),
+}
+# The modes of a symbolic link and of a submodule pointer.
+FIXED_MODES = ("120000", "160000")
+# The variables that change how Git reads every pathspec. The path check
+# gives each pattern its own magic, so it runs Git without them.
+PATHSPEC_VARIABLES = (
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+)
+# What the path check's diffs compare whatever Git is configured to show:
+# every touched file at each of its paths (no rename or copy detection,
+# whatever diff.renames says), every file of the repository whatever
+# diff.relative says, and every changed submodule pointer whatever
+# diff.ignoreSubmodules or a submodule's ignore setting says. No other Git
+# command of the CLI passes --no-renames, so a test can tell these apart.
+PATH_CHECK_OPTIONS = (
+    "--no-renames", "--no-relative", "--ignore-submodules=none",
+    "--no-ext-diff", "--no-textconv", "--no-color", "-z",
+)
+
+
+def path_check(
+    root: Path, base: str, head: str, patterns: tuple[str, ...] | None,
+) -> dict[str, bool | None]:
+    """Which built-in groups, and whether any configured pattern, the files
+    that ``git diff <base> <head>`` touches match (spec §6.6, #200).
+
+    Git does all the matching, on local objects only. ``patterns`` is
+    ``review_before_merge_paths``; ``paths_configured`` is None when it is
+    absent or empty. A Git failure raises.
+    """
+    environment = {
+        key: value for key, value in local_git_environment().items()
+        if key not in PATHSPEC_VARIABLES
+    }
+
+    def diff(form: str, specs: tuple[str, ...] = ()) -> str:
+        try:
+            result = subprocess.run(
+                ["git", "diff", *PATH_CHECK_OPTIONS, form, base, head, "--",
+                 *specs],
+                cwd=root, shell=False, capture_output=True, timeout=45,
+                env=environment,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AgentSquadError(f"git diff failed: {error}") from None
+        if result.returncode:
+            raise AgentSquadError(
+                result.stderr.decode("utf-8", "replace").strip()
+                or f"git exited {result.returncode}"
+            )
+        return result.stdout.decode("utf-8", "replace")
+
+    def touches(magic: str, group: tuple[str, ...]) -> bool:
+        return bool(diff(
+            "--name-only",
+            tuple(f":({magic}){pattern}" for pattern in group),
+        ))
+
+    builtin = "top,glob,icase"
+    # With -z and no rename detection, each record is its status fields,
+    # ":<old mode> <new mode> <old> <new> <status>", then one path.
+    records = diff("--raw").split("\0")[0:-1:2]
+    linked = any(
+        mode in FIXED_MODES
+        for record in records for mode in record[1:].split()[:2]
+    )
+    return {
+        "paths_fixed": linked or touches(builtin, PATH_GROUPS["fixed"]),
+        "paths_instructions": touches(builtin, PATH_GROUPS["instructions"]),
+        "paths_ci": touches(builtin, PATH_GROUPS["ci"]),
+        "paths_configured": (
+            touches("top,glob", patterns) if patterns else None
+        ),
+    }
+
+
 def unquote_path(value: str, errors: str = "strict") -> str:
     """Decode Git's quoted UTF-8 paths, including octal byte escapes.
 

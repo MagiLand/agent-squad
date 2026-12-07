@@ -181,6 +181,15 @@ loop still merges with `pr merge`, which ignores the label, and no command
 removes it. When `pr create` reports that the label is missing, running the
 same command again adds it to that PR.
 
+To list paths of your own whose changes the review-before-merge rule cares
+about, add `review_before_merge_paths` to `.agent-squad/config.json` by hand:
+an array of Git glob patterns, read from the top of the repository, such as
+`["src/auth/**", "migrations/**"]`. Each review records only whether the pull
+request touched a file that a pattern matches, beside three built-in groups
+of files, in the local event store; a match holds nothing, refuses nothing,
+and is shown to no agent. See the path check in
+[spec §6.6](docs/agent-squad-spec.md#66-path-check).
+
 ## Work through an issue
 
 Invoke `$squad-implementer` in Codex or `/squad-implementer` in Claude Code and
