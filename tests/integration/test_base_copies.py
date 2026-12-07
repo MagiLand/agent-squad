@@ -219,6 +219,25 @@ class FunctionTests(unittest.TestCase):
         self.assertNotIn("sparse.expectfilesoutsideofpatterns",
                          self.repo.git("config", "--list"))
 
+    def test_a_sparse_checkout_without_worktree_configuration_fails(
+        self,
+    ) -> None:
+        base = {"AGENTS.md": "base\n", "README": "readme\n"}
+        head = {**base, "AGENTS.md": "pr\n"}
+        base_sha, head_sha = self.repo.commit(base), self.repo.commit(head)
+        tree = self.repo.worktree(head_sha)
+        # Shared, not per worktree: git config --worktree would write here.
+        self.repo.git("config", "core.sparseCheckout", "true")
+        before = listing(tree)
+        with self.assertRaises(AgentSquadError) as caught:
+            prepare(tree, base_sha, base_copies(self.repo.root, base_sha,
+                                                head_sha))
+        self.assertIn("extensions.worktreeConfig", str(caught.exception))
+        self.assertNotIn("sparse.expectfilesoutsideofpatterns",
+                         self.repo.git("config", "--list"))
+        self.assertEqual(listing(tree), before)
+        self.assertEqual(self.status(tree), "")
+
     def test_obstructed_paths_are_found_and_nothing_is_touched(self) -> None:
         cases = (
             ({"pkg/AGENTS.md": "rules\n"}, {"pkg": "a file\n"}, "pkg"),
