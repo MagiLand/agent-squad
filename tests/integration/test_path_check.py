@@ -372,12 +372,26 @@ def matching_run(f: ForgeFixture, configured: bool,
     return {
         "outputs": outputs,
         "calls": [
-            json.loads(without_commits(calls).replace(str(f.root), "<root>")
-                       .replace(head[:7], "<short>"))
+            replaced(json.loads(without_commits(calls)),
+                     {str(f.root): "<root>", head[:7]: "<short>"})
             for calls in (forge_calls(f, start),
                           f.herdr_model()["calls"][herdr:])
         ],
     }
+
+
+def replaced(value: object, replacements: dict[str, str]) -> object:
+    """``value`` with each key of ``replacements`` replaced in every string
+    it holds, before any serialization can escape it (REV-5)."""
+    if isinstance(value, dict):
+        return {replaced(key, replacements): replaced(item, replacements)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [replaced(item, replacements) for item in value]
+    if isinstance(value, str):
+        for old, new in replacements.items():
+            value = value.replace(old, new)
+    return value
 
 
 def capture(source: Path) -> None:
