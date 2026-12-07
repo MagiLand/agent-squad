@@ -1,0 +1,274 @@
+{
+ "ForgeFixture": {
+  "launch": {
+   "delivery": null,
+   "kind": null,
+   "name": null,
+   "observed_state": null,
+   "pane_id": null,
+   "reused": null,
+   "scratch": null,
+   "target": {
+    "base": null,
+    "base_branch": null,
+    "base_tip": null,
+    "head": null,
+    "head_branch": null,
+    "pr": null
+   },
+   "terminal_id": null,
+   "workspace_id": null,
+   "worktree": null
+  },
+  "status": {
+   "approval": {
+    "approved": null,
+    "reasons": [
+     null,
+     null,
+     null
+    ]
+   },
+   "budget": {
+    "effective": null,
+    "remaining": null,
+    "used": null
+   },
+   "can_read_branch_rules": null,
+   "can_read_thread_resolution": null,
+   "can_resolve_threads": null,
+   "capabilities": {
+    "can_read_branch_rules": null,
+    "can_read_thread_resolution": null,
+    "can_resolve_threads": null
+   },
+   "ci": {
+    "checks": [],
+    "head": null,
+    "summary": null,
+    "unfinished_runs": []
+   },
+   "closes_issue": null,
+   "closing_pass": null,
+   "current_review_unacted": null,
+   "decisions": [],
+   "diagnostics": [],
+   "effective_task": null,
+   "findings": [],
+   "gates": {
+    "budget_exhausted": null,
+    "needs_decision": null,
+    "not_pushed": null,
+    "reviewer_live": null,
+    "same_head_requires_rejections": null,
+    "stopped": null,
+    "task_amended": null,
+    "unaddressed_findings": null,
+    "unanchored_findings": null
+   },
+   "general_decisions": [],
+   "implementation_report": null,
+   "merge_hold": null,
+   "merge_instruction": null,
+   "next_action": null,
+   "optional_findings": [],
+   "paths": {
+    "base_branch": null,
+    "issue_scratch": null,
+    "primary": null,
+    "scratch": null,
+    "scratch_root": null,
+    "worktree_root": null
+   },
+   "pending_draft": null,
+   "pending_drafts": [],
+   "pr": {
+    "base": null,
+    "base_branch": null,
+    "evidence": {
+     "author": null,
+     "body": null,
+     "created_at": null,
+     "id": null
+    },
+    "head": null,
+    "head_branch": null,
+    "merge_commit": null,
+    "mergeable_state": null,
+    "merged": null,
+    "number": null,
+    "state": null,
+    "title": null
+   },
+   "reasons": [
+    null
+   ],
+   "reviews": [],
+   "stops": [],
+   "target": {
+    "base": null,
+    "base_branch": null,
+    "base_tip": null,
+    "head": null,
+    "head_branch": null,
+    "pr": null
+   },
+   "task": null,
+   "task_body_stale": null,
+   "unaddressed_findings": [],
+   "worktrees": [
+    {
+     "branch": null,
+     "head": null,
+     "path": null
+    },
+    {
+     "branch": null,
+     "head": null,
+     "path": null
+    },
+    {
+     "branch": null,
+     "head": null,
+     "path": null
+    }
+   ]
+  }
+ },
+ "ForgejoFixture": {
+  "launch": {
+   "delivery": null,
+   "kind": null,
+   "name": null,
+   "observed_state": null,
+   "pane_id": null,
+   "reused": null,
+   "scratch": null,
+   "target": {
+    "base": null,
+    "base_branch": null,
+    "base_tip": null,
+    "head": null,
+    "head_branch": null,
+    "pr": null
+   },
+   "terminal_id": null,
+   "workspace_id": null,
+   "worktree": null
+  },
+  "status": {
+   "approval": {
+    "approved": null,
+    "reasons": [
+     null,
+     null,
+     null
+    ]
+   },
+   "budget": {
+    "effective": null,
+    "remaining": null,
+    "used": null
+   },
+   "can_read_branch_rules": null,
+   "can_read_thread_resolution": null,
+   "can_resolve_threads": null,
+   "capabilities": {
+    "can_read_branch_rules": null,
+    "can_read_thread_resolution": null,
+    "can_resolve_threads": null
+   },
+   "ci": {
+    "checks": [],
+    "head": null,
+    "summary": null,
+    "unfinished_runs": []
+   },
+   "closes_issue": null,
+   "closing_pass": null,
+   "current_review_unacted": null,
+   "decisions": [],
+   "diagnostics": [],
+   "effective_task": null,
+   "findings": [],
+   "gates": {
+    "budget_exhausted": null,
+    "needs_decision": null,
+    "not_pushed": null,
+    "reviewer_live": null,
+    "same_head_requires_rejections": null,
+    "stopped": null,
+    "task_amended": null,
+    "unaddressed_findings": null,
+    "unanchored_findings": null
+   },
+   "general_decisions": [],
+   "implementation_report": null,
+   "merge_hold": null,
+   "merge_instruction": null,
+   "next_action": null,
+   "optional_findings": [],
+   "paths": {
+    "base_branch": null,
+    "issue_scratch": null,
+    "primary": null,
+    "scratch": null,
+    "scratch_root": null,
+    "worktree_root": null
+   },
+   "pending_draft": null,
+   "pending_drafts": [],
+   "pr": {
+    "base": null,
+    "base_branch": null,
+    "evidence": {
+     "author": null,
+     "body": null,
+     "created_at": null,
+     "id": null
+    },
+    "head": null,
+    "head_branch": null,
+    "merge_commit": null,
+    "mergeable_state": null,
+    "merged": null,
+    "number": null,
+    "state": null,
+    "title": null
+   },
+   "reasons": [
+    null
+   ],
+   "reviews": [],
+   "stops": [],
+   "target": {
+    "base": null,
+    "base_branch": null,
+    "base_tip": null,
+    "head": null,
+    "head_branch": null,
+    "pr": null
+   },
+   "task": null,
+   "task_body_stale": null,
+   "unaddressed_findings": [],
+   "worktrees": [
+    {
+     "branch": null,
+     "head": null,
+     "path": null
+    },
+    {
+     "branch": null,
+     "head": null,
+     "path": null
+    },
+    {
+     "branch": null,
+     "head": null,
+     "path": null
+    }
+   ]
+  }
+ }
+}
