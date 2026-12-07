@@ -1016,6 +1016,9 @@ class OutcomeTests:
         f = self.f
         state = {"findings": [], "closing_pass": None, "reviews": [{
             "id": 7, "head": self.head, "verdict": "needs_human",
+            # A review record of status carries its body, which the
+            # outcome reads for the hold (#200).
+            "body": "Scripted review without a hold.",
             "findings": [
                 {"finding": "REV-1", "severity": "optional", "title": "A"},
                 {"finding": "REV-2", "severity": "optional", "title": "B"},
