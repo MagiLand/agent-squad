@@ -205,14 +205,21 @@ def real_folders(tree: Path, path: str, *, strict: bool = False) -> bool:
     """Whether each folder above ``path`` inside ``tree`` is a folder on
     disk that is not a symbolic link; False when one is absent, or, unless
     ``strict``, when one is anything else. With ``strict`` anything else
-    in the way raises, since Git's forced checkout would delete it."""
+    in the way raises, since Git's forced checkout would delete it, and so
+    does a folder that the file system finds under another spelling,
+    since the base's file would land in it (REV-6)."""
     folder = tree
     for part in path.split("/")[:-1]:
-        folder = folder / part
+        parent, folder = folder, folder / part
         try:
             mode = os.lstat(folder).st_mode
         except FileNotFoundError:
             return False
+        if strict and part not in os.listdir(parent):
+            raise AgentSquadError(
+                f"a folder spelt another way is in the way of {shown(path)}"
+                f" on disk"
+            )
         if not stat.S_ISDIR(mode):
             if not strict:
                 return False
@@ -287,10 +294,21 @@ def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
     wanted = sorted(copies.in_base)
     for path in wanted:
         if real_folders(tree, path, strict=True):
-            mode = exact_mode(tree, path)
-            if mode is not None and stat.S_ISDIR(mode):
+            # What the file system finds at the path, under any spelling
+            # it takes for this one: Git's forced checkout would delete a
+            # folder there, or an entry spelt another way (REV-6).
+            try:
+                found = os.lstat(tree / path).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if stat.S_ISDIR(found):
                 raise AgentSquadError(
                     f"a folder is in the way of {shown(path)} on disk"
+                )
+            if exact_mode(tree, path) is None:
+                raise AgentSquadError(
+                    f"an entry spelt another way is in the way of"
+                    f" {shown(path)} on disk"
                 )
     if wanted:
         with tempfile.TemporaryDirectory() as scratch:

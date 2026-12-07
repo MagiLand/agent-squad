@@ -193,6 +193,38 @@ class FunctionTests(unittest.TestCase):
         self.assertNotIn("SUB", os.listdir(tree))
         self.assertEqual((tree / "sub/AGENTS.md").read_text(), "base\n")
 
+    def test_a_folder_spelt_another_way_is_kept(self) -> None:
+        # The PR puts a folder whose name differs from a base copy's, or
+        # from a folder above it, only in letter case, with a file outside
+        # the group. Where the file system ignores letter case, writing the
+        # base's file would delete that folder or land in it (REV-6).
+        cases = (
+            ("AGENTS.md", "agents.md/notes.txt", "a folder is in the way"),
+            ("sub/AGENTS.md", "SUB/notes.txt",
+             "a folder spelt another way is in the way"),
+        )
+        for name, kept, message in cases:
+            with self.subTest(name=name):
+                base_sha = self.repo.commit({name: "base\n"})
+                head_sha = self.repo.commit({kept: "keep me\n"})
+                copies = base_copies(self.repo.root, base_sha, head_sha)
+                self.assertEqual((copies.paths, copies.obstructed),
+                                 ((name,), ()))
+                tree = self.repo.worktree(head_sha)
+                aliased = (tree / name).exists() or (
+                    "/" in name and (tree / name).parent.exists())
+                before = listing(tree)
+                if aliased:
+                    with self.assertRaisesRegex(AgentSquadError, message):
+                        prepare(tree, base_sha, copies)
+                    self.assertEqual(listing(tree), before)
+                    self.assertEqual(self.status(tree), "")
+                else:
+                    prepare(tree, base_sha, copies)
+                    self.assertEqual((tree / name).read_text(), "base\n")
+                    self.assertEqual(self.status(tree), f"?? {name}")
+                self.assertEqual((tree / kept).read_text(), "keep me\n")
+
     def test_a_submodule_pointer_is_never_replaced(self) -> None:
         base = {"README": "readme\n",
                 ".claude/skills/shared": (SUBMODULE, SUBMODULE_COMMIT)}
