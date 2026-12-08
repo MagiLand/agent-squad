@@ -33,6 +33,7 @@ from agent_squad.cli import main  # noqa: E402
 from agent_squad.events import SCHEMA_VERSION  # noqa: E402
 from agent_squad.forge import make_forge  # noqa: E402
 from agent_squad.forgejo import Forgejo  # noqa: E402
+from agent_squad.github import GitHub  # noqa: E402
 from agent_squad.initialization import (  # noqa: E402
     AgentSquadError,
     GateError,
@@ -182,6 +183,20 @@ class RerunMixin:
             status = main(["pr", "rerun", "--as", "implementer", "--pr", "1",
                            *args, "--json"])
         return status, out.getvalue(), err.getvalue()
+
+    def on_second_checks_read(self, change):
+        """Patch the adapter so that ``change`` runs just before the
+        second checks read, the one after the units' reads."""
+        read = self.adapter.checks
+        calls = [0]
+
+        def checks(forge, sha):
+            calls[0] += 1
+            if calls[0] == 2:
+                change()
+            return read(forge, sha)
+
+        return patch.object(self.adapter, "checks", checks)
 
     def close_pr(self, *, merged: bool = True) -> None:
         model = self.f.read_model()
@@ -453,6 +468,56 @@ class RerunMixin:
             f" {self.unit_of_failed('unit')} at attempt 1)\n"))
         self.assertEqual(self.rerun_requests(), [])
 
+    # REV-8 and REV-9 of PR #213: the checks read again after the units'
+    # reads refuses at once, with no wait.
+    def test_a_check_that_fails_during_the_units_reads_is_named(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def another_fails() -> None:
+            self.seed([job("unit", ended=ENDED),
+                       job("test", ended=ENDED, group=2)])
+
+        with self.on_second_checks_read(another_fails):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assertEqual(status, 4, err)
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks failed after the command's"
+            f" first read: {self.check_name('test')}\n"))
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_the_second_read_refuses_a_summary_no_longer_failed(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def passed() -> None:
+            self.seed([job("unit", result="success", ended=ENDED)])
+
+        with self.on_second_checks_read(passed):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assertEqual(status, 4, err)
+        self.assertEqual(err, f"error: no rerun sent: the checks at"
+                         f" {self.head} are passed, not failed\n")
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_the_second_read_refuses_a_moved_head(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def push_while_another_fails() -> None:
+            self.seed([job("unit", ended=ENDED),
+                       job("test", ended=ENDED, group=2)])
+            self.f.push("moved = 1\n")
+
+        with self.on_second_checks_read(push_while_another_fails):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assertEqual(status, 4, err)
+        self.assertIn(f"the head of pull request #1 changed from {self.head}",
+                      err)
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(self.rerun_requests(), [])
+
     # REV-2 of PR #213: a read that ends after a deadline.
     def test_an_eligible_read_that_ends_after_the_wait_sends_nothing(
             self) -> None:
@@ -608,6 +673,7 @@ def read_events(store: Path) -> list[dict]:
 
 
 class GitHubRerunTests(RerunMixin, unittest.TestCase):
+    adapter = GitHub
     unit_name = "workflow run"
 
     def seed(self, jobs: list[dict], sha: str | None = None) -> None:
@@ -853,6 +919,7 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
 
 
 class ForgejoRerunTests(RerunMixin, unittest.TestCase):
+    adapter = Forgejo
     fixture = ForgejoFixture
     unit_name = "job"
 
@@ -993,8 +1060,10 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
         with patch.object(Forgejo, "checks", checks_then_fail_again):
             status, _, err = self.cli_on_clock(600)
         self.assertEqual(status, 4, err)
-        self.assertEqual(err, "error: not yet: the failed checks changed"
-                         " while they were read\n")
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks failed after the command's"
+            f" first read: {self.check_name('unit')} (job"
+            f" {self.unit_of('unit')} at attempt 2)\n"))
         # The fresh failure of attempt 2 ended one second ago.
         status, _, err = self.cli_on_clock(600)
         self.assertEqual(status, 4, err)
@@ -1004,6 +1073,36 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
         self.assertEqual(status, 0, err)
         self.assertEqual(json.loads(out)["reruns"],
                          [{"id": self.unit_of("unit"), "attempt": 3}])
+
+    # REV-8 of PR #213: the same, in one run that waits.
+    def test_a_job_that_fails_again_during_a_waiting_read_is_refused(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def fail_again() -> None:
+            self.set_job("unit", attempt=2)
+            model = self.f.read_model()
+            model["checks"][self.head][0]["updated_at"] = (
+                "2026-12-01T00:09:59Z")
+            self.f.save_model(model)
+
+        read = Forgejo.checks
+        calls = [0]
+
+        def checks(forge, sha):
+            found = read(forge, sha)
+            calls[0] += 1
+            if calls[0] == 1:
+                fail_again()
+            return found
+
+        with patch.object(Forgejo, "checks", checks):
+            status, _, err = self.cli_on_clock(600, "--wait", "300")
+        self.assertEqual(status, 4, err)
+        self.assertIn("these checks failed after the command's first read:",
+                      err)
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(self.rerun_requests(), [])
 
     # REV-4 of PR #213: the job's own record is newer than its status.
     def test_a_job_whose_record_passed_sends_nothing(self) -> None:

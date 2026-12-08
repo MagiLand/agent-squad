@@ -427,23 +427,48 @@ def rerun_decision(
                 f" were read (attempt {earlier.attempt}, then"
                 f" {unit.attempt})"
             )
-    # The units' reads take time: a failed check that changed meanwhile,
-    # such as a Forgejo job that failed again at a higher attempt, would
-    # pair one attempt with another attempt's end (REV-7 of PR #213).
-    _, again = read_checks(forge, head)
-    if [c for c in again if c.result == "failed"] != [
-            c for c in checks if c.result == "failed"]:
-        return [units[key] for key in sorted(units)], (
-            "not yet: the failed checks changed while they were read"
-        ), frozenset(failed)
+    # The units' reads take time, so the checks and the head are read
+    # again and nothing that changed meanwhile is decided on (REV-3, REV-7,
+    # REV-8, and REV-9 of PR #213).
+    record, again = read_checks(forge, head)
     if not merge_commit:
-        # The units' reads take time too (REV-3 of PR #213).
         current = forge.pr(number).head
         if current != head:
             raise GateError(
                 f"no rerun sent: the head of pull request #{number} changed"
                 f" from {head} to {current}"
             )
+    if record["summary"] != "failed":
+        raise GateError(
+            f"no rerun sent: the checks at {head} are"
+            f' {record["summary"]}, not failed'
+        )
+    before = [check for check in checks if check.result == "failed"]
+    after = [check for check in again if check.result == "failed"]
+    added = [check for check in after if check not in before]
+    if added:
+        # A check that failed, or failed again, since the first checks
+        # read, such as a Forgejo job at a higher attempt, was not judged:
+        # refuse at once, so that no later read takes it as judged.
+        def described(check: Check) -> str:
+            return visible(check.name) + "".join(
+                f" ({name} {unit_id} at attempt {attempt})"
+                for unit_id, attempt in sorted({
+                    item[2:] for item in failed if item[0] == check.name
+                })
+            )
+
+        raise GateError(
+            "no rerun sent: these checks failed after the command's first"
+            " read: " + ", ".join(described(check) for check in added)
+        )
+    gone = {check.name for check in before if check not in after}
+    if gone:
+        # Only checks that stopped failing: read again, and keep as judged
+        # only the failures both reads showed.
+        return [units[key] for key in sorted(units)], (
+            "not yet: the failed checks changed while they were read"
+        ), frozenset(item for item in failed if item[0] not in gone)
     if refused:
         raise GateError(
             "no rerun sent: these failed checks have no Actions job of this"
