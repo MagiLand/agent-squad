@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import (
     Callable, Literal, NotRequired, Protocol, TypedDict, TypeVar,
@@ -302,11 +303,15 @@ class Check:
     # The check run's own ID, which for an Actions job is the job's ID, so
     # the job a URL names must be this one (#176). Not in the public record.
     check_run_id: int | None = None
+    # When a Forgejo commit status was last written, which for a failed job
+    # is the end of its failed attempt (#203). Not in the public record,
+    # whose timestamps stay null on Forgejo.
+    updated_at: str | None = None
 
     def record(self) -> dict[str, object]:
         """The public check record of §11.0."""
         row = asdict(self)
-        del row["check_run"], row["check_run_id"]
+        del row["check_run"], row["check_run_id"], row["updated_at"]
         return row
 
 
@@ -341,7 +346,27 @@ class ChecksUnavailable(ForgeError):
 
 
 class NoJobLog(ForgeError):
-    """No Actions job of this repository matches a check exactly (#176)."""
+    """No Actions job of this repository matches a check exactly (#176), so
+    the check has no log and is not rerunnable (#203)."""
+
+
+@dataclass(frozen=True)
+class RerunUnit:
+    """What one rerun request restarts and the forge counts attempts for
+    (#203): a GitHub workflow run or a Forgejo job.
+
+    ``attempt`` is the forge's own count, from 1. ``ended_at`` is the end of
+    the failed attempt, and null while the unit has not completed;
+    ``completed`` is always true for a Forgejo job, which is rerun while
+    other jobs of its run still run. ``run_id`` is adapter-private: the
+    Forgejo run whose job listing holds the job's attempt.
+    """
+
+    id: int
+    attempt: int
+    ended_at: datetime | None
+    completed: bool
+    run_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -770,6 +795,9 @@ class Forge(Protocol):
     @property
     def log_end_marker(self) -> str | None: ...
 
+    @property
+    def rerun_unit_name(self) -> str: ...
+
     def version(self) -> str: ...
     def verify_credentials(self) -> None: ...
     def verify_identity(self) -> None: ...
@@ -806,6 +834,9 @@ class Forge(Protocol):
     def branch_rules(self, branch: str) -> dict[str, object]: ...
     def checks(self, sha: str) -> CommitChecks: ...
     def job_log(self, check: Check, sha: str) -> JobLog: ...
+    def rerun_unit(self, check: Check, sha: str) -> RerunUnit: ...
+    def read_unit(self, unit: RerunUnit) -> RerunUnit: ...
+    def rerun(self, unit: RerunUnit) -> None: ...
 
     def raw_get(self, path: str) -> RawAnswer:
         """Send one GET for ``path`` below the configured repository's API

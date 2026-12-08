@@ -112,13 +112,17 @@ def parser() -> argparse.ArgumentParser:
         skill.add_argument("--" + name, action="store_true")
     pr = command(
         "pr",
-        ("head", "reviews", "checks", "create", "report", "merge", "cleanup"),
+        ("head", "reviews", "checks", "rerun", "create", "report", "merge",
+         "cleanup"),
     )
     for name in ("head", "reviews", "checks"):
         common(pr[name])
     pr["checks"].add_argument("--wait", type=positive_argument)
     pr["checks"].add_argument("--merge-commit", action="store_true")
     pr["checks"].add_argument("--failed-logs", action="store_true")
+    common(pr["rerun"], role="implementer", mutation=True)
+    pr["rerun"].add_argument("--wait", type=positive_argument)
+    pr["rerun"].add_argument("--merge-commit", action="store_true")
     common(pr["create"], role="implementer", number="issue", mutation=True)
     pr["create"].add_argument("--task")
     pr["create"].add_argument("--report", required=True)
@@ -387,6 +391,11 @@ def execute(args: argparse.Namespace) -> dict:
             args.reason,
             commands.read_file(args.body),
         )
+    if key == ("pr", "rerun"):
+        # Like `pr checks`: no fetch and no Herdr read (#203).
+        return commands.pr_rerun(
+            forge, args.pr, args.wait, merge_commit=args.merge_commit,
+        )
     if key == ("pr", "checks"):
         # Only the PR record and its checks: no fetch and no Herdr read.
         return commands.pr_checks(
@@ -593,6 +602,14 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 for line in log["lines"]:
                     print("    " + one_line(line))
             print(json.dumps(result, indent=2, default=json_default))
+        elif (args.group, getattr(args, "command", None)) == (
+            "pr", "rerun",
+        ):
+            place = "merge commit " if args.merge_commit else ""
+            print(f"Rerun at {place}{result['head']}: " + ", ".join(
+                f"{run['id']} now at attempt {run['attempt']}"
+                for run in result["reruns"]
+            ) + ".")
         elif (args.group, getattr(args, "command", None)) == (
             "issue", "list",
         ):

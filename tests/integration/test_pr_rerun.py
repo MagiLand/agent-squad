@@ -1,0 +1,715 @@
+"""`pr rerun` through both fake forges (#203).
+
+Each test seeds failed jobs in one forge-neutral form, which each fixture
+class writes into its fake forge's model: on GitHub a check run, its job,
+and its workflow run, the unit; on Forgejo a commit status and its job,
+the unit. Waits are tested in process on a virtual clock; a command run
+as a process sees jobs that failed long ago or a moment ago.
+"""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from tests._support import ADVICE, FakeClock, add_src_to_path
+from tests.forge_support import ForgeFixture, ForgejoFixture
+
+add_src_to_path()
+
+from agent_squad.commands import (  # noqa: E402
+    CHECK_POLL_INTERVAL,
+    RERUN_CONFIRM_INTERVAL,
+    RERUN_CONFIRM_LIMIT,
+    RERUN_LIMIT,
+    RERUN_WAITS,
+    pr_rerun,
+)
+from agent_squad.events import SCHEMA_VERSION  # noqa: E402
+from agent_squad.forge import make_forge  # noqa: E402
+from agent_squad.initialization import (  # noqa: E402
+    AgentSquadError,
+    GateError,
+    load_initialized_repository,
+)
+
+MERGE_COMMIT = "d" * 40
+# The end of a failed attempt for the tests on a virtual clock.
+ENDED = "2026-12-01T00:00:00Z"
+ENDED_AT = datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp()
+
+
+def ago(seconds: int) -> str:
+    """A forge timestamp ``seconds`` before now, for a command run as a
+    process, which reads the real clock."""
+    moment = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def job(
+    name: str, *, result: str = "failure", attempt: int = 1,
+    ended: str | None = None, group: int = 1, needs: tuple = (),
+    running: bool = False,
+) -> dict:
+    """One Actions job in forge-neutral form.
+
+    Jobs of one ``group`` belong to one workflow run. On GitHub the run is
+    the unit, so its jobs share the first job's ``attempt`` and ``ended``,
+    and ``running`` leaves the run unfinished; on Forgejo each job is a
+    unit, ``needs`` names jobs of its run it needs, and ``running`` is a
+    job still running, whose status is pending.
+    """
+    return {
+        "name": name, "result": result, "attempt": attempt,
+        "ended": ended or ago(1000), "group": group, "needs": list(needs),
+        "running": running,
+    }
+
+
+class RerunMixin:
+    fixture = ForgeFixture
+
+    def setUp(self) -> None:
+        self.f = self.fixture()
+        self.addCleanup(self.f.close)
+        self.f.initialize()
+        self.head = self.f.candidate()
+        self.f.create_pr()
+
+    # Forge-specific: write jobs, name units, find requests.
+    def seed(self, jobs: list[dict], sha: str | None = None) -> None:
+        raise NotImplementedError
+
+    def unit_of(self, name: str) -> int:
+        raise NotImplementedError
+
+    def rerun_requests(self) -> list[tuple[int, str]]:
+        """Each rerun request sent, in order: (unit ID, account)."""
+        raise NotImplementedError
+
+    def attempt_of(self, name: str) -> int:
+        raise NotImplementedError
+
+    def other_status(self, sha: str | None = None) -> None:
+        """Add a failed commit status that no Actions job stands behind."""
+        raise NotImplementedError
+
+    def refuse(self, name: str, status: int, message: str) -> None:
+        """Make the forge refuse the rerun request for ``name``'s unit."""
+        raise NotImplementedError
+
+    def drop(self, name: str) -> None:
+        """Make the rerun request for ``name``'s unit end without an
+        HTTP status."""
+        raise NotImplementedError
+
+    def rerun(self, *args: str, expected: int = 0,
+              cwd: Path | None = None) -> dict:
+        return self.f.cli("pr", "rerun", "--as", "implementer", "--pr", "1",
+                          *args, expected=expected, cwd=cwd)
+
+    def on_clock(
+        self, elapsed: float, *, wait: int | None = None,
+        merge_commit: bool = False, on_sleep=None, forge_hook=None,
+    ) -> tuple[dict | Exception, FakeClock]:
+        """Run the command in process; ``elapsed`` seconds have passed
+        since ENDED when it starts. Returns the result or the error."""
+        clock = FakeClock(on_sleep, wall=ENDED_AT + elapsed)
+        with patch.dict(os.environ, self.f.env, clear=True):
+            repository = load_initialized_repository(self.f.repo)
+            forge = make_forge(repository, "implementer")
+            if forge_hook is not None:
+                forge_hook(forge)
+            with patch("agent_squad.commands.time", clock):
+                try:
+                    result = pr_rerun(forge, 1, wait,
+                                      merge_commit=merge_commit)
+                except AgentSquadError as error:
+                    return error, clock
+        return result, clock
+
+    def close_pr(self, *, merged: bool = True) -> None:
+        model = self.f.read_model()
+        model["prs"]["1"].update(
+            state="closed", merged=merged, merge_commit_sha=MERGE_COMMIT,
+        )
+        self.f.save_model(model)
+
+    # Criterion 1.
+    def test_one_failed_check_is_rerun_once_as_the_implementer(self) -> None:
+        self.seed([job("unit"), job("lint", result="success")])
+        result = self.rerun()
+        unit = self.unit_of("unit")
+        self.assertEqual(result, {
+            "head": self.head,
+            "reruns": [{"id": unit, "attempt": 2}],
+            "waited_seconds": 0,
+        })
+        self.assertEqual(self.rerun_requests(), [(unit, "developer")])
+        self.assertEqual(self.attempt_of("unit"), 2)
+
+    def test_plain_text_names_the_commit_and_each_unit(self) -> None:
+        self.seed([job("unit")])
+        result = self.f.run(
+            [sys.executable, "-m", "agent_squad", "pr",
+             "rerun", "--as", "implementer", "--pr", "1"],
+            cwd=self.f.worktree,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            f"Rerun at {self.head}: {self.unit_of('unit')} now at attempt"
+            " 2.\n",
+        )
+
+    # Criterion 4.
+    def test_no_request_unless_the_summary_is_failed(self) -> None:
+        for summary, jobs in (
+            ("passed", [job("unit", result="success")]),
+            ("pending", [job("unit", result="pending")]),
+            ("none", []),
+        ):
+            with self.subTest(summary=summary):
+                self.seed(jobs)
+                refused = self.rerun(expected=4)["error"]
+                self.assertEqual(
+                    refused,
+                    f"error: no rerun sent: the checks at {self.head} are"
+                    f" {summary}, not failed",
+                )
+        self.seed([job("unit")])
+        self.f.settings(checks_denied=["developer"])
+        self.assertIn("are unavailable, not failed",
+                      self.rerun(expected=4)["error"])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_no_request_when_a_failed_check_has_no_actions_job(self) -> None:
+        self.seed([job("unit")])
+        self.other_status()
+        refused = self.rerun(expected=4)["error"]
+        self.assertTrue(refused.startswith(
+            "error: no rerun sent: these failed checks have no Actions job"
+            " of this repository and cannot be rerun: ci/external ("
+        ), refused)
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_no_request_once_a_unit_had_three_reruns(self) -> None:
+        self.seed([job("unit", attempt=4, group=1),
+                   job("lint", attempt=1, group=2)])
+        refused = self.rerun(expected=4)["error"]
+        unit = self.unit_of("unit")
+        self.assertTrue(refused.startswith(
+            f"error: no rerun sent: the limit of 3 reruns is reached for"
+        ), refused)
+        self.assertTrue(refused.endswith(f" {unit} (attempt 4)"), refused)
+        self.assertEqual(self.rerun_requests(), [])
+        self.assertEqual(RERUN_LIMIT, 3)
+
+    def test_refusals_hold_also_with_wait(self) -> None:
+        self.seed([job("unit", attempt=4)])
+        result, clock = self.on_clock(10_000, wait=300)
+        self.assertIsInstance(result, GateError)
+        self.assertIn("the limit of 3 reruns", str(result))
+        self.assertEqual(clock.sleeps, [])
+
+    # Criterion 6.
+    def test_each_wait_ends_on_its_second(self) -> None:
+        self.assertEqual(RERUN_WAITS, (60, 300, 900))
+        for attempt, wait in zip((1, 2, 3), RERUN_WAITS):
+            with self.subTest(attempt=attempt):
+                self.seed([job("unit", attempt=attempt, ended=ENDED)])
+                refused, _ = self.on_clock(wait - 1)
+                self.assertIsInstance(refused, GateError)
+                self.assertTrue(str(refused).startswith(
+                    "not yet: 1 seconds until every wait after a failed"
+                    " attempt has passed: "
+                ), str(refused))
+                self.assertEqual(self.rerun_requests(), [])
+                result, _ = self.on_clock(wait)
+                self.assertEqual(result["reruns"], [
+                    {"id": self.unit_of("unit"), "attempt": attempt + 1}
+                ])
+                self.f.save_model({**self.f.read_model(), "calls": []})
+
+    def test_a_recent_failure_exits_four_not_yet(self) -> None:
+        self.seed([job("unit", ended=ago(5))])
+        refused = self.rerun(expected=4)["error"]
+        self.assertTrue(refused.startswith("error: not yet: "), refused)
+        self.assertEqual(self.rerun_requests(), [])
+
+    # Criterion 9.
+    def test_wait_sends_once_the_wait_has_passed(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        result, clock = self.on_clock(25, wait=300)
+        self.assertEqual(result["waited_seconds"], 40)
+        self.assertEqual(clock.sleeps, [CHECK_POLL_INTERVAL] * 4)
+        self.assertEqual(len(self.rerun_requests()), 1)
+
+    def test_wait_that_elapses_first_exits_with_not_yet(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        refused, clock = self.on_clock(5, wait=25)
+        self.assertIsInstance(refused, GateError)
+        self.assertTrue(str(refused).startswith("not yet: 30 seconds"),
+                        str(refused))
+        self.assertEqual(clock.sleeps, [10.0, 10.0, 5.0])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_wait_ends_at_once_when_the_summary_stops_failing(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def passed() -> None:
+            self.seed([job("unit", result="success", ended=ENDED)])
+
+        refused, clock = self.on_clock(5, wait=300, on_sleep=passed)
+        self.assertIsInstance(refused, GateError)
+        self.assertIn("are passed, not failed", str(refused))
+        self.assertEqual(clock.sleeps, [CHECK_POLL_INTERVAL])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_wait_ends_at_once_when_the_head_changes(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        refused, clock = self.on_clock(
+            5, wait=300, on_sleep=lambda: self.f.push("moved = 1\n"))
+        self.assertIsInstance(refused, GateError)
+        self.assertIn(f"changed from {self.head} to", str(refused))
+        self.assertEqual(clock.sleeps, [CHECK_POLL_INTERVAL])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_head_changed_after_the_checks_read_sends_nothing(self) -> None:
+        self.seed([job("unit")])
+
+        def hook(forge) -> None:
+            read = forge.checks
+
+            def checks_then_push(sha: str):
+                found = read(sha)
+                self.f.push("moved = 1\n")
+                return found
+
+            forge.checks = checks_then_push
+
+        refused, _ = self.on_clock(10_000, forge_hook=hook)
+        self.assertIsInstance(refused, GateError)
+        self.assertIn(f"the head of pull request #1 changed from {self.head}",
+                      str(refused))
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_usage_errors_exit_two(self) -> None:
+        self.seed([job("unit")])
+        for args in (("--as", "implementer", "--wait", "0"),
+                     ("--as", "reviewer"), ()):
+            with self.subTest(args=args):
+                self.f.cli("pr", "rerun", "--pr", "1", *args, expected=2)
+        self.assertEqual(self.rerun_requests(), [])
+
+    # Criterion 10.
+    def test_merge_commit_reruns_at_the_merge_commit(self) -> None:
+        self.seed([job("unit", result="success")])
+        self.seed([job("unit")], sha=MERGE_COMMIT)
+        self.close_pr()
+        result = self.rerun("--merge-commit", cwd=self.f.repo)
+        self.assertEqual(result["head"], MERGE_COMMIT)
+        self.assertEqual(result["reruns"],
+                         [{"id": self.unit_of("unit"), "attempt": 2}])
+
+    def test_merge_commit_of_an_unmerged_pr_is_refused_first(self) -> None:
+        self.seed([job("unit")], sha=MERGE_COMMIT)
+        self.close_pr(merged=False)
+        calls = len(self.f.read_model()["calls"])
+        refused = self.rerun("--merge-commit", expected=4, cwd=self.f.repo)
+        self.assertEqual(refused["error"],
+                         "error: pull request #1 is not merged")
+        self.assertEqual(self.check_reads(calls), [])
+        self.assertEqual(self.rerun_requests(), [])
+
+    # Criterion 12.
+    def test_refused_request_exits_one_and_sends_no_other(self) -> None:
+        self.seed([job("unit", group=1), job("lint", group=2)])
+        first = min(self.unit_of("unit"), self.unit_of("lint"))
+        name = "unit" if first == self.unit_of("unit") else "lint"
+        self.refuse(name, 403, "Must have admin rights to Repository.")
+        refused = self.rerun(expected=1)["error"]
+        self.assertTrue(refused.startswith(
+            "error: the forge accepted no rerun request before the request"
+            f" for {self.unit_name} {first} failed: "
+        ), refused)
+        self.assertIn("Must have admin rights to Repository.", refused)
+        self.assertEqual([unit for unit, _ in self.rerun_requests()],
+                         [first])
+
+    def test_request_without_a_status_exits_one(self) -> None:
+        self.seed([job("unit")])
+        self.drop("unit")
+        refused = self.rerun(expected=1)["error"]
+        self.assertIn("a write, failed without an HTTP status", refused)
+        self.assertTrue(refused.endswith(ADVICE), refused)
+        self.assertEqual(len(self.rerun_requests()), 1)
+
+    def test_a_failed_second_request_names_the_accepted_one(self) -> None:
+        self.seed([job("unit", group=1), job("lint", group=2)])
+        first, second = sorted((self.unit_of("unit"), self.unit_of("lint")))
+        name = "unit" if second == self.unit_of("unit") else "lint"
+        self.refuse(name, 403, "refused for the test")
+        refused = self.rerun(expected=1)["error"]
+        self.assertTrue(refused.startswith(
+            "error: the forge accepted 1 rerun request before the request"
+            f" for {self.unit_name} {second} failed: "
+        ), refused)
+        self.assertEqual([unit for unit, _ in self.rerun_requests()],
+                         [first, second])
+
+    # Criterion 13.
+    def test_a_run_is_recorded_as_one_event_without_outcome(self) -> None:
+        self.seed([job("unit")])
+        store = Path(self.f.env["XDG_STATE_HOME"]) / "agent-squad/events"
+        before = len(read_events(store))
+        self.rerun()
+        self.seed([job("unit", ended=ago(5))])
+        self.rerun("--wait", "1", expected=4)
+        events = read_events(store)[before:]
+        self.assertEqual(
+            [{key: event[key] for key in (
+                "schema_version", "group", "command", "role", "pr",
+                "exit_code", "outcome")} for event in events],
+            [{"schema_version": SCHEMA_VERSION, "group": "pr",
+              "command": "rerun", "role": "implementer", "pr": 1,
+              "exit_code": code, "outcome": None} for code in (0, 4)],
+        )
+
+
+def read_events(store: Path) -> list[dict]:
+    return [
+        json.loads(line)
+        for path in sorted(store.glob("events-*.jsonl"))
+        for line in path.read_text().splitlines()
+    ]
+
+
+class GitHubRerunTests(RerunMixin, unittest.TestCase):
+    unit_name = "workflow run"
+
+    def seed(self, jobs: list[dict], sha: str | None = None) -> None:
+        """Group g is workflow run 500 + g with check suite g; the jobs are
+        numbered from 10 in order. GitHub lists check runs newest first."""
+        sha = sha or self.head
+        model = self.f.read_model()
+        runs, check_runs, workflows = {}, [], {}
+        actions = model.setdefault("actions", {})
+        for index, row in enumerate(jobs):
+            run, ident = 500 + row["group"], 10 + index
+            first = runs.setdefault(run, row)
+            conclusion = {"failure": "failure", "success": "success",
+                          "skipped": "skipped"}.get(row["result"])
+            check_runs.append({
+                "id": ident, "name": row["name"],
+                "status": "completed" if conclusion else "in_progress",
+                "conclusion": conclusion,
+                "check_suite": {"id": row["group"]},
+                "app": {"slug": "github-actions"},
+                "html_url": "https://github.com/MagiLand/trial/actions/runs/"
+                f"{run}/job/{ident}",
+                "started_at": "2026-11-30T23:55:00Z",
+                "completed_at": "2026-11-30T23:59:00Z",
+            })
+            actions.setdefault("jobs", {})[str(ident)] = {
+                "id": ident, "run_id": run, "head_sha": sha,
+                "name": row["name"],
+            }
+            status = "in_progress" if any(
+                other["running"] for other in jobs
+                if other["group"] == row["group"]) else "completed"
+            workflows[run] = {"check_suite_id": row["group"],
+                              "event": "pull_request", "id": run,
+                              "status": status}
+            actions.setdefault("runs", {})[str(run)] = {
+                "id": run, "run_attempt": first["attempt"],
+                "status": status, "updated_at": first["ended"],
+                "head_sha": sha,
+            }
+        model.setdefault("checks", {})[sha] = {
+            "check_runs": check_runs,
+            "workflow_runs": list(workflows.values()),
+        }
+        self.f.save_model(model)
+
+    def unit_of(self, name: str) -> int:
+        return next(row["run_id"] for row in
+                    self.f.read_model()["actions"]["jobs"].values()
+                    if row["name"] == name)
+
+    def attempt_of(self, name: str) -> int:
+        return self.f.read_model()["actions"]["runs"][
+            str(self.unit_of(name))]["run_attempt"]
+
+    def rerun_requests(self) -> list[tuple[int, str]]:
+        return [
+            (int(c["arguments"][1].split("/")[-2]), c["account"])
+            for c in self.f.read_model()["calls"]
+            if c["arguments"][:1] == ["api"]
+            and c["arguments"][1].endswith("/rerun-failed-jobs")
+        ]
+
+    def check_reads(self, since: int) -> list:
+        return [c for c in self.f.read_model()["calls"][since:]
+                if "/check-runs" in " ".join(c["arguments"])
+                or "SquadChecks" in json.dumps(c["body"])]
+
+    def other_status(self, sha: str | None = None) -> None:
+        model = self.f.read_model()
+        model["checks"][sha or self.head]["statuses"] = [{
+            "context": "ci/external", "state": "failure",
+            "creator": {"login": "github-actions"},
+            "target_url": "https://ci.example/build/1",
+        }]
+        self.f.save_model(model)
+
+    def refuse(self, name: str, status: int, message: str) -> None:
+        self.f.settings(rerun_refusal={
+            str(self.unit_of(name)): {"status": status, "message": message}
+        })
+
+    def drop(self, name: str) -> None:
+        self.f.settings(call_failures={
+            f"POST /repos/MagiLand/trial/actions/runs/{self.unit_of(name)}"
+            "/rerun-failed-jobs": "unexpected end of JSON input",
+        })
+
+    # Criterion 2.
+    def test_one_request_per_workflow_run_in_order_of_run_id(self) -> None:
+        self.seed([job("b", group=2), job("a", group=1),
+                   job("c", group=2)])
+        result = self.rerun()
+        self.assertEqual([unit for unit, _ in self.rerun_requests()],
+                         [501, 502])
+        self.assertEqual(result["reruns"], [
+            {"id": 501, "attempt": 2}, {"id": 502, "attempt": 2},
+        ])
+
+    # Criterion 7.
+    def test_wait_counts_from_the_run_not_the_check_run(self) -> None:
+        # A job cancelled again without a runner keeps the earlier
+        # attempt's completed_at; the run's updated_at decides.
+        self.seed([job("unit", attempt=2, ended=ENDED)])
+        model = self.f.read_model()
+        model["checks"][self.head]["check_runs"][0]["completed_at"] = (
+            "2026-11-30T22:00:00Z")
+        self.f.save_model(model)
+        refused, _ = self.on_clock(299)
+        self.assertIsInstance(refused, GateError)
+        self.assertTrue(str(refused).startswith("not yet: 1 seconds"))
+        self.assertEqual(self.rerun_requests(), [])
+
+    # Criterion 8.
+    def test_a_run_that_has_not_completed_is_not_yet(self) -> None:
+        self.seed([job("unit"), job("macos", result="pending",
+                                    running=True)])
+        refused = self.rerun(expected=4)["error"]
+        self.assertEqual(refused,
+                         "error: not yet: workflow run 501 has not completed")
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_wait_sends_once_the_run_has_completed(self) -> None:
+        self.seed([job("unit", ended=ENDED),
+                   job("macos", result="pending", running=True,
+                       ended=ENDED)])
+
+        def complete() -> None:
+            if len(self.check_reads(0)) == 2:
+                self.seed([job("unit", ended=ENDED),
+                           job("macos", ended=ENDED)])
+
+        result, clock = self.on_clock(10_000, wait=300, on_sleep=complete)
+        self.assertEqual(result["waited_seconds"], 20)
+        self.assertEqual(result["reruns"], [{"id": 501, "attempt": 2}])
+
+    # Criterion 11.
+    def test_return_waits_until_the_higher_attempt_shows(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        self.f.settings(rerun_lag=2)
+        result, clock = self.on_clock(10_000)
+        self.assertEqual(result["reruns"], [{"id": 501, "attempt": 2}])
+        self.assertEqual(self.f.read_model()["settings"]["stale_run_reads"],
+                         2)
+        self.assertEqual(clock.sleeps, [RERUN_CONFIRM_INTERVAL] * 2)
+
+    def test_reruns_not_visible_in_time_exit_one(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        self.f.settings(rerun_lag=1000)
+        failed, clock = self.on_clock(10_000)
+        self.assertIsInstance(failed, AgentSquadError)
+        self.assertNotIsInstance(failed, GateError)
+        self.assertEqual(
+            str(failed),
+            "the forge accepted the reruns of workflow run 501, but they are"
+            " not visible yet after 60 seconds; a passed result read now may"
+            " be wrong",
+        )
+        self.assertEqual(sum(clock.sleeps), RERUN_CONFIRM_LIMIT)
+        self.assertEqual(len(self.rerun_requests()), 1)
+
+    # Criterion 5.
+    def test_a_job_whose_log_answers_404_is_rerunnable(self) -> None:
+        self.seed([job("unit")])
+        self.f.settings(log_status={"10": 404})
+        self.assertEqual(self.rerun()["reruns"], [{"id": 501, "attempt": 2}])
+        self.assertFalse([c for c in self.f.read_model()["calls"]
+                          if c["arguments"][1].endswith("/logs")])
+
+
+class ForgejoRerunTests(RerunMixin, unittest.TestCase):
+    fixture = ForgejoFixture
+    unit_name = "job"
+
+    def seed(self, jobs: list[dict], sha: str | None = None) -> None:
+        """Group g is run 70 + g with run number g; the jobs are numbered
+        from 20 in order, each at its position in its run."""
+        sha = sha or self.head
+        model = self.f.read_model()
+        actions = model.setdefault("actions", {})
+        runs = {run["id"]: run for run in actions.get("runs", [])
+                if run["commit_sha"] != sha}
+        listed = actions.setdefault("jobs", {})
+        statuses = []
+        for index, row in enumerate(jobs):
+            run = 70 + row["group"]
+            runs[run] = {"id": run, "index_in_repo": row["group"],
+                         "commit_sha": sha}
+            rows = listed.setdefault(str(run), [])
+            if index == 0 or not any(
+                    r["group"] == row["group"] for r in jobs[:index]):
+                rows.clear()
+            position = len(rows)
+            state = ("pending" if row["running"] or row["result"] == "pending"
+                     else row["result"])
+            rows.append({
+                "id": 20 + index, "run_id": run, "name": row["name"],
+                "attempt": row["attempt"], "needs": row["needs"],
+                "status": "running" if row["running"] else state,
+            })
+            statuses.append({
+                "id": 1 + index,
+                "context": f"Tests / {row['name']} (pull_request)",
+                "status": state, "description": "",
+                "target_url":
+                f"/MagiLand/trial/actions/runs/{row['group']}/jobs/{position}",
+                "creator": None,
+                "created_at": row["ended"], "updated_at": row["ended"],
+            })
+        actions["runs"] = list(runs.values())
+        model.setdefault("checks", {})[sha] = statuses
+        self.f.save_model(model)
+
+    def jobs(self) -> list[dict]:
+        return [row for rows in
+                self.f.read_model()["actions"]["jobs"].values()
+                for row in rows]
+
+    def unit_of(self, name: str) -> int:
+        return next(row["id"] for row in self.jobs() if row["name"] == name)
+
+    def attempt_of(self, name: str) -> int:
+        return next(row["attempt"] for row in self.jobs()
+                    if row["name"] == name)
+
+    def rerun_requests(self) -> list[tuple[int, str]]:
+        return [
+            (int(c["path"].split("/")[-2]),
+             c["Authorization"].removeprefix("token fake-token-"))
+            for c in self.f.read_model()["calls"]
+            if c["method"] == "POST" and c["path"].endswith("/rerun")
+        ]
+
+    def check_reads(self, since: int) -> list:
+        return [c for c in self.f.read_model()["calls"][since:]
+                if "/status" in c["path"]]
+
+    def other_status(self, sha: str | None = None) -> None:
+        model = self.f.read_model()
+        model["checks"][sha or self.head].append({
+            "id": 99, "context": "ci/external", "status": "failure",
+            "description": "", "target_url": "https://ci.example/build/1",
+            "creator": {"login": "ci-bot"},
+            "created_at": ago(1000), "updated_at": ago(1000),
+        })
+        self.f.save_model(model)
+
+    def refuse(self, name: str, status: int, message: str) -> None:
+        self.f.settings(call_failures={
+            f"POST /repos/MagiLand/trial/actions/jobs/{self.unit_of(name)}"
+            "/rerun": {"status": status, "message": message},
+        })
+
+    def drop(self, name: str) -> None:
+        self.f.settings(call_failures={
+            f"POST /repos/MagiLand/trial/actions/jobs/{self.unit_of(name)}"
+            "/rerun": "drop",
+        })
+
+    # Criterion 3.
+    def test_independent_failed_jobs_get_a_request_each(self) -> None:
+        self.seed([job("b", group=2), job("a", group=1)])
+        result = self.rerun()
+        self.assertEqual([unit for unit, _ in self.rerun_requests()],
+                         [20, 21])
+        self.assertEqual(result["reruns"], [
+            {"id": 20, "attempt": 2}, {"id": 21, "attempt": 2},
+        ])
+
+    def test_a_job_restarted_with_the_job_it_needs_gets_none(self) -> None:
+        self.seed([job("build"), job("test", needs=("build",)),
+                   job("deploy", result="skipped", needs=("test",))])
+        result = self.rerun()
+        self.assertEqual([unit for unit, _ in self.rerun_requests()], [20])
+        self.assertEqual(result["reruns"], [{"id": 20, "attempt": 2}])
+        self.assertEqual(
+            [(row["name"], row["attempt"]) for row in self.jobs()],
+            [("build", 2), ("test", 2), ("deploy", 2)],
+        )
+
+    def test_the_forge_refusals_exit_one(self) -> None:
+        for status, message in (
+            (400, "job is still running"), (404, "job not found"),
+            (403, "token does not have at least one of required scope(s):"
+                  " [write:repository]"),
+        ):
+            with self.subTest(status=status):
+                self.seed([job("unit")])
+                self.refuse("unit", status, message)
+                refused = self.rerun(expected=1)["error"]
+                self.assertEqual(
+                    refused,
+                    "error: the forge accepted no rerun request before the"
+                    f" request for job 20 failed: {message}",
+                )
+
+    # Criterion 8.
+    def test_a_failed_job_is_rerun_while_another_job_runs(self) -> None:
+        self.seed([job("unit"), job("slow", result="pending",
+                                    running=True)])
+        self.assertEqual(self.rerun()["reruns"],
+                         [{"id": 20, "attempt": 2}])
+
+    # Criterion 5.
+    def test_a_job_whose_log_answers_404_is_rerunnable(self) -> None:
+        self.seed([job("unit")])
+        self.f.settings(log_status={"20": 404})
+        self.assertEqual(self.rerun()["reruns"], [{"id": 20, "attempt": 2}])
+        self.assertFalse([c for c in self.f.read_model()["calls"]
+                          if c["path"].endswith("/logs")])
+
+    # Criterion 14.
+    def test_a_status_time_stays_out_of_the_check_record(self) -> None:
+        self.seed([job("unit")])
+        checks = self.f.cli("pr", "checks", "--pr", "1")["checks"]
+        self.assertEqual(
+            [(c["started_at"], c["completed_at"], sorted(c)) for c in checks],
+            [(None, None, ["completed_at", "event", "name", "result",
+                           "source", "started_at", "state", "url"])],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

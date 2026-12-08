@@ -50,6 +50,7 @@ from .forge import (
     PullRequest,
     RawAnswer,
     RelatedIssue,
+    RerunUnit,
     Review,
     ReviewPublication,
     ReviewState,
@@ -436,6 +437,7 @@ def parse_status(value: object) -> Check:
     # Forgejo Actions writes its statuses without a creator.
     creator = data.get("creator")
     url = data.get("target_url")
+    updated = data.get("updated_at")
     return Check(
         # Forgejo Actions names a status "<workflow> / <job> (<event>)"; the
         # event is never parsed out of it.
@@ -450,6 +452,8 @@ def parse_status(value: object) -> Check:
         None if url in (None, "") else text_value(url, "status.target_url"),
         None,
         None,
+        updated_at=(None if updated in (None, "")
+                    else text_value(updated, "status.updated_at")),
     )
 
 
@@ -543,6 +547,8 @@ class Forgejo:
     mutation_unavailable_message = ""
     # A job log has no line that marks where the failing step ended (#176).
     log_end_marker = None
+    # What one rerun request restarts (#203).
+    rerun_unit_name = "job"
 
     def __init__(
         self,
@@ -1140,7 +1146,15 @@ class Forgejo:
         return None if match is None else (int(match[1]), int(match[2]))
 
     def job_log(self, check: Check, sha: str) -> JobLog:
-        """Read the log of the Actions job behind a failed status (#176).
+        """Read the log of the Actions job behind a failed status (#176)."""
+        _, job = self.find_job(check, sha)
+        job_id = positive(job.get("id"), "job.id")
+        return JobLog(
+            job_id, self.text(f"{self.prefix}/actions/jobs/{job_id}/logs")
+        )
+
+    def find_job(self, check: Check, sha: str) -> tuple[int, dict]:
+        """The run ID and the job record behind a failed status (#176).
 
         The run is found by its number and must have run at ``sha``; the
         job is the one at the status's position, which must also be the
@@ -1217,10 +1231,42 @@ class Forgejo:
                 f"the job at position {index} of run {number} belongs to"
                 " another run"
             )
-        job_id = positive(job.get("id"), "job.id")
-        return JobLog(
-            job_id, self.text(f"{self.prefix}/actions/jobs/{job_id}/logs")
+        return run_id, job
+
+    def rerun_unit(self, check: Check, sha: str) -> RerunUnit:
+        """The Actions job behind a failed status, the unit that one rerun
+        request restarts (#203): its ``attempt`` from the run's job listing,
+        and the status's ``updated_at`` as the end of the failed attempt.
+        No log is read, so a job that never started is found too."""
+        run_id, job = self.find_job(check, sha)
+        if check.updated_at is None:
+            raise ForgeError(f"the status of {check.name} has no updated_at")
+        return RerunUnit(
+            positive(job.get("id"), "job.id"),
+            positive(job.get("attempt"), "job.attempt"),
+            instant(check.updated_at, "status.updated_at"),
+            True,
+            run_id,
         )
+
+    def read_unit(self, unit: RerunUnit) -> RerunUnit:
+        """Read the job's attempt again from its run's job listing, the
+        only place Forgejo 17.0.1 gives it (#203)."""
+        for row in array(
+            self.api(f"{self.prefix}/actions/runs/{unit.run_id}/jobs"),
+            "run jobs",
+        ):
+            job = object_value(row, "job")
+            if job.get("id") == unit.id:
+                return replace(
+                    unit, attempt=positive(job.get("attempt"), "job.attempt")
+                )
+        raise ForgeError(f"run {unit.run_id} no longer lists job {unit.id}")
+
+    def rerun(self, unit: RerunUnit) -> None:
+        """Ask Forgejo to run one job again; it also restarts every job that
+        needs it (#203). Never retried."""
+        self.api(f"{self.prefix}/actions/jobs/{unit.id}/rerun", method="POST")
 
     def branch_prs(
         self, branch: str, complete: bool = False,
