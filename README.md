@@ -445,6 +445,7 @@ shipped command path.
 | `thread open`, `thread reply`, `thread resolve` | Recover an anchor, post a disposition or verification, resolve a supported forge thread. |
 | `decision post`, `stop post` | Record Developer authority or stop the review loop. |
 | `handoff review-result`, `handoff stopped` | Deliver fixed notifications after the corresponding forge record exists. |
+| `events report` | Print review-loop figures from the local event store: one row per recorded pull request and one set of totals, for the configured repository or, with `--all-projects`, for every project. You run it, or an agent you ask; neither skill uses it. |
 
 The [end-to-end example](docs/agent-squad-example.md) shows publication,
 approval, recovery, and merge.
@@ -532,8 +533,9 @@ a monthly file under `$XDG_STATE_HOME/agent-squad/events/`, which defaults to
 the tool version, and a short hash that identifies the configured repository
 without naming it. It never holds a title, body, path, branch name, account
 name, or commit id. The records exist so that agents can measure how the tool
-is used across repositories; nothing is sent anywhere, and no command reads
-them or treats them as authority.
+is used across repositories; nothing is sent anywhere, and nothing treats
+them as authority. The one command that reads them, `agent-squad events
+report`, prints review-loop figures from them ([Report](docs/events.md#report)).
 
 `doctor` reports whether the directory is writable. A store that cannot be
 written never changes a command's output or exit code. To turn recording off,

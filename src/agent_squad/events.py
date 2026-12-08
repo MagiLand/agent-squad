@@ -1,14 +1,18 @@
 """Append one content-free event per CLI run to a user-level store.
 
-The store is write-only: no command reads it, and nothing in it is authority
-for any decision. ``docs/events.md`` is the committed schema.
+Only ``events report`` reads the store, and only to print figures; nothing
+in it is authority for any decision (#198). ``docs/events.md`` is the
+committed schema.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+import errno
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -493,6 +497,289 @@ def record(
             os.close(descriptor)
     except (Exception, KeyboardInterrupt):
         pass
+
+
+EVENT_FILE = re.compile(r"events-[0-9]{4}-[0-9]{2}\.jsonl")
+# The path check's result, which a row leaves out of a review (#198
+# decision 11); a key that a later change adds to the check is kept.
+PATH_KEYS = ("paths_fixed", "paths_instructions", "paths_ci",
+             "paths_configured")
+# The words counted per word, by section of a row and by outcome key.
+WORDS = {
+    "replies": ("disposition", "verification", "rejection"),
+    "decisions": ("kind", "recommendation", "merge_instruction"),
+    "stops": ("reason",),
+}
+SECTIONS = {
+    ("thread", "reply"): "replies",
+    ("decision", "post"): "decisions",
+    ("stop", "post"): "stops",
+}
+
+
+def unreadable(path: Path, error: OSError | str) -> OSError:
+    """The error that ends the report, naming the whole path."""
+    if isinstance(error, OSError):
+        error = (
+            "a symbolic link" if error.errno == errno.ELOOP
+            else error.strerror or str(error)
+        )
+    return OSError(f"cannot read the event store: {path}: {error}")
+
+
+def read_store(
+    directory: Path,
+) -> tuple[int, list[dict[str, object]], int]:
+    """Read every event file as the recorder writes it, changing nothing.
+
+    Returns the number of files read, the events in the order of their
+    files and lines, and the number of lines skipped. A missing directory
+    is an empty store; anything else that cannot be read as the recorder
+    writes it raises ``OSError`` naming its path.
+    """
+    paths = [directory.parent.parent, directory.parent, directory]
+    descriptors: list[int] = []
+    try:
+        for index, path in enumerate(paths):
+            try:
+                descriptors.append(
+                    os.open(path, DIRECTORY_FLAGS) if index == 0
+                    else os.open(path.name, DIRECTORY_FLAGS | os.O_NOFOLLOW,
+                                 dir_fd=descriptors[-1])
+                )
+            except FileNotFoundError:
+                return 0, [], 0
+            except OSError as error:
+                raise unreadable(path, error) from None
+        try:
+            names = sorted(
+                name for name in os.listdir(descriptors[-1])
+                if EVENT_FILE.fullmatch(name)
+            )
+        except OSError as error:
+            raise unreadable(directory, error) from None
+        found: list[dict[str, object]] = []
+        skipped = 0
+        for name in names:
+            data = read_file(directory / name, descriptors[-1])
+            *lines, unfinished = data.split(b"\n")
+            skipped += bool(unfinished)
+            for line in lines:
+                if not line:
+                    continue
+                try:
+                    # Only UTF-8, and only JSON: no NaN or Infinity (REV-1).
+                    event = json.loads(line.decode("utf-8"),
+                                       parse_constant=not_json)
+                except (ValueError, RecursionError):
+                    # Not JSON, not UTF-8, or nested too deeply to parse.
+                    event = None
+                if isinstance(event, dict) and isinstance(
+                    event.get("time"), str
+                ):
+                    found.append(event)
+                else:
+                    skipped += 1
+        return len(names), found, skipped
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+
+
+def not_json(name: str) -> object:
+    """Refuse the constants Python's decoder accepts and JSON lacks."""
+    raise ValueError(f"not JSON: {name}")
+
+
+def read_file(path: Path, parent: int) -> bytes:
+    """One event file's bytes; never a link, never anything but a file."""
+    try:
+        # O_NONBLOCK keeps a FIFO at the path from blocking the command.
+        descriptor = os.open(
+            path.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            dir_fd=parent,
+        )
+    except OSError as error:
+        raise unreadable(path, error) from None
+    try:
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            chunks = []
+            while chunk := os.read(descriptor, 1 << 16):
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except OSError as error:
+        raise unreadable(path, error) from None
+    finally:
+        os.close(descriptor)
+    raise unreadable(path, "not a regular file")
+
+
+def word_counts(counter: Counter[str]) -> dict[str, int]:
+    return {word: counter[word] for word in sorted(counter)}
+
+
+def report(
+    environ: Mapping[str, str],
+    project: str | None,
+    since: str | None,
+    until: str | None,
+) -> dict[str, object]:
+    """The figures of ``events report`` (docs/events.md, "Report")."""
+    files, stored, skipped = read_store(store_directory(environ))
+    ordered = sorted(stored, key=lambda event: event["time"])
+    scoped = [
+        event for event in ordered
+        if (project is None or event.get("project") == project)
+        and (since is None or event["time"] >= since)
+        and (until is None or event["time"] < until)
+    ]
+    # Per project and pull request, each review by its pass (REV-2).
+    reviews: dict[tuple, dict[int, dict[str, object]]] = {}
+    sections: dict[tuple, dict[str, list[dict]]] = {}
+    launches: dict[tuple, object] = {}
+    for event in scoped:
+        command = (event.get("group"), event.get("command"))
+        outcome = event.get("outcome")
+        if command not in OUTCOME_FIELDS or outcome is None:
+            continue
+        key = (event.get("project"), event.get("pr"))
+        if command == ("reviewer", "launch"):
+            launches[key] = outcome
+        elif command == ("review", "post"):
+            sections.setdefault(key, {})
+            reviews.setdefault(key, {}).setdefault(outcome["pass"], {
+                "time": event["time"],
+                "tool_version": event.get("tool_version"),
+                "reviewer": launches.get(key),
+                "outcome": {
+                    name: value for name, value in outcome.items()
+                    if name not in PATH_KEYS
+                },
+            })
+        elif command != ("decision", "post") or (
+            outcome.get("reused") is not True
+        ):
+            # A reused Task amendment repeats a decision already counted.
+            sections.setdefault(key, {}).setdefault(
+                SECTIONS[command], []).append(outcome)
+    rows = [row(key, reviews.get(key, {}), sections[key])
+            for key in sorted(sections)]
+    return {
+        "store": {"files": files, "events": len(stored),
+                  "skipped_lines": skipped},
+        "scope": {"project": project, "since": since, "until": until},
+        "pull_requests": rows,
+        "totals": totals(rows),
+    }
+
+
+def tally(name: str, outcomes: list[dict]) -> dict[str, object]:
+    """A row's count and its words per key, for one section."""
+    return {"count": len(outcomes), **{
+        key: word_counts(Counter(
+            value for outcome in outcomes
+            if isinstance(value := outcome.get(key), str)
+        ))
+        for key in WORDS[name]
+    }}
+
+
+def row(
+    key: tuple, by_pass: dict[int, dict[str, object]],
+    sections: dict[str, list[dict]],
+) -> dict[str, object]:
+    passes = sorted(by_pass)
+    approvals = [
+        number for number in passes
+        if by_pass[number]["outcome"].get("verdict") == "approved"
+    ]
+    return {
+        "project": key[0],
+        "pr": key[1],
+        "complete": bool(passes) and passes == list(range(1, len(passes) + 1)),
+        "approved": bool(passes) and passes[-1] in approvals,
+        "passes": passes[-1] if passes else None,
+        "first_approval": approvals[0] if approvals else None,
+        "reviews": [by_pass[number] for number in passes],
+        **{name: tally(name, sections.get(name, [])) for name in WORDS},
+    }
+
+
+def totals(rows: list[dict]) -> dict[str, object]:
+    approved = [r for r in rows if r["complete"] and r["approved"]]
+    passes = Counter(r["passes"] for r in approved)
+    outcomes = [review["outcome"] for r in rows for review in r["reviews"]]
+
+    def findings(items: list[dict]) -> int:
+        return sum(o["blocking"] + o["optional"] for o in items)
+
+    first = [o for o in outcomes if o["pass"] == 1]
+    later = [o for o in outcomes if o["pass"] > 1]
+    measured = [o for o in later if o["findings_on_changed_lines"] is not None]
+    summed: dict[str, object] = {}
+    for name, keys in WORDS.items():
+        summed[name] = {"count": sum(r[name]["count"] for r in rows), **{
+            key: word_counts(sum(
+                (Counter(r[name][key]) for r in rows), Counter()
+            ))
+            for key in keys
+        }}
+    return {
+        "pull_requests": {
+            "recorded": len(rows),
+            "complete": sum(r["complete"] for r in rows),
+            "approved": len(approved),
+            "passes": {str(n): passes[n] for n in sorted(passes)},
+            "mean_passes": float(round(
+                Fraction(sum(r["passes"] for r in approved), len(approved)), 2
+            )) if approved else None,
+            "approved_before_last_pass": sum(
+                r["first_approval"] < r["passes"] for r in approved
+            ),
+        },
+        "reviews": {
+            "first_pass": {
+                "reviews": len(first),
+                "blocking": sum(o["blocking"] for o in first),
+                "optional": sum(o["optional"] for o in first),
+            },
+            "later_passes": {
+                "reviews": len(later),
+                "blocking": sum(o["blocking"] for o in later),
+                "optional": sum(o["optional"] for o in later),
+                "measured_reviews": len(measured),
+                "measured_findings": findings(measured),
+                "findings_on_changed_lines": sum(
+                    o["findings_on_changed_lines"] for o in measured
+                ),
+            },
+        },
+        **summed,
+    }
+
+
+def report_lines(result: dict) -> list[str]:
+    """The four summary lines that precede the object (#198 part 6)."""
+    figures = result["totals"]["pull_requests"]
+    later = result["totals"]["reviews"]["later_passes"]
+    approved = figures["approved"]
+    counts = {int(n): c for n, c in figures["passes"].items()}
+    mean = figures["mean_passes"]
+    return [
+        f"Pull requests: {figures['recorded']} recorded,"
+        f" {figures['complete']} complete, {approved} approved.",
+        f"Approved by pass 1: {counts.get(1, 0)} of {approved}."
+        f" By pass 2: {counts.get(1, 0) + counts.get(2, 0)} of {approved}.",
+        f"Five or more passes: {sum(c for n, c in counts.items() if n >= 5)}"
+        f" of {approved}. Mean: "
+        + ("none." if mean is None else f"{mean:.2f} passes."),
+        f"Later passes: reviews {later['reviews']}, findings"
+        f" {later['blocking'] + later['optional']}; on lines changed since"
+        " the previous reviewed head:"
+        f" {later['findings_on_changed_lines']} of"
+        f" {later['measured_findings']} measured.",
+    ]
 
 
 def diagnose(environ: Mapping[str, str] = os.environ) -> tuple[str, str]:
