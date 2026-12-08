@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Check that each commit subject in a range starts with a known type.
+
+A subject reads ``<type>: <summary>`` or ``<type>(<scope>): <summary>``,
+with a type from TYPES. Merge commits are skipped. The default range is
+``origin/main..HEAD``; without an ``origin/main`` there is nothing to compare
+with, so the check says so and passes.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+TYPES = ("feat", "fix", "docs", "test", "refactor", "chore")
+SUBJECT = re.compile(r"(?:%s)(?:\([^()\s]+\))?: \S" % "|".join(TYPES))
+
+
+def git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args], cwd=root, text=True, capture_output=True,
+        shell=False,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("range", nargs="?", default="origin/main..HEAD")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    base = args.range.split("..", 1)[0]
+    if git(root, "rev-parse", "--verify", "--quiet",
+           base + "^{commit}").returncode != 0:
+        print(f"check-commit-subjects: no {base} to compare with; skipped")
+        return 0
+    log = git(root, "log", "--no-merges", "--format=%h %s", args.range)
+    if log.returncode != 0:
+        sys.stderr.write(log.stderr)
+        return 2
+    bad = [line for line in log.stdout.splitlines()
+           if not SUBJECT.match(line.partition(" ")[2])]
+    for line in bad:
+        print(f"commit subject needs a type ({', '.join(TYPES)}): {line}",
+              file=sys.stderr)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

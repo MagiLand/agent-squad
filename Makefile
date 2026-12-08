@@ -18,11 +18,17 @@ doctor:
 	PYTHONPATH="$(CURDIR)/src" $(PYTHON) -m agent_squad doctor
 
 # pycodestyle finds only *.py files in a directory, so the Python scripts
-# without an extension are named explicitly.
+# without an extension are named explicitly. The commit check compares with
+# origin/main and is skipped without it. The two fast rule tests run here
+# too, so a test module left out of tests/ci_groups.json fails lint, not only
+# the full suite.
 lint:
 	$(PYTHON) -m pycodestyle src tests scripts scripts/measure-cli-processes \
 		scripts/run-smoke-tests scripts/run-test-files scripts/run-test-group \
-		tests/fixtures/gh
+		scripts/check-commit-subjects tests/fixtures/gh
+	$(PYTHON) scripts/check-commit-subjects
+	$(PYTHON) -m unittest -q tests.unit.test_ci_groups \
+		tests.unit.test_repository_rules
 
 venv:
 	@command -v uv >/dev/null 2>&1 || { echo "make venv needs uv, which is not on PATH" >&2; exit 1; }

@@ -59,12 +59,3 @@ With a `gh` older than 2.94, add the dependency through the REST API:
 The database ID is not the visible issue number or GraphQL node ID. If native dependencies are unavailable, add `Blocked by: #<number>` to the issue body.
 
 A ticket is ready when all blockers are closed and it has no assignee.
-
-## Wayfinder conventions
-
-A Wayfinder map is one issue labelled `wayfinder:map`, holding the Notes, Decisions-so-far, and Fog sections. Its tickets are sub-issues of the map. If sub-issues are unavailable, maintain a task list in the map and add `Part of #<map>` to the top of each child.
-
-- **Child types:** label each child `wayfinder:research`, `wayfinder:prototype`, `wayfinder:grilling`, or `wayfinder:task`.
-- **Frontier:** the map’s open children with no open blocker and no assignee, in map order. The first one is next.
-- **Claim:** `gh issue edit <number> --add-assignee @me`, as the session’s first write.
-- **Resolve:** comment with the answer, close the issue, then add a one-line summary and link to the map’s Decisions-so-far.

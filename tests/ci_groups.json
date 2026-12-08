@@ -48,7 +48,8 @@
     "tests/integration/test_decision_records.py",
     "tests/integration/test_init_doctor.py",
     "tests/unit/test_forgejo.py",
-    "tests/integration/test_path_check.py"
+    "tests/integration/test_path_check.py",
+    "tests/unit/test_repository_rules.py"
   ],
   "main-only": [
     "tests/integration/test_source_export.py",
