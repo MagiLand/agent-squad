@@ -217,6 +217,27 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result["totals"]["reviews"]["first_pass"],
                          {"reviews": 1, "blocking": 2, "optional": 0})
 
+    def test_line_order_decides_between_events_of_one_time(self) -> None:
+        store = self.store
+        same = "2026-12-01T10:00:00.000Z"
+        first, second, after = (
+            {**LAUNCH, "reviewer_skill": skill}
+            for skill in ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb",
+                          "cccccccccccccccc"))
+        store.add("reviewer", "launch", first, time=same)
+        store.add("reviewer", "launch", second, time=same)
+        kept = store.add("review", "post", review("changes_requested", 1, 1),
+                         time=same)
+        store.add("review", "post",
+                  review("changes_requested", 1, 1, resumed=True), time=same)
+        store.add("reviewer", "launch", after, time=same)
+        store.save()
+        [only] = self.row(store.report(), 7)["reviews"]
+        self.assertEqual(
+            (only["reviewer"], only["outcome"]),
+            (second, {k: v for k, v in kept["outcome"].items()
+                      if k not in PATHS}))
+
     def test_the_reviewer_of_a_review_is_its_latest_earlier_launch(
         self,
     ) -> None:
@@ -435,11 +456,17 @@ class ReportTests(unittest.TestCase):
         store.save()
         with (store.directory / "events-2026-12.jsonl").open("ab") as stream:
             stream.write(b"\nnot json\n[1]\n{\"time\": 5}\n\xff\n"
-                         + b"[" * 100000 + b"\n"
-                         b"{\"time\": \"2026-12-01T09:5")
+                         + b"[" * 100000 + b"\n")
+            # Python's decoder accepts these; JSON does not (REV-1).
+            for constant in ("NaN", "Infinity", "-Infinity"):
+                stream.write(b'{"time": "2026-12-01T09:59:00.000Z", "x": '
+                             + constant.encode() + b"}\n")
+            stream.write('{"time": "2026-12-01T09:59:00.000Z"}'
+                         .encode("utf-16-le") + b"\n")
+            stream.write(b"{\"time\": \"2026-12-01T09:5")
         result = store.report()
         self.assertEqual(result["store"],
-                         {"files": 1, "events": 1, "skipped_lines": 6})
+                         {"files": 1, "events": 1, "skipped_lines": 10})
         self.assertTrue(self.row(result, 7)["approved"])
 
     def test_a_missing_store_prints_zeros(self) -> None:
@@ -563,7 +590,10 @@ class ReportTests(unittest.TestCase):
             for line in (store.directory / name).read_text().splitlines()
         ]
         self.assertEqual(len(written), before + 2)
-        own = written[-1]
+        # Found by its command, whatever month the host clock is in (REV-4).
+        mine = [event for event in written if event["group"] == "events"]
+        self.assertEqual(len(mine), 2)
+        own = mine[-1]
         self.assertEqual(
             {key: own[key] for key in ("schema_version", "project", "forge",
                                        "group", "command", "role", "pr",

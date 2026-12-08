@@ -552,10 +552,11 @@ the loop reads them.
   regular file, or a read that the system refuses. A FIFO at an event file
   does not block the command.
 - A line ends at a line feed, and an empty line is ignored. A line is an
-  event when it parses as a JSON object whose `time` is a string. Every other
-  line is skipped and counted in `store.skipped_lines`, including text after
-  the last line feed of a file, which another process may not have finished
-  writing.
+  event when it is UTF-8 text that parses as JSON, without the `NaN` and
+  `Infinity` that JSON lacks, into an object whose `time` is a string. Every
+  other line is skipped and counted in `store.skipped_lines`, including text
+  after the last line feed of a file, which another process may not have
+  finished writing.
 - Events are ordered by `time`, compared as text. Events with the same `time`
   keep the order of their files and of their lines.
 

@@ -79,7 +79,7 @@ class LoopReportTests:
         self.assertEqual(row["replies"], {
             "count": 2, "disposition": {"fixed": 1},
             "verification": {"fixed": 1}, "rejection": {}})
-        own = read_events(store)[-1]
+        own = [e for e in read_events(store) if e["group"] == "events"][-1]
         self.assertEqual(
             {key: own[key] for key in ("schema_version", "project", "forge",
                                        "group", "command", "role", "pr",
@@ -135,7 +135,9 @@ class ScopeTests(unittest.TestCase):
             [(r["project"], r["pr"]) for r in every["pull_requests"]],
             sorted([(project, 4), (project, 12), (other, 2), (other, 3)]))
         self.assertIsNone(every["scope"]["project"])
-        own = read_events(self.store)[-1]
+        # Found by its command, whatever month the host clock is in (REV-4).
+        own = [e for e in read_events(self.store)
+               if e["group"] == "events"][-1]
         self.assertEqual(
             (own["group"], own["command"], own["project"], own["forge"],
              own["outcome"]),

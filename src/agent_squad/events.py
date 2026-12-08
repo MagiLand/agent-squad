@@ -568,7 +568,9 @@ def read_store(
                 if not line:
                     continue
                 try:
-                    event = json.loads(line)
+                    # Only UTF-8, and only JSON: no NaN or Infinity (REV-1).
+                    event = json.loads(line.decode("utf-8"),
+                                       parse_constant=not_json)
                 except (ValueError, RecursionError):
                     # Not JSON, not UTF-8, or nested too deeply to parse.
                     event = None
@@ -582,6 +584,11 @@ def read_store(
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
+
+
+def not_json(name: str) -> object:
+    """Refuse the constants Python's decoder accepts and JSON lacks."""
+    raise ValueError(f"not JSON: {name}")
 
 
 def read_file(path: Path, parent: int) -> bytes:
@@ -627,7 +634,8 @@ def report(
         and (since is None or event["time"] >= since)
         and (until is None or event["time"] < until)
     ]
-    reviews: dict[tuple, dict[tuple, dict[str, object]]] = {}
+    # Per project and pull request, each review by its pass (REV-2).
+    reviews: dict[tuple, dict[int, dict[str, object]]] = {}
     sections: dict[tuple, dict[str, list[dict]]] = {}
     launches: dict[tuple, object] = {}
     for event in scoped:
@@ -678,7 +686,8 @@ def tally(name: str, outcomes: list[dict]) -> dict[str, object]:
 
 
 def row(
-    key: tuple, by_pass: dict, sections: dict[str, list[dict]]
+    key: tuple, by_pass: dict[int, dict[str, object]],
+    sections: dict[str, list[dict]],
 ) -> dict[str, object]:
     passes = sorted(by_pass)
     approvals = [
