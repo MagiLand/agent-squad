@@ -427,6 +427,15 @@ def rerun_decision(
                 f" were read (attempt {earlier.attempt}, then"
                 f" {unit.attempt})"
             )
+    # The units' reads take time: a failed check that changed meanwhile,
+    # such as a Forgejo job that failed again at a higher attempt, would
+    # pair one attempt with another attempt's end (REV-7 of PR #213).
+    _, again = read_checks(forge, head)
+    if [c for c in again if c.result == "failed"] != [
+            c for c in checks if c.result == "failed"]:
+        return [units[key] for key in sorted(units)], (
+            "not yet: the failed checks changed while they were read"
+        ), frozenset(failed)
     if not merge_commit:
         # The units' reads take time too (REV-3 of PR #213).
         current = forge.pr(number).head

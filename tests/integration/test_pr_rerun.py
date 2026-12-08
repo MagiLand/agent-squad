@@ -32,6 +32,7 @@ from agent_squad.commands import (  # noqa: E402
 from agent_squad.cli import main  # noqa: E402
 from agent_squad.events import SCHEMA_VERSION  # noqa: E402
 from agent_squad.forge import make_forge  # noqa: E402
+from agent_squad.forgejo import Forgejo  # noqa: E402
 from agent_squad.initialization import (  # noqa: E402
     AgentSquadError,
     GateError,
@@ -456,11 +457,12 @@ class RerunMixin:
     def test_an_eligible_read_that_ends_after_the_wait_sends_nothing(
             self) -> None:
         self.seed([job("unit", ended=ENDED)])
-        # The first read leaves 5 seconds; the second ends 6 seconds after
-        # the 10-second wait.
+        # The first read leaves 5 seconds; the second, whose two checks
+        # reads take 6 seconds each, ends 12 seconds after the 10-second
+        # wait. Each read reads the checks twice (REV-7 of PR #213).
         refused, _ = self.on_clock(
             55, wait=10,
-            forge_hook=lambda forge: self.slow(forge, "checks", 6, after=1))
+            forge_hook=lambda forge: self.slow(forge, "checks", 6, after=2))
         self.assertIsInstance(refused, GateError)
         self.assertTrue(str(refused).startswith("not yet: 5 seconds"),
                         str(refused))
@@ -805,7 +807,8 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
                        ended=ENDED)])
 
         def complete() -> None:
-            if len(self.check_reads(0)) == 2:
+            # Each read reads the checks twice (REV-7 of PR #213).
+            if len(self.check_reads(0)) == 4:
                 # A job that now fails as well would be refused (REV-1
                 # of PR #213), so this one passes.
                 self.seed([job("unit", ended=ENDED),
@@ -967,6 +970,40 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
                 if row["name"] == name:
                     row.update(fields)
         self.f.save_model(model)
+
+    # REV-7 of PR #213: the job fails again, at attempt 2, after its
+    # attempt-1 status was read and before its job record is.
+    def test_a_job_that_fails_again_during_the_read_waits_its_turn(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        read = Forgejo.checks
+        calls = [0]
+
+        def checks_then_fail_again(forge, sha):
+            found = read(forge, sha)
+            calls[0] += 1
+            if calls[0] == 1:
+                self.set_job("unit", attempt=2)
+                model = self.f.read_model()
+                model["checks"][self.head][0]["updated_at"] = (
+                    "2026-12-01T00:09:59Z")
+                self.f.save_model(model)
+            return found
+
+        with patch.object(Forgejo, "checks", checks_then_fail_again):
+            status, _, err = self.cli_on_clock(600)
+        self.assertEqual(status, 4, err)
+        self.assertEqual(err, "error: not yet: the failed checks changed"
+                         " while they were read\n")
+        # The fresh failure of attempt 2 ended one second ago.
+        status, _, err = self.cli_on_clock(600)
+        self.assertEqual(status, 4, err)
+        self.assertTrue(err.startswith("error: not yet: 299 seconds"), err)
+        self.assertEqual(self.rerun_requests(), [])
+        status, out, err = self.cli_on_clock(899)
+        self.assertEqual(status, 0, err)
+        self.assertEqual(json.loads(out)["reruns"],
+                         [{"id": self.unit_of("unit"), "attempt": 3}])
 
     # REV-4 of PR #213: the job's own record is newer than its status.
     def test_a_job_whose_record_passed_sends_nothing(self) -> None:
