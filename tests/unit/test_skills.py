@@ -695,7 +695,11 @@ class CiResultSkillTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertTrue(rows[0].split(" | ")[-1].endswith(
                     "[#203](https://github.com/MagiLand/agent-squad/issues/"
-                    "203) |"))
+                    "203)" + (
+                        ", [#198](https://github.com/MagiLand/agent-squad/"
+                        "issues/198)" if destination in (
+                            "§10.1", "§10.2", "§16.1", "§16.2", "§20")
+                        else "") + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
         entry = section(
@@ -2510,7 +2514,8 @@ class FollowUpTitleSkillTests(unittest.TestCase):
                 ("§7.5", "[#197], [#205] |"),
                 ("§12.2", "[#197], [#205], [#207], [#203] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
-                ("§20", "[#197], [#205], [#200], [#202], [#207], [#203] |")):
+                ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
+                 " [#198] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",

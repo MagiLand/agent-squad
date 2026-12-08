@@ -26,7 +26,8 @@
   "smoke": [
     "tests/integration/test_smoke_workflow.py",
     "tests/integration/test_events.py",
-    "tests/integration/test_base_copies.py"
+    "tests/integration/test_base_copies.py",
+    "tests/integration/test_events_report.py"
   ],
   "rest": [
     "tests/unit/test_anchors.py",
@@ -38,6 +39,7 @@
     "tests/unit/test_conventions.py",
     "tests/unit/test_doctor.py",
     "tests/unit/test_events.py",
+    "tests/unit/test_events_report.py",
     "tests/unit/test_forge.py",
     "tests/unit/test_forgejo_recordings.py",
     "tests/unit/test_herdr.py",

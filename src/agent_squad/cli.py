@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, is_dataclass
+from datetime import date
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -39,6 +41,20 @@ def positive_argument(value: str) -> int:
             "must be a positive decimal integer without leading zeros"
         )
     return int(value)
+
+
+def date_argument(value: str) -> str:
+    """A calendar date written YYYY-MM-DD, kept as given (#198)."""
+    match = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", value)
+    try:
+        if match is None:
+            raise ValueError
+        date(*map(int, match.groups()))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "must be a calendar date written YYYY-MM-DD"
+        ) from None
+    return value
 
 
 def parser() -> argparse.ArgumentParser:
@@ -201,6 +217,13 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--head", required=True)
     handoffs["review-result"].add_argument("--verdict", required=True)
     handoffs["stopped"].add_argument("--reason", required=True)
+    # The one reader of the event store, for figures only (#198): no --as,
+    # no PR or issue, and no forge.
+    report = command("events", ("report",))["report"]
+    report.add_argument("--all-projects", action="store_true")
+    report.add_argument("--since", type=date_argument)
+    report.add_argument("--until", type=date_argument)
+    report.add_argument("--json", action="store_true")
     return root
 
 
@@ -227,7 +250,15 @@ def execute(args: argparse.Namespace) -> dict:
     # doctor reports invalid configuration as one of its prerequisite failures.
     if args.group == "doctor":
         return diagnose(cwd, live_reviewer=args.live_reviewer)
+    if args.group == "events" and args.all_projects:
+        return events.report(os.environ, None, args.since, args.until)
     repository = load_initialized_repository(cwd)
+    if args.group == "events":
+        assert repository.configuration is not None
+        return events.report(
+            os.environ, events.project_id(repository.configuration.forge),
+            args.since, args.until,
+        )
     role = args.role or repository.default_role()
     forge = make_forge(repository, role)
     key = (args.group, getattr(args, "command", None))
@@ -549,6 +580,10 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             ]
             if deferred:
                 print("Deferred findings: " + ", ".join(deferred))
+            print(json.dumps(result, indent=2, default=json_default))
+        elif args.group == "events":
+            for line in events.report_lines(result):
+                print(line)
             print(json.dumps(result, indent=2, default=json_default))
         elif args.group == "doctor":
             for d in result["diagnostics"]:

@@ -4,7 +4,9 @@ Every run of the `agent-squad` command appends one event to a file in the
 user's state directory. The events let agents measure how the tool is used
 across every repository it runs in: how often commands fail or are refused,
 how long they take, and how often a loop stops or a merge leaves cleanup
-incomplete. Humans read what those agents write, not the files.
+incomplete. `agent-squad events report` reads the files and prints
+review-loop figures from them ([Report](#report)). Humans read what those
+agents write, and the report, not the files.
 
 An event holds no free text. An event names the command, numbers taken from
 the `--pr` and `--issue` options, the exit code, a hash that identifies the
@@ -78,7 +80,7 @@ Each event has exactly these keys, in this order:
 | `tool_version` | the package version, such as `0.7.0` |
 | `project` | 16 lowercase hexadecimal characters identifying the configured repository (below); `null` when the run read no configuration |
 | `forge` | `github` or `forgejo` from the configuration the run read; `null` when it read none |
-| `group` | the command group, one of `init`, `doctor`, `issue`, `skill`, `pr`, `review`, `thread`, `decision`, `stop`, `forge`, `status`, `review-worktree`, `reviewer`, `handoff`; `null` for a usage error whose first argument is not one of them |
+| `group` | the command group, one of `init`, `doctor`, `issue`, `skill`, `pr`, `review`, `thread`, `decision`, `stop`, `forge`, `status`, `review-worktree`, `reviewer`, `handoff`, `events`; `null` for a usage error whose first argument is not one of them |
 | `command` | the subcommand within `group` as the CLI defines it, such as `merge` for `pr merge`; `null` for `init`, `doctor`, and `status`, which have none, and for a usage error whose second argument is not one |
 | `role` | the value given to `--as`, `implementer` or `reviewer`; `null` when `--as` was not given. The role a read command derives by default is not recorded |
 | `pr` | the number given to `--pr`, or `null` |
@@ -285,7 +287,8 @@ The path check compares the files that a review's diff touches with three
 built-in groups and with the configured patterns of
 `review_before_merge_paths` (§6.6 and §9 of the specification, #200). Its
 result is recorded in the four `paths_*` keys and nowhere else: no command
-reads it, prints it, or acts on it.
+prints it or acts on it, and `events report`, which reads the events that
+hold it, leaves the four `paths_*` keys out of its rows ([Report](#report)).
 
 - **Its two commits.** The `--base` and `--head` that `review post` ran
   with, the same two that `diff_lines` measures. A `--resume` run computes
@@ -420,6 +423,9 @@ and then every argument up to the next one that looks like an option.
 
 ## Reading the events
 
+`events report` applies the rules below that count each write once and
+attach a pass to its Reviewer launch ([Report](#report)).
+
 - **Versions.** A version 1 event has no `outcome` key, a version 2
   `review post` outcome has no `closing_pass` or `deferred` key, and a
   version 3 one has none of the six keys that version 4 adds. One month's
@@ -473,7 +479,8 @@ and then every argument up to the next one that looks like an option.
   this way until a `--resume` run records an outcome for it. Count each
   decision once by skipping events whose `outcome.reused` is `true`. A Task
   amendment whose run recorded `outcome: null`, and that a rerun then
-  reused, is counted zero times this way.
+  reused, is counted zero times this way. Of a review recorded more than
+  once, `events report` takes the earliest event.
 - **Best effort.** An outcome describes a write as the command saw it: the
   forge's or Herdr's answer, and for `review post` the read that decides.
   It is not guarded against a forge or Herdr whose answer contradicts the
@@ -497,12 +504,205 @@ and then every argument up to the next one that looks like an option.
     | shasum -a 256 | cut -c1-16
   ```
 
+## Report
+
+`agent-squad events report [--all-projects] [--since <date>] [--until <date>] [--json]`
+is the one command that reads the store
+([#198](https://github.com/MagiLand/agent-squad/issues/198)). It prints
+review-loop figures: one row per recorded pull request and one set of totals.
+It takes no `--as`, `--pr`, or `--issue`. Neither skill runs it: the
+Developer does, or an agent the Developer asks. Its figures describe how the
+tool is used; they are neither loop state nor forge evidence, and nothing in
+the loop reads them.
+
+### Scope
+
+- Without `--all-projects`, the command loads the configuration as the
+  repository commands do, and fails as they do outside an initialized
+  repository (exit `1`). It reports only the events whose `project` is the
+  configured repository's [project identifier](#project-identifier).
+- With `--all-projects`, it reads no configuration, runs in any directory,
+  and reports the events of every project.
+- `<date>` is a calendar date written `YYYY-MM-DD`, read as UTC. `--since`
+  keeps the events whose `time` is at or after the start of that day, and
+  `--until` those before the start of that day, so one date given to both
+  options in two runs splits the store in two, with no event in both. Any
+  other value is a usage error (exit `2`). A `--since` that is not earlier
+  than the `--until` selects nothing.
+- The command reads only the store. It makes no forge or Herdr call and
+  creates, changes, and deletes nothing; its own event is appended after
+  the report is printed, as every run's is, and is not counted by that run.
+  With `AGENT_SQUAD_EVENTS=off` it still reads and prints, and its run is
+  not recorded. It exits `0` also when the store is missing or the scope
+  selects nothing.
+
+### Reading the store
+
+- The store's directory is the one the recorder writes to
+  ([Location](#location)). The report reads every entry of it named
+  `events-<YYYY>-<MM>.jsonl`, with four and two digits, in ascending order
+  of name, and no other entry.
+- A missing state directory, a missing `agent-squad` or `events` directory,
+  and an `events` directory without such an entry are an empty store, which
+  prints zero counts.
+- When the store exists and cannot be read as the recorder writes it, the
+  command ends with exit `1` and an `error:` line that names the path, and
+  prints nothing on standard output: a symbolic link at the `agent-squad` or
+  `events` directory or at an event file, an event file that is not a
+  regular file, or a read that the system refuses. A FIFO at an event file
+  does not block the command.
+- A line ends at a line feed, and an empty line is ignored. A line is an
+  event when it parses as a JSON object whose `time` is a string. Every other
+  line is skipped and counted in `store.skipped_lines`, including text after
+  the last line feed of a file, which another process may not have finished
+  writing.
+- Events are ordered by `time`, compared as text. Events with the same `time`
+  keep the order of their files and of their lines.
+
+### What is counted
+
+- The scope is applied first. An event outside the scope does not exist for
+  anything below: it is not counted, a pass is not joined to it, and it does
+  not complete a pull request.
+- A counted event is an event in scope whose `group` and `command` name
+  `review post`, `thread reply`, `decision post`, `stop post`, or
+  `reviewer launch`, and that has an `outcome` other than `null`. No other
+  event is counted, including every version 1 event, which has no `outcome`
+  key. An outcome is read by the keys documented above, whatever the event's
+  `schema_version`.
+- **Reviews.** A review is counted once per `project`, `pr`, and
+  `outcome.pass`: the earliest counted `review post` event with those three
+  values is the review, and later ones, such as a `--resume` run, are
+  ignored.
+- **The Reviewer of a review** is the `outcome` of the latest counted
+  `reviewer launch` event with the same `project` and `pr` that comes before
+  the review's event, or `null` when there is none.
+- **Decisions.** A counted `decision post` event whose `outcome.reused` is
+  `true` is ignored.
+- **Replies and stops.** Each counted `thread reply` and `stop post` event
+  counts once. These are replies, not findings: a finding that is answered
+  twice counts twice.
+- **Words.** For `disposition`, `verification`, `rejection`, `kind`,
+  `recommendation`, `merge_instruction`, and `reason`, each string found
+  under the key is counted under that string, and `null` is not counted. A
+  word is not compared with the CLI's lists, so a word that a later version
+  adds is counted without a change to the report.
+
+### The object
+
+The object has exactly these keys, in this order:
+
+| Key | Value |
+| --- | --- |
+| `store` | `files`, the number of event files read; `events`, the number of lines read as events in those files, before the scope is applied; and `skipped_lines` |
+| `scope` | `project`, the project identifier, or `null` with `--all-projects`; `since` and `until`, each the date as given or `null` |
+| `pull_requests` | the rows, below |
+| `totals` | the totals, below |
+
+`pull_requests` holds one row for each `project` and `pr` that a counted
+review, reply, stop, or decision that is not reused names, in ascending
+order of `project`, then of `pr`. A Reviewer launch alone names no row. Each
+row has exactly these keys, in this order:
+
+| Key | Value |
+| --- | --- |
+| `project` | the project identifier |
+| `pr` | the pull request number |
+| `complete` | `true` when the passes of the row's reviews are exactly 1 to n, with n at least 1; otherwise `false` |
+| `approved` | `true` when the `verdict` of the review with the highest pass is `approved`; otherwise `false` |
+| `passes` | the highest pass among the row's reviews, or `null` without a review |
+| `first_approval` | the lowest pass whose `verdict` is `approved`, or `null` |
+| `reviews` | the row's reviews in ascending order of pass, each an object with `time` and `tool_version` from the review's event, `reviewer` (above), and `outcome`, the stored outcome object unchanged, including a key that a later schema version adds, except that the four `paths_*` keys are left out |
+| `replies` | `count`, the number of the row's replies, and `disposition`, `verification`, and `rejection`, each an object that gives the count per word |
+| `decisions` | `count`, the number of the row's decisions that are not reused, and `kind`, `recommendation`, and `merge_instruction`, each an object that gives the count per word |
+| `stops` | `count`, and `reason`, an object that gives the count per word |
+
+A row without a review has `complete: false`, `approved: false`, and an
+empty `reviews` list. In an object that gives counts per word, the words are
+in ascending order, and a word that was not found is absent. A row does not
+show the result of the [path check](#path-check): the store keeps the four
+`paths_*` keys, and the report leaves them out. A key that a later change
+adds to the path check appears in the rows until its own issue decides
+otherwise.
+
+`totals` has exactly these keys, in this order:
+
+- `pull_requests`, an object with:
+  - `recorded`: the number of rows;
+  - `complete`: the rows with `complete: true`;
+  - `approved`: the rows with both `complete: true` and `approved: true`.
+    The next three keys describe these rows only;
+  - `passes`: an object that gives, per value of `passes` written as a
+    decimal string, the number of those rows, in ascending order of the
+    number;
+  - `mean_passes`: the mean of `passes` over those rows, as a JSON number,
+    or `null` when there is none. The exact mean is rounded to two decimal
+    places, half to even: 13 passes over 8 rows give `1.62`, and 173 over
+    40 give `4.32`;
+  - `approved_before_last_pass`: the number of those rows whose
+    `first_approval` is lower than `passes`.
+- `reviews`, an object over the reviews of every row, complete or not, with:
+  - `first_pass`: `reviews`, `blocking`, and `optional`, which are the
+    number of reviews with pass 1 and the sums of their `blocking` and
+    `optional`;
+  - `later_passes`: the same three keys for the reviews with a pass above 1,
+    then `measured_reviews`, `measured_findings`, and
+    `findings_on_changed_lines`. A review is measured when its
+    `findings_on_changed_lines` is not `null`. The three keys give the
+    number of measured reviews, the sum of their `blocking` and `optional`,
+    and the sum of their `findings_on_changed_lines`.
+- `replies`, `decisions`, and `stops`: the same keys as in a row, each the
+  sum over the rows.
+
+The object holds no path, name, title, or other text beyond what events
+hold. A pull request counts as approved from its last recorded pass: the
+store does not record whether it merged.
+
+### Output
+
+With `--json`, the command prints the object as one line. Without it, it
+prints these four lines and then the same object indented by two spaces:
+
+```text
+Pull requests: <recorded> recorded, <complete> complete, <approved> approved.
+Approved by pass 1: <a> of <approved>. By pass 2: <b> of <approved>.
+Five or more passes: <c> of <approved>. Mean: <mean> passes.
+Later passes: reviews <reviews>, findings <findings>; on lines changed since the previous reviewed head: <changed> of <measured> measured.
+```
+
+`<a>`, `<b>`, and `<c>` are the numbers of approved rows of
+`totals.pull_requests` whose `passes` is 1, at most 2, and at least 5.
+`<mean>` is `mean_passes` with two decimal places, such as `3.00`; when it is
+`null`, the third line ends `Mean: none.` instead. `<reviews>` is the
+`reviews` of `later_passes`, `<findings>` the sum of its `blocking` and
+`optional`, `<changed>` its `findings_on_changed_lines`, and `<measured>` its
+`measured_findings`. The words do not change with the numbers.
+
+### Publishing figures
+
+A row names a pull request by its number under its repository's project
+identifier, and anyone who knows a repository's forge, owner, and name can
+compute that identifier. So before figures of a repository that is not
+public leave the machine, for example in an issue of another repository,
+reduce them to totals.
+
+### Best effort
+
+The CLI is the only writer of the store. The checks named above are the only
+ones the report makes on what the store holds. For an event that passes them
+and whose keys or values are still not those documented here, for a store
+that changes while it is read, and for a clock that moved backwards between
+two runs, what the report prints, and whether it ends with an error instead,
+is not specified. As for the outcomes themselves, the figures serve
+statistics, and nothing reads them as authority.
+
 ## Rules
 
-- No command reads the store, and nothing in it is ever authority for any
-  decision. Loop state is derived from the PR, Git, and Herdr alone (§3.2 of
-  the specification), and the forge remains the record of reviews,
-  decisions, and stops.
+- `events report` is the only command that reads the store, and it reads it
+  for reporting only ([Report](#report)). Nothing in the store is ever
+  authority for any decision. Loop state is derived from the PR, Git, and
+  Herdr alone (§3.2 of the specification), and the forge remains the record
+  of reviews, decisions, and stops.
 - A store that cannot be written, for any reason, changes neither the exit
   code nor the output of the command; the event is lost.
 - An outcome never changes a command. Computing it makes no forge or Herdr
@@ -527,8 +727,8 @@ and then every argument up to the next one that looks like an option.
   is writable, a warning when it is not (never a failure), or `pass` naming
   `AGENT_SQUAD_EVENTS=off` when recording is disabled. The check creates the
   directories and the month's file, as the run's own event would.
-- Nothing is sent anywhere. Copying events between machines, a report
-  command, and a readable project alias are later work.
+- Nothing is sent anywhere. Copying events between machines and a readable
+  project alias are later work.
 
 ## Tests
 
@@ -536,3 +736,4 @@ The automated suite never writes to a user's store. `tests/__init__.py` sets
 `AGENT_SQUAD_EVENTS=off` for in-process calls, and the forge fixtures run
 the CLI with `XDG_STATE_HOME` inside their temporary directory. Only the
 tests of this feature point the store at a temporary directory of their own.
+The report's tests read stores that they write in temporary directories.
