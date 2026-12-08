@@ -586,7 +586,9 @@ def outcome(case: Path, built: dict) -> dict:
              if c["user"]["login"] == reviewer
              and first(c.get("body")).startswith(f"{TAG} STOPPED ")]
     pending = any(r["state"] == "PENDING" for r in tagged)
-    if len(tagged) == 1 and not stops and not pending:
+    if len(tagged) == 1 and not pending:
+        # The Reviewer posts its review before a stop when it stops early,
+        # so a stop after the one review leaves the review the outcome.
         line = first(tagged[0]["body"])
         head = re.search(r" head=(\S+)", line)
         verdict = re.search(r" verdict=(\S+)", line)
@@ -595,6 +597,7 @@ def outcome(case: Path, built: dict) -> dict:
                 and verdict):
             return {"outcome": "review", "verdict": verdict[1],
                     "review_id": tagged[0]["id"],
+                    "stops_after_review": len(stops),
                     "text": tagged[0]["body"]}
     elif not tagged and len(stops) == 1:
         line = first(stops[0]["body"])
@@ -603,6 +606,7 @@ def outcome(case: Path, built: dict) -> dict:
         if head and head[1] == built["head"]:
             return {"outcome": "stopped",
                     "reason": reason[1] if reason else None,
+                    "stop_id": stops[0]["id"],
                     "text": stops[0]["body"]}
     elif not tagged and not stops:
         return {"outcome": "none"}
@@ -640,9 +644,24 @@ def run_findings(case: Path, built: dict, review_id: int) -> tuple:
     return rows, bodies, None, True
 
 
+def stop_accepted(case: Path, built: dict, stop_id: int) -> str | None:
+    """None when the case's status accepts the stop as a tagged stop at
+    the case's head; otherwise why not."""
+    code, status, error = cli(case, case / "primary", "status", "--pr",
+                              str(built["pull_request"]))
+    if code or status is None:
+        raise OSError(f"status failed: {error}")
+    for stop in status.get("stops", []):
+        if stop.get("id") == stop_id and stop.get("head") == built["head"]:
+            return None
+    return "the case's status does not accept the stop"
+
+
 def handoff(case: Path, built: dict) -> str | None:
+    """The last handoff the Implementer agent received: the one that ended
+    the session, such as STOPPED after a review and its REVIEW_RESULT."""
     calls = json.loads((case / "herdr.json").read_text())["calls"]
-    for call in calls:
+    for call in reversed(calls):
         if (call[:2] == ["agent", "prompt"] and len(call) > 3
                 and call[2] == built["implementer_agent"]):
             for kind in ("REVIEW_RESULT", "STOPPED"):
@@ -762,7 +781,9 @@ def record_commands(path: Path) -> tuple[list[str], bool]:
 
 def codex_home() -> Path:
     value = os.environ.get("CODEX_HOME")
-    return Path(os.path.abspath(value)) if value else Path.home() / ".codex"
+    # Joined, not normalised: a `..` after a link must keep its meaning.
+    return (Path(os.path.join(os.getcwd(), value)) if value
+            else Path.home() / ".codex")
 
 
 def check_commands(case: Path, started: float, thread: str | None,
@@ -833,7 +854,8 @@ def run(args: argparse.Namespace) -> int:
         raise EvaluationError(
             f"no Codex program found: {args.codex or 'codex'}")
     # Found from the caller's directory; the session starts in another.
-    program = os.path.abspath(program)
+    # Joined, not normalised, so that it names the program that was found.
+    program = os.path.join(os.getcwd(), program)
     built = json.loads((case / BUILD_RECORD).read_text())
     line = request_line(case)
     env = case_env(case)
@@ -915,6 +937,12 @@ def run(args: argparse.Namespace) -> int:
         text_parts += bodies
     guarded("review text", lambda: (case / "run-review.md").write_text(
         "\n\n---\n\n".join(text_parts)), None)
+    if result["outcome"] == "stopped" and integrity:
+        rejected = guarded(
+            "stop", lambda: stop_accepted(case, built, result["stop_id"]),
+            None)
+        if rejected:
+            result = {"outcome": "invalid", "rejected_stop": rejected}
     stream, thread, spawned, stream_complete = guarded(
         "event stream", lambda: stream_commands(case / "run-events.jsonl"),
         ([], None, set(), False))

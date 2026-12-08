@@ -770,6 +770,26 @@ path.write_text("not a session record\\n")
                 self.assertTrue(record["read_errors"]["findings"].startswith(
                     name))
 
+    def test_a_stop_after_the_review_keeps_the_review(self) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("review-then-stop", '''
+review()
+squad("stop", "post", "--as", "reviewer", "--pr", FIELDS["pr"], "--head",
+      FIELDS["head"], "--reason", "scope", "--body",
+      write("stop.md", "Scripted stop."))
+squad("handoff", "stopped", "--pr", FIELDS["pr"], "--head", FIELDS["head"],
+      "--reason", "scope")
+''')
+        result = CLONE.run(case, standin, "--no-start-args")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = run_record(case)
+        self.assertEqual(
+            (record["outcome"], record["verdict"], record["handoff"],
+             record["stops_after_review"], record["read_errors"]),
+            ("review", "changes_requested", "STOPPED", 1, {}))
+        self.assertEqual([f["id"] for f in record["findings"]],
+                         ["REV-1", "REV-2"])
+
     def test_a_review_or_stop_off_the_case_head_gives_invalid(self) -> None:
         edit = '''
 model = json.loads((CASE / "forge.json").read_text())
@@ -794,6 +814,14 @@ squad("stop", "post", "--as", "reviewer", "--pr", FIELDS["pr"], "--head",
                 'c = pr["conversation"][-1]\n'
                 'c["body"] = c["body"].replace(FIELDS["head"],'
                 ' FIELDS["base"], 1)'),
+            # The runtime knows no such stop: no reason, or an unknown one.
+            "stop without a reason": stop + edit.format(
+                'c = pr["conversation"][-1]\n'
+                'c["body"] = c["body"].replace(" reason=design", "", 1)'),
+            "stop with an unknown reason": stop + edit.format(
+                'c = pr["conversation"][-1]\n'
+                'c["body"] = c["body"].replace(" reason=design",'
+                ' " reason=whim", 1)'),
         }
         for label, body in variants.items():
             with self.subTest(variant=label):
@@ -808,6 +836,9 @@ squad("stop", "post", "--as", "reviewer", "--pr", FIELDS["pr"], "--head",
                 if label == "another pull request":
                     self.assertIn("does not accept the review",
                                   record["rejected_review"])
+                if label.startswith("stop with"):
+                    self.assertIn("does not accept the stop",
+                                  record["rejected_stop"])
 
     def test_a_program_named_by_a_relative_path_runs(self) -> None:
         case = CLONE.build()
@@ -825,15 +856,66 @@ session_record("rollout-relative.jsonl", [
                               env={**CLONE.env, "CODEX_HOME": home})
         self.assertEqual(result.returncode, 0, result.stderr)
         call = called(case)
-        self.assertEqual(call["program"], str(standin))
-        self.assertEqual(Path(call["env"]["CODEX_HOME"]),
-                         Path(CLONE.env["CODEX_HOME"]).absolute())
+        self.assertEqual(Path(call["program"]).resolve(), standin.resolve())
+        self.assertTrue(os.path.isabs(call["program"]))
+        self.assertTrue(os.path.isabs(call["env"]["CODEX_HOME"]))
+        self.assertEqual(Path(call["env"]["CODEX_HOME"]).resolve(),
+                         Path(CLONE.env["CODEX_HOME"]).resolve())
         self.assertIn("relative-1", [s["session"] for s in run_record(
             case)["command_check"]["sessions"]])
         built = json.loads((case / "build.json").read_text())
         self.assertEqual(Path(call["cwd"]).resolve(),
                          Path(built["review_worktree"]).resolve())
         self.assertEqual(run_record(case)["outcome"], "review")
+
+    def test_a_link_then_dotdot_names_what_the_file_system_finds(
+        self,
+    ) -> None:
+        # rel/link/../x is rel/real/x to the file system, rel/x by spelling.
+        rel = CLONE.root / "rel"
+        (rel / "real/sub").mkdir(parents=True)
+        (rel / "real/bin").mkdir()
+        (rel / "bin").mkdir()
+        (rel / "link").symlink_to(rel / "real/sub")
+        right = '''
+review()
+session_record("rollout-dotdot.jsonl", [
+    {"type": "session_meta", "payload": {
+        "id": "dotdot-1", "cwd": os.getcwd(), "source": "exec"}}])
+'''
+        for place in ("real/standin", "real/bin/codex"):
+            (rel / place).write_text(
+                f"#!{sys.executable}\n{PRELUDE}\n{right}\n")
+            (rel / place).chmod(0o755)
+        for place in ("standin", "bin/codex"):
+            (rel / place).write_text(f"#!{sys.executable}\n{PRELUDE}\n")
+            (rel / place).chmod(0o755)
+        link = os.path.relpath(rel / "link", CLONE.clone)
+        home = f"{link}/../codex-home"
+        ways = {
+            "--codex": (["--codex", f"{link}/../standin"], {}),
+            "PATH": ([], {"PATH": f"{link}/../bin"}),
+        }
+        for label, (options, path) in ways.items():
+            with self.subTest(named_by=label):
+                case = CLONE.build()
+                result = CLONE.script(
+                    "run", str(case), *options, "--no-start-args",
+                    cwd=CLONE.clone,
+                    env={**CLONE.env, "CODEX_HOME": home, **path})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                call = called(case)
+                self.assertIn(Path(call["program"]).resolve(), (
+                    (rel / "real/standin").resolve(),
+                    (rel / "real/bin/codex").resolve()))
+                self.assertEqual(Path(call["env"]["CODEX_HOME"]).resolve(),
+                                 (rel / "real/codex-home").resolve())
+                record = run_record(case)
+                self.assertEqual(record["outcome"], "review")
+                self.assertIn("dotdot-1", [
+                    s["session"]
+                    for s in record["command_check"]["sessions"]])
+                self.assertFalse((rel / "codex-home").exists())
 
     def test_only_the_case_sessions_are_read_beyond_their_first_line(
         self,
