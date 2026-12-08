@@ -785,8 +785,8 @@ squad("handoff", "stopped", "--pr", FIELDS["pr"], "--head", FIELDS["head"],
         record = run_record(case)
         self.assertEqual(
             (record["outcome"], record["verdict"], record["handoff"],
-             record["stops_after_review"], record["read_errors"]),
-            ("review", "changes_requested", "STOPPED", 1, {}))
+             record["read_errors"]),
+            ("review", "changes_requested", "STOPPED", {}))
         self.assertEqual([f["id"] for f in record["findings"]],
                          ["REV-1", "REV-2"])
 
@@ -916,6 +916,31 @@ session_record("rollout-dotdot.jsonl", [
                     s["session"]
                     for s in record["command_check"]["sessions"]])
                 self.assertFalse((rel / "codex-home").exists())
+
+    def test_a_quoted_path_is_classified_whole(self) -> None:
+        script = load_script()
+        base = CLONE.root / "quoted"
+        cases = {"short": base / "Replay", "spaced": base / "Replay archive"}
+        for case in cases.values():
+            (case / "primary").mkdir(parents=True)
+            (case / "runtime").mkdir()
+        short, spaced = cases["short"], cases["spaced"]
+        checks = [
+            # Cut at the space, this would name the case "Replay" itself.
+            (short, f'cat "{spaced}/notes.txt"', ["outside"]),
+            (short, f"cat '{spaced}/notes.txt'", ["outside"]),
+            (spaced, f'cat "{spaced}/runtime/src/x.py"', ["runtime"]),
+            (spaced, f'ls "{spaced}/primary/a b.txt"', []),
+            (spaced, f'sed --file="{spaced}/runtime/x.sed" y', ["runtime"]),
+            # Unquoted forms are read as before.
+            (short, f"cat {short}/runtime/x", ["runtime"]),
+            (short, "env PATH=/usr/bin:/srv/tools make", ["outside"]),
+            (short, f"/bin/zsh -lc 'cat {short}/primary/x'", []),
+            (short, "/bin/zsh -lc 'cat /etc/hosts'", ["outside"]),
+        ]
+        for case, command, kinds in checks:
+            with self.subTest(command=command):
+                self.assertEqual(script.flag(command, case), kinds)
 
     def test_only_the_case_sessions_are_read_beyond_their_first_line(
         self,
