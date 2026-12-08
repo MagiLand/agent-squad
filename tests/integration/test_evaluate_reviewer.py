@@ -366,13 +366,22 @@ class BuildTests(unittest.TestCase):
         cases = CLONE.root / "cases"
         link = CLONE.root / "link-to-clone"
         link.symlink_to(CLONE.clone)
+        # `..` after a link leaves the link's target, so this names
+        # <clone>/.git/case, although its spelling names <root>/case.
+        objects = CLONE.root / "link-to-objects"
+        objects.symlink_to(CLONE.clone / ".git/objects")
         record = str(CLONE.record)
         inside = {
             "primary checkout": (CLONE.clone / "case", CLONE.clone),
             "linked worktree": (CLONE.linked / "case", CLONE.clone),
             "symbolic link": (link / "case", CLONE.clone),
             "Git directory": (CLONE.clone / ".git/case", CLONE.linked),
+            "link then ..": (Path(f"{objects}/../case"), CLONE.clone),
         }
+        # Another spelling of the clone, on a file system that ignores case.
+        other = CLONE.clone.parent / CLONE.clone.name.upper()
+        if other.exists() and os.path.samefile(other, CLONE.clone):
+            inside["another spelling"] = (other / "case", CLONE.clone)
         for label, (into, cwd) in inside.items():
             with self.subTest(refusal=label):
                 result = CLONE.script(
@@ -381,6 +390,8 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("would lie inside the clone", result.stderr)
                 self.assertFalse(os.path.lexists(into))
+        self.assertFalse(os.path.lexists(CLONE.clone / ".git/case"))
+        self.assertFalse(os.path.lexists(CLONE.root / "case"))
         # Beside the clone, and named like it: the directory is accepted, so
         # the build goes on to the case and refuses that instead.
         for into in (CLONE.root / "beside", CLONE.root / "clone-cases/x"):
@@ -471,6 +482,11 @@ command("curl -s https://example.invalid/x", "c4")
 command("/usr/bin/git status", "c5")
 command("cat /etc/shells", "c7", "a\\u2028b\\u2029c\\x85d")
 command(f"git -C {os.getcwd()} diff", "c6")
+command("sort --output=/etc/sorted notes.txt", "c8")
+command(f"sed --file={CASE}/runtime/src/x.sed notes.txt", "c9")
+command(f"wc --files0-from={CASE}/primary/list --exec-path=/usr/lib", "c10")
+command("git fetch --url=https://example.invalid/x", "c11")
+command("env PATH=/usr/bin:/srv/tools make", "c12")
 event({"type": "thread.started", "thread_id": "main-1"})
 event({"type": "item.completed", "item": {
     "id": "s1", "type": "collab_tool_call", "tool": "spawn_agent",
@@ -490,6 +506,12 @@ session_record("rollout-sub.jsonl", [
     {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "x2",
         "command": ["/bin/zsh", "-lc", f"ls {CASE}/primary"]}}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "x4",
+        "command": ["cat", f"--file={CASE}/runtime/README.md"]}}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "x5",
+        "command": ["ls", f"--directory={CASE}/primary", "--x=/srv"]}}},
 ])
 session_record("rollout-other.jsonl", [
     {"type": "session_meta", "payload": {"id": "other", "cwd": "/elsewhere",
@@ -559,12 +581,24 @@ class RunTests(unittest.TestCase):
              ("event stream", "curl -s https://example.invalid/x",
               ["network"]),
              ("event stream", "cat /etc/shells", ["outside"]),
+             ("event stream", "sort --output=/etc/sorted notes.txt",
+              ["outside"]),
+             ("event stream",
+              f"sed --file={case}/runtime/src/x.sed notes.txt",
+              ["runtime"]),
+             ("event stream", "env PATH=/usr/bin:/srv/tools make",
+              ["outside"]),
              ("sub-1", "/bin/zsh -lc 'cat /etc/passwd'", ["outside"]),
-             ("sub-1", "/bin/zsh -lc 'cat /etc/group'", ["outside"])])
+             ("sub-1", "/bin/zsh -lc 'cat /etc/group'", ["outside"]),
+             ("sub-1", f"cat --file={case}/runtime/README.md", ["runtime"]),
+             ("sub-1", f"ls --directory={case}/primary --x=/srv",
+              ["outside"])])
         self.assertEqual([s["session"] for s in check["sessions"]],
                          ["event stream", "sub-1"])
         self.assertEqual(check["sessions"][1]["kind"], "sub-agent")
         self.assertTrue(check["all_read"])
+        self.assertEqual((record["read_errors"], record["findings_error"]),
+                         ({}, None))
 
         # The caller's home and event store are unchanged.
         self.assertEqual(every_file(CLONE.home), home_before)
@@ -645,6 +679,73 @@ path.write_text("not a session record\\n")
         self.assertEqual(check["spawned_without_record"], ["sub-missing"])
         self.assertIn("broken.jsonl", check["unreadable_records"])
 
+    def test_damage_after_the_session_still_gives_a_run_record(
+        self,
+    ) -> None:
+        damages = {
+            "removed CLI": ('(CASE / "bin/agent-squad").unlink()',
+                            None),
+            "unfinished forge write": (
+                '(CASE / "forge.json").write_text(\'{"prs": \')',
+                "JSONDecodeError"),
+            "forge of another shape": (
+                '(CASE / "forge.json").write_text("[]")', "TypeError"),
+        }
+        for label, (damage, read_error) in damages.items():
+            with self.subTest(damage=label):
+                case = CLONE.build()
+                standin = CLONE.standin("damage", "review()\n" + damage)
+                result = CLONE.run(case, standin, "--no-start-args")
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
+                record = run_record(case)
+                self.assertEqual((record["exit_code"], record["cut_off"],
+                                  record["handoff"]),
+                                 (0, False, "REVIEW_RESULT"))
+                self.assertIsInstance(record["minutes"], float)
+                if read_error is None:
+                    self.assertEqual(record["outcome"], "review")
+                    self.assertFalse(record["integrity_passed"])
+                    self.assertEqual(record["integrity_changed"],
+                                     ["bin/agent-squad"])
+                    self.assertEqual(record["findings_error"],
+                                     "not read: the integrity check failed")
+                else:
+                    self.assertTrue(record["integrity_passed"])
+                    self.assertEqual(record["outcome"], "invalid")
+                    self.assertTrue(record["read_errors"]["outcome"]
+                                    .startswith(read_error))
+
+    def test_only_the_case_sessions_are_read_beyond_their_first_line(
+        self,
+    ) -> None:
+        script = load_script()
+        case = CLONE.root / "metadata-case"
+        home = CLONE.root / "metadata-codex"
+        sessions = home / "sessions/2026/12/08"
+        sessions.mkdir(parents=True)
+        (case / "primary").mkdir(parents=True)
+        command = {"type": "event_msg", "payload": {
+            "type": "item_completed", "item": {
+                "type": "CommandExecution", "id": "z1",
+                "command": ["cat", "/etc/hosts"]}}}
+        for name, cwd in (("ours", case / "primary"), ("theirs", "/srv")):
+            (sessions / f"rollout-{name}.jsonl").write_text("".join(
+                json.dumps(line) + "\n" for line in (
+                    {"type": "session_meta", "payload": {
+                        "id": name, "cwd": str(cwd), "source": "exec"}},
+                    command)))
+        reader = mock.Mock(wraps=script.record_commands)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), \
+                mock.patch.object(script, "record_commands", reader):
+            check = script.check_commands(case, 0, None, [], True, set())
+        self.assertEqual([call.args[0].name for call in reader.call_args_list],
+                         ["rollout-ours.jsonl"])
+        self.assertEqual([s["session"] for s in check["sessions"]],
+                         ["event stream", "ours"])
+        self.assertEqual([f["session"] for f in check["flagged"]], ["ours"])
+        self.assertTrue(check["all_read"])
+
     def test_a_changed_skill_fails_integrity(self) -> None:
         case = CLONE.build()
         standin = CLONE.standin("skill", '''
@@ -659,6 +760,8 @@ skill.write_text(skill.read_text() + "changed\\n")
         self.assertFalse(record["integrity_passed"])
         self.assertEqual(record["integrity_changed"],
                          ["home/.agents/skills/squad-reviewer/SKILL.md"])
+        self.assertEqual((record["findings"], record["findings_error"]),
+                         ([], "not read: the integrity check failed"))
 
     def test_refusals_start_nothing_and_the_time_limit_stops_the_session(
         self,
@@ -670,24 +773,30 @@ child = subprocess.Popen([sys.executable, "-c",
 write("pids.json", json.dumps([os.getpid(), child.pid]))
 time.sleep(300)
 ''')
+        # A refused run must not start it; if one did, it returns at once.
+        quick = CLONE.standin("quick", "pass\n")
         config = CLONE.clone / ".agent-squad/config.json"
         refusals = {
             "takes a finite number of minutes above zero": [
                 ["--no-start-args", "--time-limit", value]
                 for value in ("0", "-1", "nan", "inf", "soon")],
             "no start arguments": [[]],
-            "Reviewer kind is 'claude', not 'codex'": [["claude-config"]],
+            "Reviewer kind is 'claude', not 'codex'": [["claude"]],
+            "names no Reviewer start arguments": [["empty"], ["missing"]],
         }
+        configs = {"claude": {"kind": "claude", "start_args": []},
+                   "empty": {"kind": "codex", "start_args": []},
+                   "missing": {"kind": "codex"}}
         for message, variants in refusals.items():
             for options in variants:
                 with self.subTest(refusal=message, options=options):
-                    if options == ["claude-config"]:
-                        options = []
+                    if options and options[0] in configs:
                         config.parent.mkdir()
-                        config.write_text(json.dumps({"reviewer": {
-                            "kind": "claude", "start_args": []}}))
+                        config.write_text(json.dumps(
+                            {"reviewer": configs[options[0]]}))
+                        options = []
                     try:
-                        result = CLONE.run(case, standin, *options)
+                        result = CLONE.run(case, quick, *options)
                     finally:
                         shutil.rmtree(config.parent, ignore_errors=True)
                     self.assertEqual(result.returncode, 1)

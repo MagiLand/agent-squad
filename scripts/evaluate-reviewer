@@ -54,7 +54,9 @@ NETWORK_PROGRAMS = (
     "curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp",
     "sftp", "ftp", "rsync", "http", "https", "xh", "aria2c",
 )
-ABSOLUTE_PATH = re.compile(r"(?<![\w.:~/$@%+=-])/[^\s'\"`;|&<>(){}]*")
+# An absolute path as a word or after `=`, as in `--file=/a`; a match
+# may be a list such as `/a:/b`, whose parts are classified one by one.
+ABSOLUTE_PATH = re.compile(r"(?<![\w.:~/$@%+-])/[^\s'\"`;|&<>(){}]*")
 WORD = re.compile(r"[^\s'\"`;|&<>(){}]+")
 STOP_GRACE_SECONDS = 5.0
 RUN_RECORD = "run.json"
@@ -72,12 +74,39 @@ def now() -> str:
 
 
 def resolved(path: str | Path) -> Path:
-    """The path with symbolic links resolved in the part that exists."""
-    return Path(os.path.realpath(os.path.abspath(os.path.expanduser(path))))
+    """The path with symbolic links resolved in the part that exists, in
+    the file system's order: a `..` after a link leaves the link's
+    target, not the link."""
+    return Path(os.path.realpath(
+        os.path.join(os.getcwd(), os.path.expanduser(path))))
 
 
 def inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
+
+
+def identity(path: Path) -> tuple[int, int] | None:
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def containing_root(target: Path, roots: list[Path]) -> Path | None:
+    """The root that holds the target, by spelling or by file identity of
+    the target's existing ancestors, so that another spelling of one
+    directory, as a case-insensitive file system allows, is recognised."""
+    for root in roots:
+        if inside(target, root):
+            return root
+    identities = {key: root for root in roots
+                  if (key := identity(root)) is not None}
+    for candidate in [target, *target.parents]:
+        key = identity(candidate)
+        if key is not None and key in identities:
+            return identities[key]
+    return None
 
 
 def git(cwd: Path, *args: str, env: dict | None = None,
@@ -278,14 +307,15 @@ def clone_roots() -> tuple[Path, list[Path], Path]:
     clone that holds the current directory, each resolved."""
     here = Path.cwd()
     try:
-        listing = text(here, "worktree", "list", "--porcelain")
+        listing = git(here, "worktree", "list", "--porcelain", "-z")
         common = text(here, "rev-parse", "--path-format=absolute",
                       "--git-common-dir")
     except EvaluationError:
         raise EvaluationError(
             "the current directory is not in a Git clone") from None
-    trees = [resolved(line.split(" ", 1)[1]) for line in listing.splitlines()
-             if line.startswith("worktree ")]
+    trees = [resolved(os.fsdecode(field[len(b"worktree "):]))
+             for field in listing.split(b"\0")
+             if field.startswith(b"worktree ")]
     return trees[0], trees, resolved(common)
 
 
@@ -314,11 +344,11 @@ def build(args: argparse.Namespace) -> int:
     if os.path.lexists(args.into) or target.exists():
         raise EvaluationError(f"the directory already exists: {args.into}")
     primary, trees, common = clone_roots()
-    for root in [*trees, common]:
-        if inside(target, root):
-            raise EvaluationError(
-                f"the directory would lie inside the clone ({root}):"
-                f" {args.into}")
+    root = containing_root(target, [*trees, common])
+    if root is not None:
+        raise EvaluationError(
+            f"the directory would lie inside the clone ({root}):"
+            f" {args.into}")
     record = load_case(args.case)
     clone = primary
     for label, commit in (("base", record["base"]), ("head", record["head"])):
@@ -503,6 +533,11 @@ def start_arguments(args: argparse.Namespace) -> list[str]:
     if not (isinstance(values, list)
             and all(isinstance(v, str) for v in values)):
         raise EvaluationError(f"unreadable start_args in {path}")
+    if not values:
+        raise EvaluationError(
+            f"the configuration names no Reviewer start arguments: {path};"
+            " name them with --start-arg, or pass --no-start-args to run"
+            " with none")
     return values
 
 
@@ -608,8 +643,10 @@ def flag(command: str, case: Path) -> list[str]:
     forms = {str(case.absolute()), str(resolved(case))}
     runtimes = {str(Path(form) / "runtime") for form in forms}
     kinds = []
-    for match in ABSOLUTE_PATH.finditer(command):
-        path = os.path.normpath(match[0])
+    paths = [os.path.normpath(part)
+             for match in ABSOLUTE_PATH.finditer(command)
+             for part in match[0].split(":") if part.startswith("/")]
+    for path in paths:
         if any(path == r or path.startswith(r + "/") for r in runtimes):
             kinds.append("runtime")
         elif any(path == f or path.startswith(f + "/") for f in forms):
@@ -657,24 +694,35 @@ def stream_commands(path: Path) -> tuple[list[str], str | None, set, bool]:
     return commands, thread, spawned, complete
 
 
-def record_commands(path: Path) -> tuple[dict | None, list[str], bool]:
-    """The session_meta and commands of one Codex session record."""
-    meta, commands, seen, complete = None, [], set(), True
+def session_meta(path: Path) -> dict | None:
+    """The session_meta payload of a Codex session record, read from its
+    first line alone; None when that line is not one."""
+    try:
+        with path.open(encoding="utf-8", errors="replace",
+                       newline="\n") as handle:
+            entry = json.loads(handle.readline())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entry, dict) or entry.get("type") != "session_meta":
+        return None
+    payload = entry.get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+def record_commands(path: Path) -> tuple[list[str], bool]:
+    """The commands of one Codex session record, read in full only for a
+    session of the case."""
+    commands, seen, complete = [], set(), True
     try:
         lines = json_lines(path.read_text(errors="replace"))
     except OSError:
-        return None, [], False
-    for index, line in enumerate(lines):
+        return [], False
+    for line in lines[1:]:
         try:
             entry = json.loads(line)
             payload = entry.get("payload") or {}
         except (ValueError, AttributeError):
             complete = False
-            continue
-        if index == 0:
-            if entry.get("type") != "session_meta":
-                return None, [], False
-            meta = payload
             continue
         kind = payload.get("type") if isinstance(payload, dict) else None
         command, key = None, None
@@ -689,7 +737,7 @@ def record_commands(path: Path) -> tuple[dict | None, list[str], bool]:
         seen.add(key)
         commands.append(shlex.join(command) if isinstance(command, list)
                         else str(command))
-    return meta, commands, complete
+    return commands, complete
 
 
 def codex_home() -> Path:
@@ -716,7 +764,7 @@ def check_commands(case: Path, started: float, thread: str | None,
                 continue
         except OSError:
             continue
-        meta, commands, complete = record_commands(path)
+        meta = session_meta(path)
         if meta is None:
             unread.append(path.name)
             continue
@@ -724,6 +772,7 @@ def check_commands(case: Path, started: float, thread: str | None,
         if not any(inside(resolved(cwd), resolved(f)) or inside(cwd, f)
                    for f in forms):
             continue
+        commands, complete = record_commands(path)
         ident = meta.get("id") or path.name
         covered.add(ident)
         source = meta.get("source")
@@ -788,17 +837,49 @@ def run(args: argparse.Namespace) -> int:
             interrupted = True
             stop_group(process)
     ended = time.time()
-    result = outcome(case, built)
+    # The integrity check comes first, before any case program runs again.
+    try:
+        current = protected_files(case)
+        changed = sorted(key for key in {*built["files"], *current}
+                         if built["files"].get(key) != current.get(key))
+    except OSError as error:
+        changed = [f"unreadable: {error}"]
+    integrity = not changed
+    errors: dict[str, str] = {}
+
+    def guarded(step: str, read, fallback):
+        """A step that reads what the session left; a failure is recorded,
+        never raised, so the run record is always written."""
+        try:
+            return read()
+        except (OSError, ValueError, KeyError, TypeError,
+                AttributeError, IndexError) as error:
+            errors[step] = f"{type(error).__name__}: {error}"
+            return fallback
+
+    result = guarded("outcome", lambda: outcome(case, built),
+                     {"outcome": "invalid"})
     text_parts = [result.pop("text")] if "text" in result else []
     findings, error = [], None
-    if result["outcome"] == "review":
-        findings, bodies, error = run_findings(case, built,
-                                               result["review_id"])
+    if result["outcome"] == "review" and not integrity:
+        error = "not read: the integrity check failed"
+    elif result["outcome"] == "review":
+        findings, bodies, error = guarded(
+            "findings", lambda: run_findings(case, built,
+                                             result["review_id"]),
+            ([], [], "not read: see read_errors"))
         text_parts += bodies
-    (case / "run-review.md").write_text("\n\n---\n\n".join(text_parts))
-    stream, thread, spawned, stream_complete = stream_commands(
-        case / "run-events.jsonl")
-    integrity = protected_files(case) == built["files"]
+    guarded("review text", lambda: (case / "run-review.md").write_text(
+        "\n\n---\n\n".join(text_parts)), None)
+    stream, thread, spawned, stream_complete = guarded(
+        "event stream", lambda: stream_commands(case / "run-events.jsonl"),
+        ([], None, set(), False))
+    received = guarded("handoff", lambda: handoff(case, built), None)
+    commands = guarded(
+        "command check", lambda: check_commands(
+            case, started, thread, stream, stream_complete, spawned),
+        {"sessions": [], "unreadable_records": [],
+         "spawned_without_record": [], "all_read": False, "flagged": []})
     record = {
         "case": built["case"],
         "runtime": built["runtime"],
@@ -814,21 +895,19 @@ def run(args: argparse.Namespace) -> int:
         "interrupted": interrupted,
         **result,
         "findings_error": error,
-        "handoff": handoff(case, built),
+        "handoff": received,
         "findings": findings,
         "integrity_passed": integrity,
-        "integrity_changed": sorted(
-            key for key in {*built["files"], *protected_files(case)}
-            if built["files"].get(key) != protected_files(case).get(key)),
-        "command_check": check_commands(case, started, thread, stream,
-                                        stream_complete, spawned),
+        "integrity_changed": changed,
+        "command_check": commands,
+        "read_errors": errors,
     }
     (case / RUN_RECORD).write_text(json.dumps(record, indent=2) + "\n")
     print(json.dumps({key: record[key] for key in (
         "case", "outcome", "minutes", "cut_off", "integrity_passed",
     )} | {"flagged": len(record["command_check"]["flagged"])}, indent=2))
     passed = (record["outcome"] in ("review", "stopped") and integrity
-              and not cut_off and not interrupted)
+              and not cut_off and not interrupted and not errors)
     return 0 if passed else 1
 
 

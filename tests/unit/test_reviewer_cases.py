@@ -21,6 +21,9 @@ REQUIRED = {
                      "author", "created_at", "body", "body_edited_at",
                      "comments"),
 }
+# Each comment and check run, as the fake forge's model is built from it.
+COMMENT = ("author", "created_at", "body")
+CHECK_RUN = ("name", "conclusion", "completed_at")
 FINDING = ("id", "severity", "first_line", "path", "line", "start_line",
            "commit", "pass", "class")
 # Part 1 of #201: the class of every real finding, by case.
@@ -61,10 +64,17 @@ def problems(record: dict) -> list[str]:
         for key in keys:
             if not isinstance(part, dict) or key not in part:
                 found.append(f"missing {where or 'record'}.{key}")
-    for index, finding in enumerate(record.get("findings", [])):
-        for key in FINDING:
-            if key not in finding:
-                found.append(f"missing findings[{index}].{key}")
+    rows = [(f"at_cut.{name}.comments", COMMENT,
+             record.get("at_cut", {}).get(name, {}).get("comments", []))
+            for name in ("pull_request", "issue")]
+    rows += [("at_cut.check_runs", CHECK_RUN,
+              record.get("at_cut", {}).get("check_runs", [])),
+             ("findings", FINDING, record.get("findings", []))]
+    for where, keys, entries in rows:
+        for index, entry in enumerate(entries):
+            for key in keys:
+                if not isinstance(entry, dict) or key not in entry:
+                    found.append(f"missing {where}[{index}].{key}")
     if found:
         return found
     cut = record["cut"]
@@ -160,6 +170,12 @@ class CaseRecordTests(unittest.TestCase):
                 lambda r: r["at_cut"]["issue"].pop("body"),
             "missing findings[0].class":
                 lambda r: r["findings"][0].pop("class"),
+            "missing at_cut.issue.comments[1].body":
+                lambda r: r["at_cut"]["issue"]["comments"][1].pop("body"),
+            "missing at_cut.check_runs[0].name":
+                lambda r: r["at_cut"]["check_runs"][0].pop("name"),
+            "missing at_cut.check_runs[2].conclusion":
+                lambda r: r["at_cut"]["check_runs"][2].pop("conclusion"),
             "issue comment 1 is not before the cut":
                 lambda r: r["at_cut"]["issue"]["comments"][1].update(
                     created_at=r["cut"]),
@@ -184,6 +200,11 @@ class CaseRecordTests(unittest.TestCase):
                 found = broken(change)
                 self.assertEqual(len(found), 1, found)
                 self.assertTrue(found[0].startswith(expected), found)
+        # Only #181's record holds a pull request comment.
+        pull = copy.deepcopy(committed()["pr181-pass1"])
+        pull["at_cut"]["pull_request"]["comments"][0].pop("body")
+        self.assertEqual(problems(pull),
+                         ["missing at_cut.pull_request.comments[0].body"])
 
 
 if __name__ == "__main__":
