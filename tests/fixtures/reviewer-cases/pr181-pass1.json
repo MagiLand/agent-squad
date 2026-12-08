@@ -1,0 +1,265 @@
+{
+  "name": "pr181-pass1",
+  "pull_request": 181,
+  "issue": 176,
+  "base": "49ac90dfb9c14b32857ad7f903b9b7724a5dfd3b",
+  "head": "25228c45c428b8de3f7155cf10a77e7820dd685c",
+  "cut": "2026-11-26T03:35:13Z",
+  "accounts": {
+    "implementer": "developer",
+    "reviewer": "reviewer"
+  },
+  "at_cut": {
+    "pull_request": {
+      "number": 181,
+      "title": "pr checks: read the failed jobs' logs at a head on both forges",
+      "head_ref": "feature/issue-176-failed-job-logs",
+      "author": "developer",
+      "created_at": "2026-11-26T03:23:10Z",
+      "body": "## Task\n\n> *This was drafted by AI from issue #176, which is still `needs-triage`. It stands in for triage and needs the Developer's approval.*\n\n### Objective\n\nAdd a CLI read that gives an agent the end of each failed Actions job's log at a PR's head, or at a merged PR's merge commit, on GitHub and on Forgejo 16.0.0 and later. The CLI finds the job behind each failed check, so neither skill has to repeat the forge-specific lookup, and a lookup that does not match exactly never returns another job's log.\n\n### Forge facts this Task rests on (probed 2026-11-25)\n\n- **Forgejo 16.0.3 and 17.0.1** (disposable containers with a runner, a private repository whose run had API ID 2 and run number 1):\n  - A commit status's `target_url` is `/<owner>/<repo>/actions/runs/<N>/jobs/<M>` on both versions. N is the run number (`index_in_repo`), and `GET .../actions/runs/<N>` answered 404. M is the job's position in the workflow file. A rerun leaves `target_url` unchanged.\n  - `GET .../actions/runs?run_number=<N>` answered exactly that run, with `index_in_repo` N and `commit_sha` the head, on both versions.\n  - `GET .../actions/runs/<id>/jobs` lists the jobs in workflow-file order on both versions. On 17.0.1 each job's `html_url` ends `/runs/<N>/jobs/<M>/attempt/<A>`. On 16.0.3 the list has no `html_url` and no `steps`.\n  - `GET .../actions/jobs/<job_id>/logs` answers `text/plain` on both versions, and by default it returns the latest attempt. A rerun on 17.0.1 kept the job ID and raised `attempt` to 2. On 16.0.3 there is no `GET .../actions/jobs/<job_id>`, `?step=` is ignored, and there is no rerun API.\n  - Raw logs contain ESC colour sequences and other control characters exactly as the job printed them.\n- **GitHub:** an Actions check run's ID is its job ID. Its `html_url` is `https://github.com/<owner>/<repo>/actions/runs/<R>/job/<J>`. Run through a pipe, `gh api --method GET .../actions/jobs/<J>/logs` exits 1 with \"the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\" (`gh` 2.105.0). With the flag it prints the log. Step times are whole seconds, and no log line marks where a step starts. `actions/checkout`'s post step adds about 35 lines after the failing step, and the failing step ends with a `##[error]` line.\n\n### Behaviour\n\n- **Command:** `agent-squad pr checks --pr <N> --failed-logs [--merge-commit] [--wait <s>] [--json]`. It reads the checks as today. When the read ends, it reads a log once for each check whose `result` is `failed`. The log is read after any wait, never during polling. `status` never reads logs. Without `--failed-logs`, nothing changes.\n- **Each failed check record gains two fields:** `log` and `log_reason`.\n  - `log` is `{job_id, lines, total_lines, truncated}` or `null`.\n  - `log_reason` is a short reason when `log` is `null`, and `null` otherwise.\n- **The excerpt:** the last 100 lines (a named constant) of the job's latest attempt.\n  - On GitHub, the excerpt ends at the log's last line that contains `##[error]`, so the post steps are left out. When there is no such line, it ends at the last line.\n  - Every control character except tab is made visible as `\\xNN`. This is the same rule as #172's `forge get`.\n- **Job lookup, GitHub:** only for a check run whose `source` is `github-actions` and whose URL is an Actions job URL of the configured repository. The job ID is taken from that URL.\n  - The read is `gh api --method GET --allow-escape-sequences repos/<o>/<r>/actions/jobs/<J>/logs`, run as the acting role.\n- **Job lookup, Forgejo:**\n  - The status's `target_url` must be exactly `/<owner>/<repo>/actions/runs/<N>/jobs/<M>` for the configured repository, optionally prefixed with `base_url` and optionally ending `/attempt/<A>`.\n  - The CLI reads `actions/runs?run_number=<N>` and requires exactly one run with `index_in_repo` N and `commit_sha` equal to the commit being read.\n  - It then reads that run's jobs and takes position M. The position must exist. When the job has an `html_url`, the URL must name the same N and M. The job's `name` must match the job part of the status context (`<workflow> / <job> (<event>)`).\n  - Any mismatch gives `log: null` with a reason, never a fallback to another job.\n- **No log is not an error:** a commit status not written by Actions, another app's check run, a URL that does not parse, a lookup mismatch, and any forge error on these reads (a refusal, a 404, a timeout) each give `log: null` with `log_reason`. The command still exits 0 whenever the checks read worked, as today.\n- **Plain-text output:** after the existing summary line, print each failed check's name, then its excerpt or its reason.\n- **Identity:** every read runs as the `--as` role, like the checks read, with no new token handling. The Forgejo reads keep `NoRedirect`.\n\n### Surfaces\n\n- `cli.py` and `commands.py` (`pr_checks`).\n- The `Forge` protocol and both adapters:\n  - a raw-text GET path, because both `api()` methods decode JSON only;\n  - a `failed_job_log(check, sha)` method, or an equivalent one.\n- The fake `gh` and the fake Forgejo. They serve the runs, jobs and job-log reads, with the 16.x and the 17.x job shapes.\n- Specification:\n  - §7.9 (the `ci` record) and §10.2 (the `pr checks` row);\n  - §11.0, §11.1, §11.3 and §11.4;\n  - §12.2 and §12.3 (the skills) and §16 (coverage);\n  - §2.1 and §20.\n- Both skills:\n  - Implementer §3: on `failed`, read the excerpts with `--failed-logs` before deciding whether the fix lies within the Task.\n  - Reviewer: it may read the excerpts to name a failed check's cause in its finding.\n  - The existing GitHub `gh` allowance is not changed here; #172 owns that.\n\n### Acceptance criteria\n\n- [ ] On the Forgejo fake, with the 16.x job shape (no `html_url`) and with the 17.x shape, `pr checks --failed-logs` returns the failed job's excerpt. The run's API ID differs from its run number in this test. A passing job's log is not read.\n- [ ] On the Forgejo fake, each of these gives `log: null` with a reason and the other job's log is not returned:\n  - a position past the last job;\n  - an `html_url` that names another position;\n  - a job name that differs from the context;\n  - a run whose `commit_sha` is another commit;\n  - no run or two runs for the run number;\n  - a `target_url` for another repository;\n  - a status not written by Actions.\n- [ ] On the fake `gh`, the log read has `--method GET` and `--allow-escape-sequences` and runs with the acting role's `GH_TOKEN`. A check run with another `source`, and a commit status, give `log: null` with a reason.\n- [ ] The GitHub excerpt ends at the last `##[error]` line. A log without one ends at its last line. A log longer than 100 lines is cut to its last 100 lines, with `truncated: true` and the true `total_lines`.\n- [ ] Control characters in a log, ESC and BEL included, appear as `\\xNN`. Tabs are unchanged.\n- [ ] A refused (403 or 404) or failing log read gives `log: null` with a reason, and the command exits 0. A refused checks read is still `unavailable`, and no log is read.\n- [ ] With `--wait`, logs are read once, after the wait ends, and only for failed checks. With `--merge-commit`, they are read at the merge commit.\n- [ ] Without `--failed-logs`, the output and the reads are unchanged, and `status` reads no logs.\n- [ ] The skill tests and the command-surface tests reflect the new flag. `make test` and `make lint` pass.\n\n### Constraints\n\n- Standard library only, and no new dependency. Python 3.11.\n- If #172 merges first, reuse its raw GET path and control-character rule rather than adding a second copy. Otherwise add them here in a form that #172 can reuse.\n- Review before merge: item 3 applies, because both skills gain a read. Item 1 arguably applies, because untrusted log text is passed on to agents and there is a new authenticated read path. The PR waits for the Developer's review, and no standing merge instruction is recorded.\n\n### Non-goals\n\n- `forge get`, and any widening of the `gh` allowance (#172).\n- A whole log, a ZIP of a run's logs, artifacts, or writing logs to files.\n- Choosing a failing step on Forgejo 17.x through `GET .../actions/jobs/<id>` and `?step=`. This was left out because 16.x has neither.\n- Reruns, cancels or any forge write.\n- Changing how the checks themselves are read or summarised (#169).\n\n## Implementation report\n\n### Summary\n\n`agent-squad pr checks --failed-logs` adds the end of each failed Actions job's log to that check's record, on GitHub and on Forgejo 16.0.0 and later. The CLI finds the job behind each failed check itself. Any mismatch gives `log: null` with a `log_reason`, and the command never falls back to another job's log. It combines with `--wait` (logs are read once, after the wait) and `--merge-commit`. `status` reads no logs. Both skills now name the read.\n\n### Scope\n\nThis PR delivers the drafted Task in full. The Developer approved it on 2026-11-25 in place of triage, choosing the recommended option on each of four questions:\n\n- the read is a flag on `pr checks`;\n- the excerpt is the last 100 lines;\n- #176 goes before #172;\n- the draft Task is approved.\n\nAfter approval, one date in the Task file was corrected. The probe date \"2026-11-26\" came from UTC log timestamps and is now the local date, 2026-11-25. No other word of the Task changed.\n\nOut of scope, as the Task says: `forge get` and any change to the `gh` allowance (#172), whole logs or files, choosing the failing step on Forgejo 17.x, and any forge write.\n\n### Files changed\n\n- `src/agent_squad/forge.py`:\n  - the `JobLog` record and the `NoJobLog` error;\n  - `visible()`, which shows every control character except newline and tab as `\\xNN`;\n  - the protocol's `job_log(check, sha)` and `log_end_marker`.\n- `src/agent_squad/github.py`:\n  - `text()`, a GET through `gh` with `--allow-escape-sequences` that replaces bytes which are not UTF-8 (`_run` gained an `errors` argument);\n  - `job_log()`, which takes the job ID from an Actions check run's URL and reads `GET .../actions/jobs/<J>` first, requiring the same run and `head_sha`;\n  - `log_end_marker = \"##[error]\"`.\n- `src/agent_squad/forgejo.py`:\n  - `_request(text=True)` and `text()`, with `Accept: text/plain`, redirects still refused, and an answer that is not `text/*` refused;\n  - `job_position()`, which parses a `target_url` or `html_url` path under the instance's sub-path;\n  - `names_job()` for the status context;\n  - `job_log()`, which reads the run by run number, the run's jobs, and the job log.\n- `src/agent_squad/commands.py`: `FAILED_LOG_LINES = 100`, `with_failed_logs()`, `failed_log()` and `log_excerpt()`, and the `failed_logs` option on `pr_checks`.\n- `src/agent_squad/cli.py`: the `--failed-logs` flag, and the plain-text lines that print each excerpt or reason. The check's name and the reason are forge text, so `one_line()` shows their control characters and newlines as `\\xNN`.\n- `tests/fixtures/gh` and `tests/fixtures/fake_forgejo.py`: Actions job, run, job-list and log routes, as described in spec §11.3.\n- `tests/integration/test_failed_job_logs.py` (new), and new or changed tests in `tests/unit/test_checks.py` and `tests/unit/test_skills.py`.\n- `tests/ci_groups.json`: the new test file is added to the `forge-commands` group. The CI workflow itself is unchanged.\n- `docs/agent-squad-spec.md`:\n  - §2.1 rows;\n  - §7.9 (the `ci` record) and §7.10;\n  - §10.2 (the command row) and §10.4;\n  - §11.0 (record, method and capability), §11.1, §11.3, and §11.4 (a new \"Failed job logs\" row);\n  - §12.2 and §12.3;\n  - §16.1 and §16.2;\n  - §20 (a decision record).\n- `src/agent_squad/skills/squad-implementer/SKILL.md` and `src/agent_squad/skills/squad-reviewer/SKILL.md`.\n- `README.md`.\n\n### Design decisions\n\n- **What `truncated` means.** It is true whenever the log has lines that the excerpt leaves out, before or after it. On GitHub, the lines after the last `##[error]` line count, so a failing GitHub job's excerpt is usually `truncated: true` even when it is short.\n- **Splitting lines.** A log is split at `\\n`, and one trailing `\\r` is removed from each line. Every other control character, C1 characters and DEL included, is shown as `\\xNN`, using Unicode category Cc. A GitHub log's leading byte-order mark is not a control character and is kept.\n- **The GitHub lookup.** Besides the URL, the job record must name the same run and the commit read. The job's name is not compared, because a check run's name is the job's name by construction. This costs one extra read per failed job.\n- **The Forgejo lookup.**\n  - The `target_url` and `html_url` are compared by URL path only. A job's `html_url` uses the instance's ROOT_URL, which can differ from the configured `base_url`.\n  - Only a status without a creator counts as an Actions status, because Forgejo Actions writes none.\n  - The run list is read to an empty page with `run_number=N`, and the CLI keeps only runs whose `index_in_repo` is N, so a server that ignored the filter would still give the right run.\n  - The jobs list is read once, without pages, because the endpoint takes no page parameters on either version.\n- **Errors on log reads.** Any `ForgeError` on these reads, including a timeout or a 500, becomes `log_reason` with the HTTP status. This follows the Task: a log is extra evidence and never fails `pr checks`. A malformed run or job record raises `ForgeError` through the shared validators, so it also becomes a reason.\n- **The shared text read.** `visible()` lives in `forge.py`, and each adapter's `text()` is a general text GET, so #172's `forge get` can reuse both.\n\n### Validation performed\n\n- Forge facts were probed on 2026-11-25.\n  - Forgejo 16.0.3 and 17.0.1 ran on disposable containers with runner 13.2.1 in host mode. Each had a private repository whose run had API ID 2 and run number 1, a two-job workflow (`zeta` passes, `alpha` fails and prints ESC and BEL), and, on 17.0.1, a rerun of the failed job.\n  - The results are the facts listed in the Task and in spec §11.4. In particular, on 16.0.3 the job list has no `html_url` and no steps, there is no `GET .../actions/jobs/{id}`, `?step=` is ignored, and there is no rerun API.\n  - Afterwards the containers, their volumes and the runner image were removed, and the container and volume inventories matched what they were before.\n  - On GitHub, read-only `gh api --method GET` calls on this repository's run at `36feeb4` showed that check-run IDs equal job IDs. Through a pipe, `gh` 2.105.0 exited 1 without `--allow-escape-sequences` and printed the 208-line log with it.\n- I ran the PR's own adapters, in process, against the real forges at `25228c4`.\n  - **GitHub.** The run was read-only, as the Implementer, at PR #179's head `36feeb4`. `checks()`, through GraphQL, returned job URLs of the form `https://github.com/MagiLand/agent-squad/actions/runs/45735721932/job/<J>`, which the lookup accepts. `job_log` on `lint` (job 139628348898) read its 208-line log through `gh` with the extra headers. The excerpt held the last 100 lines, with `truncated: true`, and two lines showed ESC as `\\x1b`. Asking at another commit gave \"job 139628348898 ran at another commit\".\n  - **Forgejo 16.0.3 and 17.0.1.** Fresh disposable containers ran the same workflow, with a rerun on 17.0.1.\n    - The failed status `/ alpha (push)` (`/dev/probe/actions/runs/1/jobs/1`, run API ID 2) gave job 4's whole 9-line log on both versions, with ESC and BEL shown as `\\xNN`. On 17.0.1 the log was the rerun's attempt (\"task 5\").\n    - Page 2 of `actions/runs?run_number=1` was empty, so the paged read ended cleanly. The log read with `Accept: text/plain` answered.\n    - A position past the last job gave \"run 1 has no job at position 2\", and an unknown run number gave \"0 runs have run number 9\".\n    - A context naming another job gave \"the job at position 1 of run 1 is 'alpha', which the status does not name\". Another commit gave \"run 1 ran at another commit\".\n    - The containers, their volumes and the runner image were removed afterwards, and the inventories matched.\n- `PYTHONPATH=src python -m unittest tests.integration.test_failed_job_logs`: 21 tests, OK. One test also checks that a status name holding ESC and a newline prints as `\\x1b` and `\\x0a` in the plain-text output.\n- `PYTHONPATH=src python -m unittest tests.unit.test_checks tests.unit.test_skills tests.unit.test_cli_surface`: OK.\n- `make lint PYTHON=<venv>/bin/python` at `25228c4`: exit 0.\n- `make test JOBS=4 PYTHON=<venv>/bin/python` at `25228c4`: \"Ran 929 tests in 378.653s, OK\", exit 0. The same result was seen at `d0d0677`. An earlier run at `19d453f` failed in two files, and both are fixed in `497f8c9`:\n  - `tests/unit/test_forgejo.py`: its opener stand-in has no headers, so the content type is now read only for text reads.\n  - `tests/unit/test_ci_groups.py`: the new test file was in no CI group. It now belongs to `forge-commands` in `tests/ci_groups.json`.\n- Mutation check: each of 18 guards was disabled in turn and `tests.integration.test_failed_job_logs` plus `tests.unit.test_checks` were rerun, with `-B` and `__pycache__` purged. 17 were caught.\n  - Caught: every Forgejo lookup refusal (position, `html_url`, commit, job name, `run_id`, run count, creator, sub-path), both GitHub job checks, the Actions-source check, `--allow-escape-sequences`, the end marker, carriage-return removal, the meaning of `truncated`, the waited read, and the Cc rule of `visible()`.\n  - Survived: the `unavailable` guard. It was redundant, because an unavailable record has no checks, so it was removed in `d0d0677`.\n\n### Known limitations\n\n- On GitHub, an excerpt that ends at the last `##[error]` line may end inside a step that ran after the failing one, for example a later step guarded by `if: failure()` that also logs `##[error]`.\n- On Forgejo, logs may hold cleanup lines after the failure. The excerpt still ends at the log's last line, so with very noisy cleanup the failing lines may fall outside the 100-line window.\n- Job logs that the forge has expired give `log: null` with the forge's answer, for example HTTP 410 on GitHub.\n- A `gh` older than the `--allow-escape-sequences` flag fails the log read. The reason names `gh`'s error.\n\n### Areas worth extra review\n\n- **Review before merge applies** (item 3, and item 1 because I am unsure, so I treat it as applying).\n  - Item 3: both skills gain a read that agents run without asking (`src/agent_squad/skills/squad-implementer/SKILL.md`, `src/agent_squad/skills/squad-reviewer/SKILL.md`).\n  - Item 1: untrusted job-log text from the forge now reaches agents, and the read uses new authenticated read paths (`GitHub.text`, `Forgejo.text`). Control characters are made visible before printing, and redirects stay refused on Forgejo.\n  - No standing merge instruction was recorded. The PR waits for the Developer.\n- Changed agent instruction files: `src/agent_squad/skills/squad-implementer/SKILL.md` and `src/agent_squad/skills/squad-reviewer/SKILL.md`.\n- The Forgejo lookup's refusals in `Forgejo.job_log` and `job_position`, and the claim that no mismatch can return another job's log.\n- `visible()` and `log_excerpt()`, the excerpt boundaries, and the meaning of `truncated`.\n- Issues filed with `issue create`: none.\n\nCloses #176\n",
+      "body_edited_at": "2026-11-26T03:23:10Z",
+      "comments": [
+        {
+          "author": "developer",
+          "created_at": "2026-11-26T03:23:19Z",
+          "body": "AGENT_SQUAD/0.5.0 DECISION finding=none\n\nDecision record: kind=task-approval recommendation=followed\n\nOn 2026-11-25 the Developer approved the drafted Task for issue #176. They did so in a question dialog with four questions, choosing these options, whose labels the Implementer wrote:\n\n- Process: \"Approve the draft Task (Recommended)\"\n- Command: \"pr checks --failed-logs (Recommended)\"\n- Excerpt: \"Last 100 lines (Recommended)\"\n- Order: \"#176 first (Recommended)\""
+        }
+      ]
+    },
+    "issue": {
+      "number": 176,
+      "title": "pr checks: read the failed jobs' logs at a head on both forges",
+      "state": "open",
+      "labels": [
+        "enhancement",
+        "needs-triage"
+      ],
+      "milestone": "v0.9.0",
+      "author": "developer",
+      "created_at": "2026-11-24T18:41:07Z",
+      "body": "> *This was generated by AI during triage.*\n\nSplit from #172 during triage on 2026-11-24. Line references are to `main` at `9cd36c1`.\n\n## Problem\n\n`pr checks` and the `ci` object in `status` report each check's name, state, result and URL, but not why a failed check failed. After #172, an agent can read a failed job's log with `forge get`. On Forgejo, though, the link a commit status carries cannot be used for that directly, and a careless lookup quietly returns the wrong job's log:\n\n- In a commit status's `target_url`, `/<owner>/<repo>/actions/runs/N/jobs/M`, N is the run's number within the repository (`index_in_repo`), not the API run ID that `GET .../actions/runs/{run_id}/jobs` takes. M is the job's position in the workflow file, not its job ID.\n- A position past the last job is not an error in the web interface: it shows the first job's log.\n\nThe agent therefore has to find the run by its number and match the job by its position. Both skills would have to repeat those steps, and on GitHub they are different again.\n\n## Proposal\n\nA CLI read that returns the log lines of the failed jobs at a head, on both forges, for example `pr checks --failed-logs`. It would map each failed check to its run and job and return the failing step's lines. The design is still to be settled in triage.\n\n## Verified on a disposable Forgejo 17.0.1 instance (during #172's triage)\n\n- `GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs` answers `text/plain`, with `?step=`, `?q=`, `?attempt=` and `?format=ndjson`. `GET .../actions/runs/{run_id}/logs` answers a ZIP file.\n- A read collaborator with a `read:repository` token can read both. A user who is not a collaborator, and a request with no token, get 404.\n- Run API ID 3 had `index_in_repo` 1, and its `target_url` read `/runs/1/jobs/0` and `/runs/1/jobs/1` for job IDs 3 and 4. `GET .../actions/runs/1` answered 404.\n\nOn GitHub, `gh api --method GET repos/{owner}/{repo}/actions/jobs/{job_id}/logs` follows the redirect and answers 200. `gh` 2.105.0 refuses to print a log with colour codes unless it is given `--allow-escape-sequences`.\n",
+      "body_edited_at": "2026-11-24T18:41:07Z",
+      "comments": []
+    },
+    "check_runs": [
+      {
+        "name": "doctor",
+        "conclusion": "success",
+        "completed_at": "2026-11-26T03:28:52Z"
+      },
+      {
+        "name": "forge-commands",
+        "conclusion": "success",
+        "completed_at": "2026-11-26T03:27:43Z"
+      },
+      {
+        "name": "lint",
+        "conclusion": "success",
+        "completed_at": "2026-11-26T03:23:26Z"
+      },
+      {
+        "name": "macos",
+        "conclusion": "skipped",
+        "completed_at": "2026-11-26T03:23:15Z"
+      },
+      {
+        "name": "main-only",
+        "conclusion": "skipped",
+        "completed_at": "2026-11-26T03:23:15Z"
+      },
+      {
+        "name": "rest",
+        "conclusion": "success",
+        "completed_at": "2026-11-26T03:26:55Z"
+      },
+      {
+        "name": "reviewer",
+        "conclusion": "success",
+        "completed_at": "2026-11-26T03:25:16Z"
+      },
+      {
+        "name": "smoke",
+        "conclusion": "success",
+        "completed_at": "2026-11-26T03:24:28Z"
+      }
+    ]
+  },
+  "findings": [
+    {
+      "id": "REV-1",
+      "severity": "blocking",
+      "first_line": "[REV-1][blocking][correctness] Validate the complete Forgejo status URL before selecting a job",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 1018,
+      "start_line": null,
+      "commit": "25228c45c428b8de3f7155cf10a77e7820dd685c",
+      "pass": 1,
+      "class": "first-pass"
+    },
+    {
+      "id": "REV-2",
+      "severity": "blocking",
+      "first_line": "[REV-2][blocking][spec] Preserve GitHub check-run provenance through log selection",
+      "path": "src/agent_squad/github.py",
+      "line": 1243,
+      "start_line": null,
+      "commit": "25228c45c428b8de3f7155cf10a77e7820dd685c",
+      "pass": 1,
+      "class": "first-pass"
+    },
+    {
+      "id": "REV-3",
+      "severity": "blocking",
+      "first_line": "[REV-3][blocking][correctness] Keep bare carriage returns visible in failed-log excerpts",
+      "path": "src/agent_squad/github.py",
+      "line": 642,
+      "start_line": null,
+      "commit": "25228c45c428b8de3f7155cf10a77e7820dd685c",
+      "pass": 1,
+      "class": "first-pass"
+    },
+    {
+      "id": "REV-4",
+      "severity": "blocking",
+      "first_line": "[REV-4][blocking][spec] Tie the skills' second CI read to the revision under review",
+      "path": "src/agent_squad/skills/squad-reviewer/SKILL.md",
+      "line": 113,
+      "start_line": null,
+      "commit": "25228c45c428b8de3f7155cf10a77e7820dd685c",
+      "pass": 1,
+      "class": "skill-text"
+    },
+    {
+      "id": "REV-5",
+      "severity": "blocking",
+      "first_line": "[REV-5][blocking][tests] Assert that a GitHub mismatch makes only the metadata request",
+      "path": "tests/integration/test_failed_job_logs.py",
+      "line": 220,
+      "start_line": null,
+      "commit": "25228c45c428b8de3f7155cf10a77e7820dd685c",
+      "pass": 1,
+      "class": "first-pass"
+    },
+    {
+      "id": "REV-6",
+      "severity": "blocking",
+      "first_line": "[REV-6][blocking][correctness] Keep invalid GitHub job IDs within the failed check",
+      "path": "src/agent_squad/github.py",
+      "line": 1265,
+      "start_line": null,
+      "commit": "3b3ad8e40a9a2951c3c8a47816f997e39674b91d",
+      "pass": 2,
+      "class": "first-pass-miss"
+    },
+    {
+      "id": "REV-7",
+      "severity": "blocking",
+      "first_line": "[REV-7][blocking][correctness] Verify that the GitHub job URL names the originating check run",
+      "path": "src/agent_squad/github.py",
+      "line": 1267,
+      "start_line": null,
+      "commit": "3b3ad8e40a9a2951c3c8a47816f997e39674b91d",
+      "pass": 2,
+      "class": "first-pass-miss"
+    },
+    {
+      "id": "REV-8",
+      "severity": "blocking",
+      "first_line": "[REV-8][blocking][regression] Keep GitHub checks readable when the log identity is invalid",
+      "path": "src/agent_squad/github.py",
+      "line": 248,
+      "start_line": null,
+      "commit": "4ddc61eea84f29a6b6a4a9d340f11dad8d03202e",
+      "pass": 3,
+      "class": "later"
+    },
+    {
+      "id": "REV-9",
+      "severity": "blocking",
+      "first_line": "[REV-9][blocking][correctness] Keep failed log reads local to the check and return a concise reason",
+      "path": "src/agent_squad/commands.py",
+      "line": 313,
+      "start_line": null,
+      "commit": "4ddc61eea84f29a6b6a4a9d340f11dad8d03202e",
+      "pass": 3,
+      "class": "first-pass-miss"
+    },
+    {
+      "id": "REV-10",
+      "severity": "blocking",
+      "first_line": "[REV-10][blocking][correctness] Refuse a Forgejo status whose job name matches more than one candidate",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 1095,
+      "start_line": null,
+      "commit": "4ddc61eea84f29a6b6a4a9d340f11dad8d03202e",
+      "pass": 3,
+      "class": "first-pass-miss"
+    },
+    {
+      "id": "REV-11",
+      "severity": "blocking",
+      "first_line": "[REV-11][blocking][correctness] Reject failed-job URLs with a different forge hostname",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 1031,
+      "start_line": null,
+      "commit": "08c20f242a237427f731e1ed39198b38cc2188e9",
+      "pass": 4,
+      "class": "later"
+    },
+    {
+      "id": "REV-12",
+      "severity": "blocking",
+      "first_line": "[REV-12][blocking][correctness] Validate the Forgejo log response before using its body",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 575,
+      "start_line": null,
+      "commit": "36d4fdfd888569cefc07ed4cd172a15e11a348fb",
+      "pass": 5,
+      "class": "first-pass-miss"
+    },
+    {
+      "id": "REV-13",
+      "severity": "blocking",
+      "first_line": "[REV-13][blocking][regression] Keep plain failed-log output usable on restricted stdout encodings",
+      "path": "src/agent_squad/cli.py",
+      "line": 549,
+      "start_line": null,
+      "commit": "36d4fdfd888569cefc07ed4cd172a15e11a348fb",
+      "pass": 5,
+      "class": "first-pass-miss"
+    },
+    {
+      "id": "REV-14",
+      "severity": "blocking",
+      "first_line": "[REV-14][blocking][security] Keep server-supplied Content-Type values out of log errors",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 616,
+      "start_line": null,
+      "commit": "7fe6fb8c58c751327681984c1583b7e3d78d227d",
+      "pass": 7,
+      "class": "later"
+    },
+    {
+      "id": "REV-15",
+      "severity": "blocking",
+      "first_line": "[REV-15][blocking][correctness] Bound Forgejo log Content-Type validation time",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 96,
+      "start_line": null,
+      "commit": "f0ae4339973c37a8fb5eae1d040058d8a33ced18",
+      "pass": 8,
+      "class": "later"
+    },
+    {
+      "id": "REV-16",
+      "severity": "blocking",
+      "first_line": "[REV-16][blocking][security] Keep unredacted Forgejo job metadata out of mismatch reasons",
+      "path": "src/agent_squad/forgejo.py",
+      "line": 1129,
+      "start_line": null,
+      "commit": "f0ae4339973c37a8fb5eae1d040058d8a33ced18",
+      "pass": 8,
+      "class": "first-pass-miss"
+    }
+  ]
+}

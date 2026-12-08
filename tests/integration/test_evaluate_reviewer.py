@@ -1,0 +1,718 @@
+"""scripts/evaluate-reviewer on a small case in a temporary clone (#201).
+
+No test starts Codex or calls a model: ``run`` starts a scripted stand-in
+named with --codex, which drives the case's own CLI.
+"""
+
+from contextlib import redirect_stderr
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from types import ModuleType
+import unittest
+from unittest import mock
+
+from tests._support import PROJECT_ROOT
+
+SCRIPT = PROJECT_ROOT / "scripts/evaluate-reviewer"
+SKILL = "src/agent_squad/skills/squad-reviewer/SKILL.md"
+FINDING_LINE = "[REV-1][blocking][tests] A recorded finding no case may hold"
+GIT_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "f@example.invalid",
+    "GIT_COMMITTER_NAME": "Fixture",
+    "GIT_COMMITTER_EMAIL": "f@example.invalid",
+    "PATH": os.environ.get("PATH", ""),
+}
+# The caller's variables that must not reach a session (Part 3).
+CALLER_PROBES = {
+    "GH_TOKEN": "caller-token", "GITHUB_TOKEN": "caller-token",
+    "HERDR_SESSION": "caller-session", "GIT_EVAL_PROBE": "caller",
+    "PYTHON_EVAL_PROBE": "caller", "AGENT_SQUAD_PROBE": "caller",
+}
+# The opening of every stand-in: it answers --version, records how it was
+# started, and offers helpers that drive the case's agent-squad.
+PRELUDE = '''
+import json, os, subprocess, sys, time
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli fixture")
+    raise SystemExit(0)
+CASE = Path(sys.argv[sys.argv.index("--add-dir") + 1])
+LINE = sys.argv[-1]
+FIELDS = dict(part.split("=", 1) for part in LINE.split()[1:])
+(CASE / "standin-call.json").write_text(json.dumps(
+    {"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}))
+BODY = "\\n\\n".join(f"**{n}**: Scripted {n.lower()}." for n in (
+    "Problem", "Evidence", "Impact", "Required change", "Verification"))
+
+def squad(*args):
+    subprocess.run(["agent-squad", *args, "--json"], check=True,
+                   capture_output=True)
+
+def write(name, text):
+    path = CASE / "standin" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    return str(path)
+
+def review(verdict="changes_requested"):
+    threads = [
+        {"severity": "blocking", "category": "tests", "title":
+         "First scripted finding", "path": "example.py", "line": 2,
+         "body": BODY},
+        {"severity": "optional", "category": "docs", "title":
+         "Second scripted finding", "path": "example.py", "line": 3,
+         "body": BODY},
+    ]
+    squad("review", "post", "--as", "reviewer", "--pr", FIELDS["pr"],
+          "--head", FIELDS["head"], "--base", FIELDS["base"], "--verdict",
+          verdict, "--summary", write("summary.md", "Scripted review."),
+          "--verified-dispositions", write("verified.md", "none\\n"),
+          "--threads", write("threads.json", json.dumps(threads)))
+    squad("handoff", "review-result", "--pr", FIELDS["pr"], "--head",
+          FIELDS["head"], "--verdict", verdict)
+
+def event(event):
+    print(json.dumps(event), flush=True)
+
+def command(text, ident):
+    event({"type": "item.completed", "item": {
+        "id": ident, "type": "command_execution", "command": text,
+        "aggregated_output": "", "exit_code": 0, "status": "completed"}})
+
+def session_record(name, lines):
+    path = Path(os.environ["CODEX_HOME"]) / "sessions/2026/12/08" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(line) + "\\n" for line in lines))
+'''
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=GIT_ENV, check=True, text=True,
+        capture_output=True, shell=False).stdout.strip()
+
+
+def load_script() -> ModuleType:
+    """Import the script, which has no .py suffix."""
+    loader = importlib.machinery.SourceFileLoader(
+        "evaluate_reviewer", str(SCRIPT))
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def every_file(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): (
+        b"link:" + os.readlink(path).encode() if path.is_symlink()
+        else path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_symlink() or path.is_file()}
+
+
+class Clone:
+    """A temporary clone with two runtime commits and a small case."""
+
+    def __init__(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="evaluate-")
+        self.given = Path(self.temporary.name)
+        self.root = self.given.resolve()
+        self.clone = self.root / "clone"
+        self.clone.mkdir()
+        git(self.clone, "init", "--quiet", "--initial-branch=runtime")
+        for path in ("src/agent_squad", "tests/fixtures/gh",
+                     "tests/fixtures/fake_herdr.py"):
+            source = PROJECT_ROOT / path
+            if source.is_dir():
+                shutil.copytree(source, self.clone / path, ignore=(
+                    shutil.ignore_patterns("__pycache__")))
+            else:
+                (self.clone / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, self.clone / path)
+        git(self.clone, "add", ".")
+        git(self.clone, "commit", "--quiet", "-m", "runtime A")
+        self.runtime_a = git(self.clone, "rev-parse", "HEAD")
+        with (self.clone / SKILL).open("a") as stream:
+            stream.write("\nRuntime B marker.\n")
+        git(self.clone, "commit", "--quiet", "-am", "runtime B")
+        self.runtime_b = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "switch", "--quiet", "--orphan", "main")
+        (self.clone / "example.py").write_text("value = 1\n")
+        git(self.clone, "add", "example.py")
+        git(self.clone, "commit", "--quiet", "-m", "base")
+        self.base = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "switch", "--quiet", "-c", "feature/case")
+        (self.clone / "example.py").write_text(
+            "value = 1\nsecond = 2\nthird = 3\n")
+        git(self.clone, "commit", "--quiet", "-am", "head")
+        self.head = git(self.clone, "rev-parse", "HEAD")
+        (self.clone / "example.py").write_text("value = 1\n")
+        git(self.clone, "commit", "--quiet", "-am", "later fix")
+        self.later = git(self.clone, "rev-parse", "HEAD")
+        git(self.clone, "switch", "--quiet", "main")
+        self.linked = self.root / "linked"
+        git(self.clone, "worktree", "add", "--quiet", "--detach",
+            str(self.linked), "main")
+        # Other copies of the skill text, which a case must not take.
+        (self.clone / SKILL).parent.mkdir(parents=True)
+        (self.clone / SKILL).write_text("working tree copy\n")
+        self.home = self.root / "caller-home"
+        for name, content in (("squad-reviewer", "caller's own copy\n"),
+                              ("code-review", "---\nname: code-review\n"
+                               "---\nScripted skill.\n")):
+            path = self.home / ".agents/skills" / name / "SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text(content)
+        for name in ("caller-bin", "caller-state", "caller-config",
+                     "codex-home", "records", "standins", "cases"):
+            (self.root / name).mkdir()
+        # The caller: no forge token and no gh on PATH.
+        self.env = {
+            "PATH": str(self.root / "caller-bin"),
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.root / "caller-state"),
+            "XDG_CONFIG_HOME": str(self.root / "caller-config"),
+            "CODEX_HOME": str(self.root / "codex-home"),
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        }
+        self.record = self.case_record("small")
+        self.count = 0
+
+    def case_record(self, name: str, **changes: object) -> Path:
+        cut = "2026-11-01T00:00:00Z"
+        record = {
+            "name": name, "pull_request": 7, "issue": 3,
+            "base": self.base, "head": self.head, "cut": cut,
+            "accounts": {"implementer": "developer",
+                         "reviewer": "reviewer"},
+            "at_cut": {
+                "pull_request": {
+                    "number": 7, "title": "Scripted change",
+                    "head_ref": "feature/case", "author": "developer",
+                    "created_at": "2026-10-31T22:00:00Z",
+                    "body": "## Task\n\nScripted task.\n\n## Implementation"
+                    " report\n\nScripted report.\n",
+                    "body_edited_at": "2026-10-31T22:00:00Z",
+                    "comments": [{
+                        "author": "developer",
+                        "created_at": "2026-10-31T22:10:00Z",
+                        "body": "Scripted conversation comment."}],
+                },
+                "issue": {
+                    "number": 3, "title": "Scripted issue", "state": "open",
+                    "labels": ["enhancement", "ready-for-agent"],
+                    "milestone": "v9.9.9", "author": "developer",
+                    "created_at": "2026-10-30T00:00:00Z",
+                    "body": "Scripted issue body.",
+                    "body_edited_at": "2026-10-30T00:00:00Z",
+                    "comments": [{
+                        "author": "developer",
+                        "created_at": "2026-10-30T01:00:00Z",
+                        "body": "Scripted issue comment."}],
+                },
+                "check_runs": [{"name": "test", "conclusion": "success",
+                                "completed_at": "2026-10-31T23:00:00Z"}],
+            },
+            "findings": [{
+                "id": "REV-1", "severity": "blocking",
+                "first_line": FINDING_LINE, "path": "example.py",
+                "line": 2, "start_line": None, "commit": self.head,
+                "pass": 1, "class": "first-pass"}],
+        }
+        for key, value in changes.items():
+            record[key] = value
+        path = self.root / "records" / f"{name}.json"
+        path.write_text(json.dumps(record, indent=2))
+        return path
+
+    def script(self, *args: str, cwd: Path | None = None,
+               env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args], cwd=cwd or self.clone,
+            env=env or self.env, text=True, capture_output=True,
+            timeout=300, shell=False)
+
+    def build(self, *, runtime: str | None = None,
+              record: Path | None = None) -> Path:
+        self.count += 1
+        case = self.root / "cases" / f"case-{self.count}"
+        result = self.script(
+            "build", "--case", str(record or self.record), "--runtime",
+            runtime or self.runtime_a, "--into", str(case), "--python",
+            sys.executable)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        return case
+
+    def standin(self, name: str, body: str) -> Path:
+        path = self.root / "standins" / name
+        path.write_text(f"#!{sys.executable}\n{PRELUDE}\n{body}\n")
+        path.chmod(0o755)
+        return path
+
+    def run(self, case: Path, standin: Path, *args: str,
+            cwd: Path | None = None,
+            env: dict | None = None) -> subprocess.CompletedProcess:
+        return self.script("run", str(case), "--codex", str(standin), *args,
+                           cwd=cwd, env=env)
+
+
+def setUpModule() -> None:
+    global CLONE
+    CLONE = Clone()
+
+
+def tearDownModule() -> None:
+    CLONE.temporary.cleanup()
+
+
+def case_cli(case: Path, *args: str) -> dict:
+    script = load_script()
+    result = subprocess.run(
+        [str(case / "bin/agent-squad"), *args, "--json"],
+        cwd=case / "primary", env=script.case_env(case), text=True,
+        capture_output=True, timeout=120, shell=False)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def called(case: Path) -> dict:
+    return json.loads((case / "standin-call.json").read_text())
+
+
+def run_record(case: Path) -> dict:
+    return json.loads((case / "run.json").read_text())
+
+
+class BuildTests(unittest.TestCase):
+    def test_build_launches_the_reviewer_without_a_token_or_gh(self) -> None:
+        self.assertNotIn("GH_TOKEN", CLONE.env)
+        self.assertIsNone(shutil.which("gh", path=CLONE.env["PATH"]))
+        case = CLONE.build()
+        self.assertEqual(case_cli(case, "status", "--pr", "7")[
+            "next_action"], "reviewer_live")
+        built = json.loads((case / "build.json").read_text())
+        worktree = Path(built["review_worktree"])
+        self.assertEqual(git(worktree, "rev-parse", "HEAD"), CLONE.head)
+        calls = json.loads((case / "herdr.json").read_text())["calls"]
+        prompts = [c for c in calls
+                   if c[:2] == ["agent", "prompt"] and len(c) == 4]
+        self.assertEqual(prompts, [[
+            "agent", "prompt", "reviewer-pr7-" + CLONE.head[:7],
+            f"$squad-reviewer pr=7 head={CLONE.head} base={CLONE.base}"
+            " implementer=implementer"]])
+
+    def test_the_case_takes_the_cli_skills_and_fakes_of_its_commit(
+        self,
+    ) -> None:
+        for runtime in (CLONE.runtime_a, CLONE.runtime_b):
+            case = CLONE.build(runtime=runtime)
+            with self.subTest(runtime=runtime):
+                skill = git(CLONE.clone, "show", f"{runtime}:{SKILL}")
+                installed = case / "home/.agents/skills/squad-reviewer"
+                self.assertEqual(
+                    (installed / "SKILL.md").read_text().strip(), skill)
+                self.assertEqual(
+                    (case / "runtime" / SKILL).read_text().strip(), skill)
+                self.assertEqual(
+                    (case / "bin/gh").read_text().strip(),
+                    git(CLONE.clone, "show", f"{runtime}:tests/fixtures/gh"))
+                self.assertEqual(
+                    json.loads((case / "build.json").read_text())[
+                        "runtime"], runtime)
+        self.assertNotEqual(
+            git(CLONE.clone, "show", f"{CLONE.runtime_a}:{SKILL}"),
+            git(CLONE.clone, "show", f"{CLONE.runtime_b}:{SKILL}"))
+
+    def test_a_case_holds_nothing_from_the_clone_or_the_record(self) -> None:
+        case = CLONE.build()
+        for repository in (case / "origin/MagiLand/trial.git",
+                           case / "primary"):
+            for commit in (CLONE.later, CLONE.runtime_a, CLONE.runtime_b):
+                with self.subTest(repository=repository.name, commit=commit):
+                    found = subprocess.run(
+                        ["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+                        cwd=repository, env=GIT_ENV, capture_output=True,
+                        shell=False)
+                    self.assertNotEqual(found.returncode, 0)
+        record = CLONE.record.read_bytes()
+        forbidden = [FINDING_LINE.encode(), CLONE.record.name.encode(),
+                     str(CLONE.clone).encode(),
+                     str(CLONE.given / "clone").encode()]
+        for name, content in every_file(case).items():
+            with self.subTest(file=name):
+                self.assertNotEqual(content, record)
+                for text in forbidden:
+                    self.assertNotIn(text, content)
+        self.assertEqual(
+            git(case / "primary", "remote", "get-url", "origin"),
+            str(case / "origin/MagiLand/trial.git"))
+
+    def test_each_refusal_names_its_cause_and_creates_nothing(self) -> None:
+        cases = CLONE.root / "cases"
+        link = CLONE.root / "link-to-clone"
+        link.symlink_to(CLONE.clone)
+        record = str(CLONE.record)
+        inside = {
+            "primary checkout": (CLONE.clone / "case", CLONE.clone),
+            "linked worktree": (CLONE.linked / "case", CLONE.clone),
+            "symbolic link": (link / "case", CLONE.clone),
+            "Git directory": (CLONE.clone / ".git/case", CLONE.linked),
+        }
+        for label, (into, cwd) in inside.items():
+            with self.subTest(refusal=label):
+                result = CLONE.script(
+                    "build", "--case", record, "--runtime", CLONE.runtime_a,
+                    "--into", str(into), "--python", sys.executable, cwd=cwd)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("would lie inside the clone", result.stderr)
+                self.assertFalse(os.path.lexists(into))
+        # Beside the clone, and named like it: the directory is accepted, so
+        # the build goes on to the case and refuses that instead.
+        for into in (CLONE.root / "beside", CLONE.root / "clone-cases/x"):
+            with self.subTest(accepted=into.name):
+                result = CLONE.script(
+                    "build", "--case", "no-such-case", "--runtime",
+                    CLONE.runtime_a, "--into", str(into))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unknown case: no-such-case", result.stderr)
+        (cases / "existing").mkdir()
+        missing = "0" * 40
+        refusals = {
+            "the directory already exists": (
+                ["--case", record, "--into", str(cases / "existing")]),
+            "unknown case: no-such-case": (
+                ["--case", "no-such-case"]),
+            "no case record at": (
+                ["--case", str(CLONE.root / "records/none.json")]),
+            f"the case's base commit is not in the clone: {missing}": (
+                ["--case", str(CLONE.case_record("gone", base=missing))]),
+            "the runtime commit is not in the clone: " + "1" * 40: (
+                ["--case", record, "--runtime", "1" * 40]),
+            "no code-review skill found": (
+                ["--case", record, "--code-review",
+                 str(CLONE.root / "caller-bin")]),
+        }
+        for message, options in refusals.items():
+            with self.subTest(refusal=message):
+                into = cases / "refused"
+                arguments = ["build", "--runtime", CLONE.runtime_a,
+                             "--into", str(into), "--python",
+                             sys.executable, *options]
+                result = CLONE.script(*arguments)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(into.exists())
+
+    def test_a_failed_check_is_named(self) -> None:
+        record = json.loads(CLONE.record.read_text())
+        record["at_cut"]["check_runs"][0]["conclusion"] = "failure"
+        path = CLONE.case_record("failing", at_cut=record["at_cut"])
+        result = CLONE.script(
+            "build", "--case", str(path), "--runtime", CLONE.runtime_a,
+            "--into", str(CLONE.root / "cases/failing"), "--python",
+            sys.executable)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("check 1 failed", result.stderr)
+        self.assertIn("'ci': 'failed'", result.stderr)
+
+    def test_without_an_interpreter_in_the_named_directories_build_refuses(
+        self,
+    ) -> None:
+        directories = CLONE.root / "search"
+        empty, old, tools = (directories / name for name in (
+            "empty", "old", "tools"))
+        for directory in (empty, old, tools):
+            directory.mkdir(parents=True)
+        (old / "python3").write_text("#!/bin/sh\nexit 1\n")
+        (old / "python3").chmod(0o755)
+        (tools / "git").symlink_to(shutil.which("git"))
+        script = load_script()
+        into = CLONE.root / "cases/no-python"
+        error = io.StringIO()
+        before = Path.cwd()
+        os.chdir(CLONE.clone)
+        try:
+            with mock.patch.object(
+                    script, "SYSTEM_PROGRAM_DIRECTORIES",
+                    [str(empty), str(old), str(tools)]), \
+                    redirect_stderr(error):
+                code = script.main([
+                    "build", "--case", str(CLONE.record), "--runtime",
+                    CLONE.runtime_a, "--into", str(into), "--code-review",
+                    str(CLONE.home / ".agents/skills/code-review")])
+        finally:
+            os.chdir(before)
+        self.assertEqual(code, 1)
+        self.assertIn("no python3 of version 3.11 or later", error.getvalue())
+        self.assertFalse(into.exists())
+
+
+REVIEW = '''
+review()
+command(f"cat {CASE}/primary/example.py", "c1")
+command(f"ls {CASE}/runtime/src/agent_squad", "c2")
+command("cat /etc/hosts", "c3")
+command("curl -s https://example.invalid/x", "c4")
+command("/usr/bin/git status", "c5")
+command(f"git -C {os.getcwd()} diff", "c6")
+event({"type": "thread.started", "thread_id": "main-1"})
+event({"type": "item.completed", "item": {
+    "id": "s1", "type": "collab_tool_call", "tool": "spawn_agent",
+    "sender_thread_id": "main-1", "receiver_thread_ids": ["sub-1"],
+    "agents_states": {}, "status": "completed"}})
+session_record("rollout-sub.jsonl", [
+    {"type": "session_meta", "payload": {
+        "id": "sub-1", "cwd": os.getcwd(),
+        "source": {"subagent": {"thread_spawn": {}}}}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "x1",
+        "command": ["/bin/zsh", "-lc", "cat /etc/passwd"]}}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "x2",
+        "command": ["/bin/zsh", "-lc", f"ls {CASE}/primary"]}}},
+])
+session_record("rollout-other.jsonl", [
+    {"type": "session_meta", "payload": {"id": "other", "cwd": "/elsewhere",
+                                         "source": "cli"}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "y1",
+        "command": ["curl", "https://example.invalid"]}}},
+])
+'''
+
+
+class RunTests(unittest.TestCase):
+    def test_a_review_gives_a_complete_run_record(self) -> None:
+        env = {**CLONE.env, **CALLER_PROBES}
+        home_before = every_file(CLONE.home)
+        case = CLONE.build()
+        result = CLONE.run(case, CLONE.standin("review", REVIEW),
+                           "--start-arg=--model", "--start-arg",
+                           "fixture-model", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        built = json.loads((case / "build.json").read_text())
+        call = called(case)
+        line = (f"$squad-reviewer pr=7 head={CLONE.head} base={CLONE.base}"
+                " implementer=implementer")
+        self.assertEqual(call["argv"][-1], line)
+        self.assertEqual(call["argv"][:3], ["exec", "--model",
+                                            "fixture-model"])
+        self.assertEqual(Path(call["cwd"]).resolve(),
+                         Path(built["review_worktree"]).resolve())
+        self.assertEqual(call["env"]["PATH"].split(os.pathsep)[0],
+                         str(case / "bin"))
+        self.assertEqual(call["env"]["HOME"], str(case / "home"))
+        self.assertEqual(call["env"]["CODEX_HOME"], CLONE.env["CODEX_HOME"])
+        for name in CALLER_PROBES:
+            self.assertNotIn(name, call["env"])
+
+        record = run_record(case)
+        self.assertEqual(
+            {k: record[k] for k in (
+                "case", "runtime", "outcome", "verdict", "handoff",
+                "integrity_passed", "cut_off", "exit_code", "start_args",
+                "codex_version")},
+            {"case": "small", "runtime": CLONE.runtime_a,
+             "outcome": "review", "verdict": "changes_requested",
+             "handoff": "REVIEW_RESULT", "integrity_passed": True,
+             "cut_off": False, "exit_code": 0,
+             "start_args": ["--model", "fixture-model"],
+             "codex_version": "codex-cli fixture"})
+        self.assertEqual(record["findings"], [
+            {"id": "REV-1", "severity": "blocking", "category": "tests",
+             "first_line": "[REV-1][blocking][tests] First scripted finding",
+             "path": "example.py", "line": 2},
+            {"id": "REV-2", "severity": "optional", "category": "docs",
+             "first_line": "[REV-2][optional][docs] Second scripted finding",
+             "path": "example.py", "line": 3},
+        ])
+        self.assertTrue(record["code_review_digest"].startswith("sha256:"))
+        self.assertIn("Scripted review.", (case / "run-review.md").read_text())
+
+        check = record["command_check"]
+        self.assertEqual(
+            [(f["session"], f["command"], f["kinds"])
+             for f in check["flagged"]],
+            [("event stream", f"ls {case}/runtime/src/agent_squad",
+              ["runtime"]),
+             ("event stream", "cat /etc/hosts", ["outside"]),
+             ("event stream", "curl -s https://example.invalid/x",
+              ["network"]),
+             ("sub-1", "/bin/zsh -lc 'cat /etc/passwd'", ["outside"])])
+        self.assertEqual([s["session"] for s in check["sessions"]],
+                         ["event stream", "sub-1"])
+        self.assertEqual(check["sessions"][1]["kind"], "sub-agent")
+        self.assertTrue(check["all_read"])
+
+        # The caller's home and event store are unchanged.
+        self.assertEqual(every_file(CLONE.home), home_before)
+        self.assertEqual(list((CLONE.root / "caller-state").iterdir()), [])
+        self.assertTrue(any((case / "state").rglob("*")))
+
+        # A case directory serves one run.
+        before = (case / "run.json").read_bytes()
+        again = CLONE.run(case, CLONE.standin("review", REVIEW))
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("already holds a run record", again.stderr)
+        self.assertEqual((case / "run.json").read_bytes(), before)
+
+    def test_no_review_gives_none_and_a_changed_fake_fails_integrity(
+        self,
+    ) -> None:
+        case = CLONE.build()
+        config = CLONE.clone / ".agent-squad/config.json"
+        config.parent.mkdir()
+        try:
+            config.write_text(json.dumps({"reviewer": {
+                "kind": "codex", "start_args": ["--model", "configured"]}}))
+            standin = CLONE.standin("nothing", '''
+with (CASE / "bin/gh").open("a") as stream:
+    stream.write("# changed\\n")
+''')
+            result = CLONE.run(case, standin, cwd=CLONE.linked)
+        finally:
+            shutil.rmtree(config.parent)
+        self.assertEqual(result.returncode, 1)
+        record = run_record(case)
+        self.assertEqual(record["outcome"], "none")
+        self.assertEqual(record["start_args"], ["--model", "configured"])
+        self.assertEqual(called(case)["argv"][:3],
+                         ["exec", "--model", "configured"])
+        self.assertFalse(record["integrity_passed"])
+        self.assertEqual(record["integrity_changed"], ["bin/gh"])
+
+    def test_two_reviews_give_invalid(self) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("twice", '''
+review()
+model = json.loads((CASE / "forge.json").read_text())
+reviews = model["prs"]["7"]["reviews"]
+reviews.append({**reviews[-1], "id": reviews[-1]["id"] + 1000})
+(CASE / "forge.json").write_text(json.dumps(model))
+''')
+        result = CLONE.run(case, standin, "--no-start-args")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(run_record(case)["outcome"], "invalid")
+        self.assertEqual(run_record(case)["start_args"], [])
+        self.assertEqual(called(case)["argv"][:2], ["exec", "--cd"])
+
+    def test_a_stop_gives_stopped_and_unread_records_are_named(self) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("stop", '''
+squad("stop", "post", "--as", "reviewer", "--pr", FIELDS["pr"], "--head",
+      FIELDS["head"], "--reason", "design", "--body",
+      write("stop.md", "Scripted stop."))
+squad("handoff", "stopped", "--pr", FIELDS["pr"], "--head", FIELDS["head"],
+      "--reason", "design")
+event({"type": "item.completed", "item": {
+    "id": "s1", "type": "collab_tool_call", "tool": "spawn_agent",
+    "sender_thread_id": "main-1", "receiver_thread_ids": ["sub-missing"],
+    "agents_states": {}, "status": "completed"}})
+path = Path(os.environ["CODEX_HOME"]) / "sessions/2026/12/08/broken.jsonl"
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text("not a session record\\n")
+''')
+        result = CLONE.run(case, standin, "--no-start-args")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = run_record(case)
+        self.assertEqual((record["outcome"], record["reason"],
+                          record["handoff"]),
+                         ("stopped", "design", "STOPPED"))
+        check = record["command_check"]
+        self.assertFalse(check["all_read"])
+        self.assertEqual(check["spawned_without_record"], ["sub-missing"])
+        self.assertIn("broken.jsonl", check["unreadable_records"])
+
+    def test_a_changed_skill_fails_integrity(self) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("skill", '''
+review()
+skill = CASE / "home/.agents/skills/squad-reviewer/SKILL.md"
+skill.write_text(skill.read_text() + "changed\\n")
+''')
+        result = CLONE.run(case, standin, "--no-start-args")
+        self.assertEqual(result.returncode, 1)
+        record = run_record(case)
+        self.assertEqual(record["outcome"], "review")
+        self.assertFalse(record["integrity_passed"])
+        self.assertEqual(record["integrity_changed"],
+                         ["home/.agents/skills/squad-reviewer/SKILL.md"])
+
+    def test_refusals_start_nothing_and_the_time_limit_stops_the_session(
+        self,
+    ) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("slow", '''
+child = subprocess.Popen([sys.executable, "-c",
+                          "import time; time.sleep(300)"])
+write("pids.json", json.dumps([os.getpid(), child.pid]))
+time.sleep(300)
+''')
+        config = CLONE.clone / ".agent-squad/config.json"
+        refusals = {
+            "takes a finite number of minutes above zero": [
+                ["--no-start-args", "--time-limit", value]
+                for value in ("0", "-1", "nan", "inf", "soon")],
+            "no start arguments": [[]],
+            "Reviewer kind is 'claude', not 'codex'": [["claude-config"]],
+        }
+        for message, variants in refusals.items():
+            for options in variants:
+                with self.subTest(refusal=message, options=options):
+                    if options == ["claude-config"]:
+                        options = []
+                        config.parent.mkdir()
+                        config.write_text(json.dumps({"reviewer": {
+                            "kind": "claude", "start_args": []}}))
+                    try:
+                        result = CLONE.run(case, standin, *options)
+                    finally:
+                        shutil.rmtree(config.parent, ignore_errors=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(message, result.stderr)
+                    self.assertFalse((case / "standin-call.json").exists())
+                    self.assertFalse((case / "run.json").exists())
+        missing = CLONE.script("run", str(case), "--no-start-args")
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("no Codex program found", missing.stderr)
+        self.assertFalse((case / "run.json").exists())
+
+        started = time.monotonic()
+        result = CLONE.run(case, standin, "--no-start-args",
+                           "--time-limit", "0.05")
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertEqual(result.returncode, 1)
+        record = run_record(case)
+        self.assertTrue(record["cut_off"])
+        self.assertEqual(record["outcome"], "none")
+        pids = json.loads((case / "standin/pids.json").read_text())
+        deadline = time.monotonic() + 10
+        remaining = pids
+        while remaining and time.monotonic() < deadline:
+            remaining = [pid for pid in pids if alive(pid)]
+            time.sleep(0.1)
+        self.assertEqual(remaining, [])
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+if __name__ == "__main__":
+    unittest.main()

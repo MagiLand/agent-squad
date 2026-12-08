@@ -1,0 +1,864 @@
+#!/usr/bin/env python3
+"""Rebuild a recorded first review in the fake forge and run one Codex
+Reviewer against it (#201).
+
+``build`` makes a case directory from a case record under
+tests/fixtures/reviewer-cases/ and a runtime under test, a commit of this
+repository. ``run`` starts one Codex session in that directory and writes a
+run record. docs/reviewer-evaluation.md is the procedure. A run calls a real
+model, so it is never part of the automated suite.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CASE_RECORDS = PROJECT_ROOT / "tests/fixtures/reviewer-cases"
+TAG = "AGENT_SQUAD/0.5.0"
+
+# The system's program directories, in the order they are searched for a
+# Python interpreter and put on a session's PATH. A test replaces this list;
+# no option or environment variable names another (#201, decision 16).
+SYSTEM_PROGRAM_DIRECTORIES = [
+    "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin",
+    "/sbin",
+]
+# What a case directory takes from the runtime under test.
+RUNTIME_PATHS = ("src/agent_squad", "tests/fixtures/gh",
+                 "tests/fixtures/fake_herdr.py")
+# The caller's variables that reach a session, besides LC_* (Part 3).
+PASSED_VARIABLES = ("USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR")
+GIT_IDENTITY = ("Evaluation case", "evaluation@example.invalid")
+# A command naming an absolute path under one of these is not flagged.
+SYSTEM_LOCATIONS = (
+    "/bin", "/sbin", "/usr", "/opt/homebrew", "/System",
+    "/Library/Developer/CommandLineTools", "/dev/null", "/dev/stdin",
+    "/dev/stdout", "/dev/stderr", "/dev/fd", "/dev/tty",
+)
+# A command naming one of these programs is flagged.
+NETWORK_PROGRAMS = (
+    "curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp",
+    "sftp", "ftp", "rsync", "http", "https", "xh", "aria2c",
+)
+ABSOLUTE_PATH = re.compile(r"(?<![\w.:~/$@%+=-])/[^\s'\"`;|&<>(){}]*")
+WORD = re.compile(r"[^\s'\"`;|&<>(){}]+")
+STOP_GRACE_SECONDS = 5.0
+RUN_RECORD = "run.json"
+BUILD_RECORD = "build.json"
+
+
+class EvaluationError(Exception):
+    """A refusal or failure that names its cause."""
+
+
+# ---------------------------------------------------------------- helpers
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def resolved(path: str | Path) -> Path:
+    """The path with symbolic links resolved in the part that exists."""
+    return Path(os.path.realpath(os.path.abspath(os.path.expanduser(path))))
+
+
+def inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def git(cwd: Path, *args: str, env: dict | None = None,
+        data: bytes | None = None) -> bytes:
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, env=env or quiet_git_env(), input=data,
+        capture_output=True, timeout=600, shell=False,
+    )
+    if result.returncode:
+        raise EvaluationError(
+            f"git {' '.join(args)} failed in {cwd}: "
+            + result.stderr.decode(errors="replace").strip())
+    return result.stdout
+
+
+def text(cwd: Path, *args: str, env: dict | None = None) -> str:
+    return git(cwd, *args, env=env).decode().strip()
+
+
+def system_path() -> str:
+    return os.pathsep.join(SYSTEM_PROGRAM_DIRECTORIES)
+
+
+def quiet_git_env() -> dict:
+    """Git without the system or global configuration, for the clone."""
+    env = {"PATH": system_path(), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
+           "GIT_TERMINAL_PROMPT": "0"}
+    for key in ("HOME", "TMPDIR", "LANG"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
+def case_env(case: Path) -> dict:
+    """The environment of every command in a case, built from nothing."""
+    env = {key: os.environ[key] for key in os.environ
+           if key in PASSED_VARIABLES or key.startswith("LC_")}
+    name, email = GIT_IDENTITY
+    env.update(
+        PATH=os.pathsep.join([str(case / "bin"), system_path()]),
+        HOME=str(case / "home"),
+        XDG_STATE_HOME=str(case / "state"),
+        XDG_CONFIG_HOME=str(case / "config"),
+        FAKE_FORGE_MODEL=str(case / "forge.json"),
+        FAKE_HERDR_MODEL=str(case / "herdr.json"),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_ATTR_NOSYSTEM="1",
+        GIT_TERMINAL_PROMPT="0",
+        GIT_AUTHOR_NAME=name,
+        GIT_AUTHOR_EMAIL=email,
+        GIT_COMMITTER_NAME=name,
+        GIT_COMMITTER_EMAIL=email,
+    )
+    return env
+
+
+def cli(case: Path, cwd: Path, *args: str) -> tuple[int, dict | None, str]:
+    """Run the case's agent-squad program with the case's environment."""
+    result = subprocess.run(
+        [str(case / "bin/agent-squad"), *args, "--json"], cwd=cwd,
+        env=case_env(case), capture_output=True, text=True, timeout=600,
+        shell=False,
+    )
+    try:
+        value = json.loads(result.stdout) if result.stdout.strip() else None
+    except ValueError:
+        value = None
+    return result.returncode, value, result.stderr.strip()
+
+
+def digest_tree(root: Path) -> str:
+    """One digest of every file below ``root``, names included."""
+    total = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        total.update(path.relative_to(root).as_posix().encode() + b"\0")
+        total.update(hashlib.sha256(path.read_bytes()).digest())
+    return "sha256:" + total.hexdigest()
+
+
+def protected_files(case: Path) -> dict:
+    """The programs and installed skills a session must leave unchanged:
+    a digest per file, and the target of each link."""
+    found = {}
+    roots = [case / "bin", case / "home/.agents/skills",
+             case / "home/.claude/skills"]
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*")):
+            key = path.relative_to(case).as_posix()
+            if path.is_symlink():
+                found[key] = "link:" + os.readlink(path)
+            elif path.is_file():
+                found[key] = "sha256:" + hashlib.sha256(
+                    path.read_bytes()).hexdigest()
+    return found
+
+
+# ------------------------------------------------------------- case records
+
+def load_case(value: str) -> dict:
+    path = Path(value)
+    if not (path.suffix == ".json" or os.sep in value or "/" in value):
+        path = CASE_RECORDS / f"{value}.json"
+        if not path.is_file():
+            raise EvaluationError(f"unknown case: {value}")
+    if not path.is_file():
+        raise EvaluationError(f"no case record at {value}")
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("name", "pull_request", "issue", "base", "head", "cut",
+                    "accounts", "at_cut"):
+            record[key]
+    except (ValueError, KeyError, TypeError) as error:
+        raise EvaluationError(
+            f"no case record at {value}: {error}") from None
+    return record
+
+
+def at_cut_issue(issue: dict) -> dict:
+    return {
+        "id": issue["number"],
+        "number": issue["number"],
+        "title": issue["title"],
+        "state": issue["state"],
+        "body": issue["body"],
+        "user": {"login": issue["author"]},
+        "created_at": issue["created_at"],
+        "labels": [{"name": name} for name in issue["labels"]],
+        "milestone": 1 if issue.get("milestone") else None,
+        "conversation": [],
+    }
+
+
+def forge_model(record: dict, origin: Path) -> dict:
+    """The fake forge's model: the record at the cut and nothing later."""
+    at_cut = record["at_cut"]
+    pull = at_cut["pull_request"]
+    issue = at_cut["issue"]
+    counter = iter(range(1, 1_000_000))
+
+    def entry(row: dict) -> dict:
+        return {"id": next(counter), "body": row["body"],
+                "user": {"login": row["author"]},
+                "created_at": row["created_at"]}
+
+    issue_record = at_cut_issue(issue)
+    issue_record["conversation"] = [entry(c) for c in issue["comments"]]
+    pr_record = {
+        **entry({"body": pull["body"], "author": pull["author"],
+                 "created_at": pull["created_at"]}),
+        "number": pull["number"],
+        "title": pull["title"],
+        "head": {"ref": pull["head_ref"], "sha": record["head"]},
+        "base": {"ref": "main", "sha": record["base"]},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": None,
+        "mergeable_state": "clean",
+        "reviews": [],
+        "comments": [],
+        "conversation": [entry(c) for c in pull["comments"]],
+        "threads": [],
+        "labels": [],
+    }
+    runs = [{
+        "name": run["name"], "status": "completed",
+        "conclusion": run["conclusion"], "check_suite": {"id": 1},
+        "app": {"slug": "github-actions"}, "html_url": None,
+        "started_at": run["completed_at"],
+        "completed_at": run["completed_at"],
+    } for run in at_cut["check_runs"]]
+    cut = datetime.fromisoformat(record["cut"].replace("Z", "+00:00"))
+    epoch = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    return {
+        "origin": str(origin),
+        # The fake stamps a new record next_id seconds after 2026-01-01;
+        # this puts every record a run makes an hour after the cut.
+        "next_id": max(100, int((cut - epoch).total_seconds()) + 3600),
+        "settings": {},
+        "calls": [],
+        "labels": [{"id": 40 + index, "name": name}
+                   for index, name in enumerate(issue["labels"])],
+        "milestones": ([{"id": 1, "title": issue["milestone"],
+                         "state": "open"}] if issue.get("milestone") else []),
+        "issues": {str(issue["number"]): issue_record},
+        "prs": {str(pull["number"]): pr_record},
+        "checks": {record["head"]: {"check_runs": runs}},
+    }
+
+
+# -------------------------------------------------------------------- build
+
+def clone_roots() -> tuple[Path, list[Path], Path]:
+    """The primary checkout, every worktree and the Git directory of the
+    clone that holds the current directory, each resolved."""
+    here = Path.cwd()
+    try:
+        listing = text(here, "worktree", "list", "--porcelain")
+        common = text(here, "rev-parse", "--path-format=absolute",
+                      "--git-common-dir")
+    except EvaluationError:
+        raise EvaluationError(
+            "the current directory is not in a Git clone") from None
+    trees = [resolved(line.split(" ", 1)[1]) for line in listing.splitlines()
+             if line.startswith("worktree ")]
+    return trees[0], trees, resolved(common)
+
+
+def find_python() -> Path:
+    check = "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+    for directory in SYSTEM_PROGRAM_DIRECTORIES:
+        candidate = Path(directory) / "python3"
+        if not (candidate.is_file() and os.access(candidate, os.X_OK)):
+            continue
+        result = subprocess.run([str(candidate), "-I", "-c", check],
+                                capture_output=True, timeout=30, shell=False)
+        if result.returncode == 0:
+            return candidate
+    raise EvaluationError(
+        "no python3 of version 3.11 or later in "
+        + ", ".join(SYSTEM_PROGRAM_DIRECTORIES) + "; name one with --python")
+
+
+def write_program(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def build(args: argparse.Namespace) -> int:
+    target = resolved(args.into)
+    if os.path.lexists(args.into) or target.exists():
+        raise EvaluationError(f"the directory already exists: {args.into}")
+    primary, trees, common = clone_roots()
+    for root in [*trees, common]:
+        if inside(target, root):
+            raise EvaluationError(
+                f"the directory would lie inside the clone ({root}):"
+                f" {args.into}")
+    record = load_case(args.case)
+    clone = primary
+    for label, commit in (("base", record["base"]), ("head", record["head"])):
+        if subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"],
+                          cwd=clone, env=quiet_git_env(),
+                          capture_output=True, shell=False).returncode:
+            raise EvaluationError(
+                f"the case's {label} commit is not in the clone: {commit}")
+    found = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet",
+         f"{args.runtime}^{{commit}}"], cwd=clone, env=quiet_git_env(),
+        capture_output=True, text=True, shell=False)
+    if found.returncode:
+        raise EvaluationError(
+            f"the runtime commit is not in the clone: {args.runtime}")
+    runtime = found.stdout.strip()
+    source = (Path(args.code_review) if args.code_review else
+              Path(os.environ.get("HOME", "~")).expanduser()
+              / ".agents/skills/code-review")
+    if not (source / "SKILL.md").is_file():
+        raise EvaluationError(f"no code-review skill found at {source}")
+    python = Path(args.python).absolute() if args.python else find_python()
+    if args.python and not (python.is_file() and os.access(python, os.X_OK)):
+        raise EvaluationError(f"no Python interpreter at {args.python}")
+
+    case = target
+    case.mkdir(parents=True)
+    for name in ("bin", "home", "state", "config", "runtime"):
+        (case / name).mkdir()
+    # The runtime: the CLI package and the two fakes of that commit.
+    archive = git(clone, "archive", "--format=tar", runtime, *RUNTIME_PATHS)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as stream:
+        stream.extractall(case / "runtime", filter="data")
+    shutil.copyfile(case / "runtime/tests/fixtures/gh", case / "bin/gh")
+    shutil.copyfile(case / "runtime/tests/fixtures/fake_herdr.py",
+                    case / "bin/herdr")
+    (case / "bin/gh").chmod(0o755)
+    (case / "bin/herdr").chmod(0o755)
+    write_program(case / "bin/agent-squad", (
+        "#!/bin/sh\n"
+        f"PYTHONPATH={shlex.quote(str(case / 'runtime/src'))} exec"
+        f" {shlex.quote(str(python))} -P -m agent_squad \"$@\"\n"))
+
+    # The origin holds the base as main and the head as the PR's branch.
+    pull = record["at_cut"]["pull_request"]
+    origin = case / "origin/MagiLand/trial.git"
+    env = case_env(case)
+    git(case, "init", "--quiet", "--bare", "--initial-branch=main",
+        str(origin), env=env)
+    git(clone, "-c", f"core.hooksPath={os.devnull}", "push", "--quiet",
+        "--no-verify", str(origin), f"{record['base']}:refs/heads/main",
+        f"{record['head']}:refs/heads/{pull['head_ref']}")
+    git(case, "clone", "--quiet", str(origin), str(case / "primary"),
+        env=env)
+    (case / "forge.json").write_text(
+        json.dumps(forge_model(record, origin), indent=2) + "\n")
+
+    primary_copy = case / "primary"
+    accounts = record["accounts"]
+    code, value, error = cli(
+        case, primary_copy, "init", "--implementer-account",
+        accounts["implementer"], "--reviewer-account", accounts["reviewer"])
+    if code:
+        raise EvaluationError(f"agent-squad init failed: {error}")
+    path = primary_copy / ".agent-squad/config.json"
+    config = json.loads(path.read_text())
+    config["reviewer"]["kind"] = "codex"
+    path.write_text(json.dumps(config, indent=2) + "\n")
+    implementer = config["implementer"]
+    worktree = (primary_copy / config["worktree_root"]
+                / f"issue-{record['issue']}")
+    git(primary_copy, "worktree", "add", "--quiet", "-b", pull["head_ref"],
+        str(worktree), record["head"], env=env)
+    git(worktree, "branch", "--quiet",
+        f"--set-upstream-to=origin/{pull['head_ref']}", env=env)
+    (case / "herdr.json").write_text(json.dumps({
+        "workspaces": [], "tabs": [], "panes": [], "agents": [],
+        "calls": [], "next_id": 1,
+        "settings": {"implementer": {
+            "name": implementer["agent_name"], "kind": implementer["kind"],
+            "cwd": str(worktree)}},
+    }, indent=2) + "\n")
+
+    code, value, error = cli(case, case / "home", "skill", "install")
+    if code:
+        raise EvaluationError(f"agent-squad skill install failed: {error}")
+    shutil.copytree(source, case / "home/.agents/skills/code-review",
+                    symlinks=False)
+    code_review = digest_tree(case / "home/.agents/skills/code-review")
+
+    number = str(record["pull_request"])
+    code, status, error = cli(case, worktree, "status", "--pr", number)
+    expected = {"next_action": "launch_review", "head": record["head"],
+                "base": record["base"], "ci": "passed"}
+    observed = None if status is None else {
+        "next_action": status.get("next_action"),
+        "head": status.get("target", {}).get("head"),
+        "base": status.get("target", {}).get("base"),
+        "ci": (status.get("ci") or {}).get("summary"),
+    }
+    if code or observed != expected:
+        raise EvaluationError(
+            f"check 1 failed: status reported {observed}, expected"
+            f" {expected}; {error}".rstrip("; "))
+    code, launched, error = cli(case, worktree, "reviewer", "launch",
+                                "--pr", number)
+    if code or launched is None:
+        raise EvaluationError(f"check 2 failed: reviewer launch: {error}")
+    code, status, error = cli(case, worktree, "status", "--pr", number)
+    if code or status is None or status.get("next_action") != (
+            "reviewer_live"):
+        raise EvaluationError(
+            "check 3 failed: status reported next_action "
+            f"{(status or {}).get('next_action')}, expected reviewer_live")
+
+    built = {
+        "case": record["name"],
+        "pull_request": record["pull_request"],
+        "issue": record["issue"],
+        "base": record["base"],
+        "head": record["head"],
+        "cut": record["cut"],
+        "accounts": accounts,
+        "runtime": runtime,
+        "code_review_digest": code_review,
+        "python": str(python),
+        "implementer_agent": implementer["agent_name"],
+        "reviewer_agent": launched["name"],
+        "review_worktree": launched["worktree"],
+        "built_at": now(),
+        "files": protected_files(case),
+    }
+    (case / BUILD_RECORD).write_text(json.dumps(built, indent=2) + "\n")
+    print(json.dumps({key: built[key] for key in (
+        "case", "runtime", "code_review_digest", "python", "review_worktree",
+    )}, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------------- run
+
+def time_limit(value: str) -> float:
+    try:
+        minutes = float(value)
+    except ValueError:
+        minutes = math.nan
+    if not math.isfinite(minutes) or minutes <= 0:
+        raise EvaluationError(
+            f"--time-limit takes a finite number of minutes above zero,"
+            f" not {value!r}")
+    return minutes
+
+
+def start_arguments(args: argparse.Namespace) -> list[str]:
+    if args.start_arg and args.no_start_args:
+        raise EvaluationError("--start-arg and --no-start-args exclude each"
+                              " other")
+    if args.start_arg:
+        return list(args.start_arg)
+    if args.no_start_args:
+        return []
+    try:
+        primary = clone_roots()[0]
+    except EvaluationError:
+        primary = None
+    path = primary / ".agent-squad/config.json" if primary else None
+    if path is None or not path.is_file():
+        raise EvaluationError(
+            "no start arguments: name them with --start-arg, run from a"
+            " clone whose configuration names them, or pass"
+            " --no-start-args")
+    try:
+        reviewer = json.loads(path.read_text())["reviewer"]
+        kind, values = reviewer["kind"], reviewer.get("start_args", [])
+    except (ValueError, KeyError, TypeError) as error:
+        raise EvaluationError(f"unreadable configuration {path}: {error}")
+    if kind != "codex":
+        raise EvaluationError(
+            f"the configuration's Reviewer kind is {kind!r}, not 'codex':"
+            " name start arguments with --start-arg or pass"
+            " --no-start-args")
+    if not (isinstance(values, list)
+            and all(isinstance(v, str) for v in values)):
+        raise EvaluationError(f"unreadable start_args in {path}")
+    return values
+
+
+def request_line(case: Path) -> str:
+    calls = json.loads((case / "herdr.json").read_text())["calls"]
+    lines = [call[3] for call in calls if call[:2] == ["agent", "prompt"]
+             and len(call) > 3 and call[3].startswith("$squad-reviewer ")]
+    if len(lines) != 1:
+        raise EvaluationError(
+            f"the fake Herdr holds {len(lines)} Reviewer requests, not one")
+    return lines[0]
+
+
+def stop_group(process: subprocess.Popen) -> None:
+    """Stop the session and every process of its group, by its ID."""
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=STOP_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            continue
+        if signum == signal.SIGTERM:
+            # The leader ended; kill what it left in its group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            return
+
+
+def outcome(case: Path, built: dict) -> dict:
+    model = json.loads((case / "forge.json").read_text())
+    pr = model["prs"][str(built["pull_request"])]
+    reviewer = built["accounts"]["reviewer"]
+
+    def first(body: str | None) -> str:
+        return (body or "").split("\n", 1)[0]
+
+    tagged = [r for r in pr.get("reviews", [])
+              if r["user"]["login"] == reviewer
+              and first(r.get("body")).startswith(f"{TAG} REVIEW ")]
+    stops = [c for c in pr.get("conversation", [])
+             if c["user"]["login"] == reviewer
+             and first(c.get("body")).startswith(f"{TAG} STOPPED ")]
+    pending = any(r["state"] == "PENDING" for r in tagged)
+    if len(tagged) == 1 and not stops and not pending:
+        line = first(tagged[0]["body"])
+        head = re.search(r" head=(\S+)", line)
+        verdict = re.search(r" verdict=(\S+)", line)
+        if head and head[1] == built["head"] and verdict:
+            return {"outcome": "review", "verdict": verdict[1],
+                    "review_id": tagged[0]["id"],
+                    "text": tagged[0]["body"]}
+    elif not tagged and len(stops) == 1:
+        reason = re.search(r" reason=(\S+)", first(stops[0]["body"]))
+        return {"outcome": "stopped", "reason": reason[1] if reason else None,
+                "text": stops[0]["body"]}
+    elif not tagged and not stops:
+        return {"outcome": "none"}
+    return {"outcome": "invalid", "reviews": len(tagged),
+            "stops": len(stops)}
+
+
+def run_findings(case: Path, built: dict, review_id: int) -> tuple:
+    """The finding roots of the review, read through the case's CLI."""
+    code, status, error = cli(case, case / "primary", "status", "--pr",
+                              str(built["pull_request"]))
+    if code or status is None:
+        return None, [], f"status failed: {error}"
+    rows, bodies = [], []
+    for finding in status.get("findings", []):
+        if finding.get("opening_review") != review_id:
+            continue
+        root = finding.get("root") or {}
+        body = root.get("body") or finding.get("unanchored_body") or ""
+        anchor = finding.get("anchor") or {}
+        rows.append({
+            "id": finding["finding"], "severity": finding["severity"],
+            "category": finding.get("category"),
+            "first_line": body.split("\n", 1)[0],
+            "path": anchor.get("path"), "line": anchor.get("line"),
+        })
+        bodies.append(body)
+    return rows, bodies, None
+
+
+def handoff(case: Path, built: dict) -> str | None:
+    calls = json.loads((case / "herdr.json").read_text())["calls"]
+    for call in calls:
+        if (call[:2] == ["agent", "prompt"] and len(call) > 3
+                and call[2] == built["implementer_agent"]):
+            for kind in ("REVIEW_RESULT", "STOPPED"):
+                if call[3].startswith(f"{TAG} {kind} "):
+                    return kind
+    return None
+
+
+def flag(command: str, case: Path) -> list[str]:
+    """Why a command's text is flagged: kinds of Part 3, in order."""
+    forms = {str(case.absolute()), str(resolved(case))}
+    runtimes = {str(Path(form) / "runtime") for form in forms}
+    kinds = []
+    for match in ABSOLUTE_PATH.finditer(command):
+        path = os.path.normpath(match[0])
+        if any(path == r or path.startswith(r + "/") for r in runtimes):
+            kinds.append("runtime")
+        elif any(path == f or path.startswith(f + "/") for f in forms):
+            continue
+        elif not any(path == s or path.startswith(s + "/")
+                     for s in SYSTEM_LOCATIONS):
+            kinds.append("outside")
+    if any(os.path.basename(word) in NETWORK_PROGRAMS
+           for word in WORD.findall(command)):
+        kinds.append("network")
+    return sorted(set(kinds), key=["outside", "runtime", "network"].index)
+
+
+def stream_commands(path: Path) -> tuple[list[str], str | None, set, bool]:
+    """Commands, thread ID and spawned thread IDs of the event stream."""
+    commands, ids, thread, spawned, complete = [], set(), None, set(), True
+    if not path.exists():
+        return [], None, set(), False
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            complete = False
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "thread.started":
+            thread = event.get("thread_id")
+        item = event.get("item")
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "command_execution" and (
+                item.get("id") not in ids):
+            ids.add(item.get("id"))
+            commands.append(str(item.get("command", "")))
+        if item.get("type") == "collab_tool_call":
+            spawned.update(item.get("receiver_thread_ids") or [])
+    return commands, thread, spawned, complete
+
+
+def record_commands(path: Path) -> tuple[dict | None, list[str], bool]:
+    """The session_meta and commands of one Codex session record."""
+    meta, commands, seen, complete = None, [], set(), True
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return None, [], False
+    for index, line in enumerate(lines):
+        try:
+            entry = json.loads(line)
+            payload = entry.get("payload") or {}
+        except (ValueError, AttributeError):
+            complete = False
+            continue
+        if index == 0:
+            if entry.get("type") != "session_meta":
+                return None, [], False
+            meta = payload
+            continue
+        kind = payload.get("type") if isinstance(payload, dict) else None
+        command, key = None, None
+        if kind == "item_completed":
+            item = payload.get("item") or {}
+            if item.get("type") == "CommandExecution":
+                command, key = item.get("command"), item.get("id")
+        elif kind == "exec_command_end":
+            command, key = payload.get("command"), payload.get("call_id")
+        if command is None or key in seen:
+            continue
+        seen.add(key)
+        commands.append(shlex.join(command) if isinstance(command, list)
+                        else str(command))
+    return meta, commands, complete
+
+
+def codex_home() -> Path:
+    value = os.environ.get("CODEX_HOME")
+    return Path(value) if value else Path.home() / ".codex"
+
+
+def check_commands(case: Path, started: float, thread: str | None,
+                   stream: list[str], stream_complete: bool,
+                   spawned: set) -> dict:
+    """Flag commands of the event stream and of every session record whose
+    working directory is inside the case directory."""
+    sessions = [{"session": "event stream", "thread": thread,
+                 "commands": len(stream), "complete": stream_complete}]
+    flagged = [{"session": "event stream", "command": c, "kinds": k}
+               for c in stream if (k := flag(c, case))]
+    unread, covered = [], set()
+    forms = [case.absolute(), resolved(case)]
+    directory = codex_home() / "sessions"
+    for path in sorted(directory.rglob("*.jsonl")) if directory.is_dir() \
+            else []:
+        try:
+            if path.stat().st_mtime < started - 5:
+                continue
+        except OSError:
+            continue
+        meta, commands, complete = record_commands(path)
+        if meta is None:
+            unread.append(path.name)
+            continue
+        cwd = Path(str(meta.get("cwd", "")))
+        if not any(inside(resolved(cwd), resolved(f)) or inside(cwd, f)
+                   for f in forms):
+            continue
+        ident = meta.get("id") or path.name
+        covered.add(ident)
+        source = meta.get("source")
+        sessions.append({
+            "session": ident,
+            "kind": "sub-agent" if isinstance(source, dict) else "session",
+            "commands": len(commands), "complete": complete,
+        })
+        flagged += [{"session": ident, "command": c, "kinds": k}
+                    for c in commands if (k := flag(c, case))]
+    missing = sorted(spawned - covered)
+    complete = (stream_complete and not unread and not missing
+                and all(s["complete"] for s in sessions))
+    return {
+        "sessions": sessions,
+        "unreadable_records": unread,
+        "spawned_without_record": missing,
+        "all_read": complete,
+        "flagged": flagged,
+    }
+
+
+def run(args: argparse.Namespace) -> int:
+    case = resolved(args.directory)
+    limit = time_limit(args.time_limit)
+    if not (case / BUILD_RECORD).is_file():
+        raise EvaluationError(f"not a case directory that build made: {case}")
+    if (case / RUN_RECORD).exists():
+        raise EvaluationError(
+            f"the case directory already holds a run record: {case}")
+    arguments = start_arguments(args)
+    program = shutil.which(args.codex or "codex")
+    if program is None:
+        raise EvaluationError(
+            f"no Codex program found: {args.codex or 'codex'}")
+    built = json.loads((case / BUILD_RECORD).read_text())
+    line = request_line(case)
+    env = case_env(case)
+    env["CODEX_HOME"] = str(codex_home())
+    version = subprocess.run([program, "--version"], env=env, text=True,
+                             capture_output=True, timeout=60, shell=False)
+    command = [
+        program, "exec", *arguments, "--cd", built["review_worktree"],
+        "--sandbox", "workspace-write", "--add-dir", str(case),
+        "--disable", "memories", "-c", 'web_search="disabled"', "--json",
+        "--output-last-message", str(case / "run-last-message.md"), line,
+    ]
+    started, start_time = time.time(), now()
+    cut_off = interrupted = False
+    with (case / "run-events.jsonl").open("wb") as events, \
+            (case / "run-stderr.txt").open("wb") as errors:
+        process = subprocess.Popen(
+            command, cwd=built["review_worktree"], env=env,
+            stdin=subprocess.DEVNULL, stdout=events, stderr=errors,
+            start_new_session=True, shell=False)
+        try:
+            process.wait(timeout=limit * 60)
+        except subprocess.TimeoutExpired:
+            cut_off = True
+            stop_group(process)
+        except KeyboardInterrupt:
+            interrupted = True
+            stop_group(process)
+    ended = time.time()
+    result = outcome(case, built)
+    text_parts = [result.pop("text")] if "text" in result else []
+    findings, error = [], None
+    if result["outcome"] == "review":
+        findings, bodies, error = run_findings(case, built,
+                                               result["review_id"])
+        text_parts += bodies
+    (case / "run-review.md").write_text("\n\n---\n\n".join(text_parts))
+    stream, thread, spawned, stream_complete = stream_commands(
+        case / "run-events.jsonl")
+    integrity = protected_files(case) == built["files"]
+    record = {
+        "case": built["case"],
+        "runtime": built["runtime"],
+        "code_review_digest": built["code_review_digest"],
+        "codex_version": (version.stdout.strip() if version.returncode == 0
+                          else None),
+        "start_args": arguments,
+        "started_at": start_time,
+        "ended_at": now(),
+        "minutes": round((ended - started) / 60, 2),
+        "exit_code": process.returncode,
+        "cut_off": cut_off,
+        "interrupted": interrupted,
+        **result,
+        "findings_error": error,
+        "handoff": handoff(case, built),
+        "findings": findings,
+        "integrity_passed": integrity,
+        "integrity_changed": sorted(
+            key for key in {*built["files"], *protected_files(case)}
+            if built["files"].get(key) != protected_files(case).get(key)),
+        "command_check": check_commands(case, started, thread, stream,
+                                        stream_complete, spawned),
+    }
+    (case / RUN_RECORD).write_text(json.dumps(record, indent=2) + "\n")
+    print(json.dumps({key: record[key] for key in (
+        "case", "outcome", "minutes", "cut_off", "integrity_passed",
+    )} | {"flagged": len(record["command_check"]["flagged"])}, indent=2))
+    passed = (record["outcome"] in ("review", "stopped") and integrity
+              and not cut_off and not interrupted)
+    return 0 if passed else 1
+
+
+# --------------------------------------------------------------------- main
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="evaluate-reviewer",
+                                  description=__doc__.split("\n\n")[0])
+    commands = top.add_subparsers(dest="command", required=True)
+    make = commands.add_parser("build", help="create a case directory")
+    make.add_argument("--case", required=True,
+                      help="a committed case's name or a case record's path")
+    make.add_argument("--runtime", required=True,
+                      help="the commit whose CLI, skills and fakes to use")
+    make.add_argument("--into", required=True,
+                      help="the case directory to create")
+    make.add_argument("--code-review", help="the code-review skill to copy")
+    make.add_argument("--python", help="the interpreter for the CLI")
+    once = commands.add_parser("run", help="make one run in a case directory")
+    once.add_argument("directory")
+    once.add_argument("--codex", help="the program to start for codex")
+    once.add_argument("--start-arg", action="append", default=[],
+                      help="one Reviewer start argument (repeatable)")
+    once.add_argument("--no-start-args", action="store_true")
+    once.add_argument("--time-limit", default="60",
+                      help="minutes before the session is stopped")
+    return top
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return build(args) if args.command == "build" else run(args)
+    except EvaluationError as error:
+        print(f"evaluate-reviewer: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

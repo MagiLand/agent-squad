@@ -12,7 +12,8 @@
     "tests/integration/test_forge_failures.py",
     "tests/integration/test_anchor_validation.py",
     "tests/integration/test_stranded_drafts.py",
-    "tests/integration/test_closing_pass.py"
+    "tests/integration/test_closing_pass.py",
+    "tests/integration/test_evaluate_reviewer.py"
   ],
   "forge-commands": [
     "tests/integration/test_forge_commands.py",
@@ -52,7 +53,8 @@
     "tests/integration/test_init_doctor.py",
     "tests/unit/test_forgejo.py",
     "tests/integration/test_path_check.py",
-    "tests/unit/test_repository_rules.py"
+    "tests/unit/test_repository_rules.py",
+    "tests/unit/test_reviewer_cases.py"
   ],
   "main-only": [
     "tests/integration/test_source_export.py",
