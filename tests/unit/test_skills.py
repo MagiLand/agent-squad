@@ -286,9 +286,11 @@ class ForgeWordingSkillTests(unittest.TestCase):
     def test_forge_neutral_wording_is_packaged(self) -> None:
         implementer = flat(packaged_skill("squad-implementer").decode())
         reviewer = flat(packaged_skill("squad-reviewer").decode())
-        # GitHub is named only where the `gh` reads are allowed (#172).
-        for skill in (implementer, reviewer):
-            self.assertEqual(skill.count("GitHub"), 1)
+        # GitHub is named only where the `gh` reads are allowed (#172), and
+        # in the Implementer's two examples of where GitHub records why a
+        # job failed or who cancelled it (#203).
+        for skill, count in ((implementer, 3), (reviewer, 1)):
+            self.assertEqual(skill.count("GitHub"), count)
             self.assertIn(
                 "then, on a GitHub repository only, a read-only `gh` command "
                 "for what neither of them answers.", skill)
@@ -499,9 +501,10 @@ class CiResultSkillTests(unittest.TestCase):
             "current head. When the fix lies within the Task, fix it, "
             "validate, commit, push, update the report, and start this "
             "section again for the new head; never launch a "
-            "Reviewer for the failed head. When the fix lies outside the "
-            "Task, or the change did not cause the failure, report the failed "
-            "check to the Developer and wait.",
+            "Reviewer for the failed head. When the change did not cause the "
+            "failure, rerun the failed checks when the rules below allow it. "
+            "When they do not, or when the fix lies outside the Task, report "
+            "the failed check to the Developer and wait.",
             "`none` after the wait, or `unavailable`: report it, with any "
             "`reason`, to the Developer and wait.",
         ):
@@ -607,6 +610,91 @@ class CiResultSkillTests(unittest.TestCase):
         self.assertIn("`agent-squad pr checks --pr <N> [--wait <seconds>] "
                       "--json`", self.reviewer.split("## 1.", 1)[0])
 
+    def test_implementer_reruns_only_under_the_eight_rules(self) -> None:
+        # #203: the rules sit in section 3, and the three failed cases,
+        # before a review, before a merge, and after it, refer to them.
+        launch = section(self.implementer, "## 3. Request review", "## 4.")
+        rules = section(launch, "### Rerunning failed checks",
+                        "Run `agent-squad reviewer launch")
+        for rule in (
+            "A failed check that the change did not cause may be run again "
+            "without asking the Developer, under these rules.",
+            "1. Read why each failed check failed, with `agent-squad pr "
+            "checks --pr <PR> --failed-logs --json`, adding `--merge-commit` "
+            "after a merge.",
+            "2. `agent-squad pr rerun` restarts every failed job at the "
+            "commit. So rerun only when rules 3 to 5 allow it for every one "
+            "of them. Otherwise do not rerun at all.",
+            "3. The evidence must show that the change did not cause the "
+            "failure.",
+            "This evidence does not decide that you act: that a check failed "
+            "comes from `pr checks`, which is loop state.",
+            "4. Never rerun a job when the forge's record or the Developer "
+            "says that a person cancelled it.",
+            "Rerun only when the workflow shows, for each of those jobs that "
+            "had already started, that it publishes, releases, and deploys "
+            "nothing and sends nothing outside the repository. A job that "
+            "never started may be run again.",
+            "6. Rerun only with `agent-squad pr rerun --as implementer --pr "
+            "<PR> --wait 300 --json`, adding `--merge-commit` after a merge, "
+            "and give the shell command a timeout longer than the wait. "
+            "Never rerun with `gh` or in any other way.",
+            "While its error begins `error: not yet:`, run it again. After "
+            "six such errors in a row, stop:",
+            "When the error says that the forge accepted the reruns and that "
+            "they are not visible yet, launch no Reviewer and do not merge: "
+            "report it to the Developer and wait.",
+            "When the error is a forge failure, follow section 12.",
+            "On any other error, which includes the limit of three, read the "
+            "checks again with `pr checks`.",
+            "7. After a rerun, wait for the checks again with `pr checks "
+            "--wait` and act on the new summary.",
+            "8. Record every rerun. While the PR is open, add a line under "
+            "`Validation performed` in the report with `pr report`, before "
+            "the next `reviewer launch` or `pr merge`: the commit, the checks "
+            "that failed, why a rerun was allowed, and the result. After a "
+            "merge, name every rerun and its result in the final report.",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, rules)
+        finishing = section(self.implementer, "## 8. Approval", "## 9.")
+        self.assertIn(
+            "When the change did not cause the failure, rerun the failed "
+            "checks when the rules of section 3 allow it, and otherwise "
+            "report it.", finishing)
+        self.assertIn("every rerun and its result (section 3)", finishing)
+        # `gh` stays read-only in both skills.
+        for skill in (self.implementer, self.reviewer):
+            self.assertIn("Never rerun, cancel, or start a workflow", skill)
+        self.assertNotIn("pr rerun", self.reviewer)
+
+    def test_documents_record_the_rerun(self) -> None:
+        spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        for destination in ("§4.2", "§7.10", "§10.1", "§10.2", "§11.0",
+                            "§11.1", "§11.3", "§11.4", "§12.2", "§14",
+                            "§16.1", "§16.2", "§19", "§20"):
+            with self.subTest(destination=destination):
+                rows = [line for line in spec_raw.splitlines()
+                        if line.startswith(f"| [{destination}](")]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0].split(" | ")[-1].endswith(
+                    "[#203](https://github.com/MagiLand/agent-squad/issues/"
+                    "203) |"))
+        spec = flat(spec_raw)
+        history = section(spec, "## 20. Decision History", "# Appendix A")
+        entry = section(
+            history, "**Failed CI jobs rerun by the Implementer in "
+            "v0.10.0.**", "\0")
+        for part in ("(5) The Reviewer never reruns",
+                     "(9) One command reruns every failed job at the commit",
+                     "under item 3 of the review-before-merge rule"):
+            with self.subTest(part=part):
+                self.assertIn(part, entry)
+        glossary = flat((PROJECT_ROOT / "GLOSSARY.md").read_text())
+        self.assertIn(
+            "**Rerun**: A request that makes the forge run failed jobs again "
+            "at the same commit, without a new push.", glossary)
+
     def test_implementer_reads_the_push_run_through_the_cli(self) -> None:
         finishing = section(self.implementer, "## 8. Approval", "## 9.")
         for rule in (
@@ -616,8 +704,10 @@ class CiResultSkillTests(unittest.TestCase):
             "--json`, giving the shell command a timeout longer than the "
             "wait, and repeat it while `summary` is `pending`.",
             "`passed`: report it.",
-            "`failed`: name the failed checks and ask the Developer to "
-            "choose a fix or a revert; change nothing else.",
+            "`failed`: when the rules of section 3 allow a rerun at the "
+            "merge commit, rerun the failed checks and act on the new "
+            "summary. Otherwise name the failed checks and ask the Developer "
+            "to choose a fix or a revert; change nothing else.",
             "`none` after the wait, or `unavailable`: report that limitation "
             "explicitly, with any `reason`.",
             "the push run's result from that read (the merge commit, the "
@@ -1490,7 +1580,16 @@ class ForgeFailureSkillTests(unittest.TestCase):
             ("implementer", self.implementer, (
                 "A command that writes, such as `pr report`, `thread reply`,"
                 " `thread open`, `decision post`, `issue comment`, `issue"
-                " label`, or `pr merge`:",
+                " label`, `pr rerun`, or `pr merge`:",
+                # A rerun's landing shows in the checks (#203).
+                "For `pr rerun`, the read of step 1 is `pr checks`: wait half"
+                " a minute and read `agent-squad pr checks --pr <PR> --json`,"
+                " adding `--merge-commit` after a merge. When `summary` is no"
+                " longer `failed`, the rerun started: carry on with rule 7 of"
+                " section 3. When it is still `failed`, run the same command"
+                " once more; the forge keeps the count, so a repeated command"
+                " cannot exceed the limit. If that second run fails as well,"
+                " stop and report, as in step 4.",
                 "to the Developer in this conversation, and wait.",
                 "`pr create` and `issue create` have no number to re-read, and"
                 " they check for their own earlier write, so skip step 1 and"
@@ -2385,18 +2484,18 @@ class FollowUpTitleSkillTests(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             return re.sub(r"\]\([^)]*\)", "]", lines[0].split(" | ")[-1])
         for destination, tail in (
-                ("§4.2", "[#144], [#207] |"),
+                ("§4.2", "[#144], [#207], [#203] |"),
                 ("§7.5", "[#197], [#205] |"),
-                ("§12.2", "[#197], [#205], [#207] |"),
+                ("§12.2", "[#197], [#205], [#207], [#203] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
-                ("§20", "[#197], [#205], [#200], [#202], [#207] |")):
+                ("§20", "[#197], [#205], [#200], [#202], [#207], [#203] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
                           "# Appendix A")
         entry = section(
             history, "**The follow-up issue of a PR found by its title in "
-            "v0.10.0.**", "\0")
+            "v0.10.0.**", "**Failed CI jobs rerun by the Implementer")
         for part in (
                 "Finding REV-6 of pull request #206",
                 "is titled exactly `Follow-ups from PR #<PR>`",

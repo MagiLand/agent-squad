@@ -19,6 +19,10 @@ to do next; where it disagrees with loop state, loop state governs and the
 disagreement is reported.
 _Avoid_: forge data, forge state
 
+**Rerun**:
+A request that makes the forge run failed jobs again at the same commit, without a new push. The Implementer sends one only when the evidence shows that the change did not cause the failure.
+_Avoid_: retry, re-trigger
+
 **Closing pass**:
 A review pass that verifies the fixes and reviews only the changes since the previous reviewed head, by the Developer's recorded choice at a budget stop.
 _Avoid_: narrow pass, fix-only review, final pass

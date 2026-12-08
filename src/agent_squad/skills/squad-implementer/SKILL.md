@@ -242,13 +242,67 @@ Then act on `summary`:
   otherwise start this section again for the current head. When the fix lies
   within the Task, fix it, validate, commit, push, update the report, and
   start this section again for the new head; never launch a Reviewer for the failed head. When
-  the fix lies outside the Task, or the change did not cause the failure,
-  report the failed check to the Developer and wait.
+  the change did not cause the failure, rerun the failed checks when the
+  rules below allow it. When they do not, or when the fix lies outside the
+  Task, report the failed check to the Developer and wait.
 - `none` after the wait, or `unavailable`: report it, with any `reason`, to
   the Developer and wait.
 
 If `head_changed` is true, re-read `status` and start again for the current
 head. The CLI does not enforce these results; following them is your duty.
+
+### Rerunning failed checks
+
+A failed check that the change did not cause may be run again without
+asking the Developer, under these rules.
+
+1. Read why each failed check failed, with `agent-squad pr checks --pr <PR>
+   --failed-logs --json`, adding `--merge-commit` after a merge. For a check
+   without a log, read the forge's own record of its job as forge evidence,
+   for example a GitHub check run's annotations.
+2. `agent-squad pr rerun` restarts every failed job at the commit. So rerun
+   only when rules 3 to 5 allow it for every one of them. Otherwise do not
+   rerun at all.
+3. The evidence must show that the change did not cause the failure.
+   Examples: no runner took the job, so it never started; its runner stopped
+   or was killed while the job ran; the job reached a time limit on a slow
+   machine; a download or another network step failed. A failure the change
+   caused is a defect to fix, and an unclear one is reported, as without
+   these rules. This evidence does not decide that you act: that a check
+   failed comes from `pr checks`, which is loop state. It tells you which
+   answer to the failed check applies: a fix, a report, or a rerun.
+4. Never rerun a job when the forge's record or the Developer says that a
+   person cancelled it. GitHub names the person in the job's annotation.
+5. After a merge, look at every job that the rerun will run again: the
+   failed jobs, and every job that needs one of them, also one that passed.
+   Rerun only when the workflow shows, for each of those jobs that had
+   already started, that it publishes, releases, and deploys nothing and
+   sends nothing outside the repository. A job that never started may be run
+   again.
+6. Rerun only with `agent-squad pr rerun --as implementer --pr <PR> --wait
+   300 --json`, adding `--merge-commit` after a merge, and give the shell
+   command a timeout longer than the wait. Never rerun with `gh` or in any
+   other way. The command allows three reruns, and it enforces a wait of 1,
+   5, and 15 minutes after a failure before them.
+   - While its error begins `error: not yet:`, run it again. After six such
+     errors in a row, stop: do what this skill says for a failed check that
+     you may not rerun, and say how many reruns were made.
+   - When the error says that the forge accepted the reruns and that they
+     are not visible yet, launch no Reviewer and do not merge: report it to
+     the Developer and wait.
+   - When the error is a forge failure, follow section 12.
+   - On any other error, which includes the limit of three, read the checks
+     again with `pr checks`. When the PR's head has changed, or the summary
+     is no longer `failed`, act on what `pr checks` reports now. When the
+     summary is still `failed`, do what this skill says for a failed check
+     that you may not rerun, and say how many reruns were made.
+7. After a rerun, wait for the checks again with `pr checks --wait` and act
+   on the new summary.
+8. Record every rerun. While the PR is open, add a line under `Validation
+   performed` in the report with `pr report`, before the next `reviewer
+   launch` or `pr merge`: the commit, the checks that failed, why a rerun was
+   allowed, and the result. After a merge, name every rerun and its result
+   in the final report.
 
 Run `agent-squad reviewer launch --pr <PR>` from the issue worktree.
 On exit 0 follow the asynchronous handoff rule immediately. On exit 4 report
@@ -560,7 +614,9 @@ When `next_action` is `merge`, proceed without another confirmation. Before
 approved head is `passed`, or `none` in a repository that runs no checks on
 pull requests. Wait for pending checks with `pr checks --wait`. A failed check
 is a defect: fix it and have the new head reviewed, or report it if the fix is
-outside the Task. Report `unavailable`, or `none` in a repository that runs
+outside the Task. When the change did not cause the failure, rerun the failed
+checks when the rules of section 3 allow it, and otherwise report it. Report
+`unavailable`, or `none` in a repository that runs
 checks on pull requests, and wait. Apply the same checks to an explicit merge.
 The CLI reports CI results but never refuses a merge because of them.
 
@@ -590,8 +646,10 @@ shell command a timeout longer than the wait, and repeat it while `summary` is
 the final report:
 
 - `passed`: report it.
-- `failed`: name the failed checks and ask the Developer to choose a fix or a
-  revert; change nothing else.
+- `failed`: when the rules of section 3 allow a rerun at the merge commit,
+  rerun the failed checks and act on the new summary. Otherwise name the
+  failed checks and ask the Developer to choose a fix or a revert; change
+  nothing else.
 - `none` after the wait, or `unavailable`: report that limitation explicitly,
   with any `reason`.
 
@@ -621,7 +679,8 @@ left it open as a partial delivery (`closes_issue` in the `pr merge` or
 `pr cleanup` result), each issue whose labels the issue-closing rule changed
 and what changed, or that the repository documents no such rule, CI at the
 approved head, the push run's result from that read (the merge commit, the
-summary, and each check with its result), every cleanup step, fast-forward
+summary, and each check with its result), every rerun and its result (section
+3), every cleanup step, fast-forward
 result, every optional finding with ID, title, and disposition, each deferred
 finding with its ID, title, and follow-up issue, and every issue you filed
 with `issue create`.
@@ -719,7 +778,7 @@ its write landed." When a command exits 1 with such an error:
   `issue view`, `issue list`, or `forge get`: run it once more; if it fails
   again, stop and report.
 - A command that writes, such as `pr report`, `thread reply`, `thread open`,
-  `decision post`, `issue comment`, `issue label`, or `pr merge`:
+  `decision post`, `issue comment`, `issue label`, `pr rerun`, or `pr merge`:
   1. Re-read the PR with `agent-squad status --pr <N> --json`, or the issue
      with `agent-squad issue view --issue <N> --json`.
   2. If the read shows that the write landed, carry on as if the command had
@@ -728,6 +787,13 @@ its write landed." When a command exits 1 with such an error:
   4. If the read fails, or the second run fails, stop. Report the failed
      call, as the error names it, to the Developer in this conversation,
      and wait.
+- For `pr rerun`, the read of step 1 is `pr checks`: wait half a minute and
+  read `agent-squad pr checks --pr <PR> --json`, adding `--merge-commit`
+  after a merge. When `summary` is no longer `failed`, the rerun started:
+  carry on with rule 7 of section 3. When it is still `failed`, run the same
+  command once more; the forge keeps the count, so a repeated command cannot
+  exceed the limit. If that second run fails as well, stop and report, as in
+  step 4.
 - `pr create` and `issue create` have no number to re-read, and they check
   for their own earlier write, so skip step 1 and run the command once more.
   When `issue create` refuses because an open issue has the same title, or
