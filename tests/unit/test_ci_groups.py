@@ -74,6 +74,8 @@ class CIGroupingTests(unittest.TestCase):
             "no install": workflow.replace(install, ""),
             "conditional lint job": workflow.replace(lint, conditional),
             "no make lint": workflow.replace("      - run: make lint\n", ""),
+            "shallow lint checkout": workflow.replace(
+                lint, lint.replace("          fetch-depth: 0\n", "")),
         }
         self.assert_workflow_layout(workflow)
         for label, text in rejected.items():
@@ -127,6 +129,10 @@ class CIGroupingTests(unittest.TestCase):
                 block, name,
             )
             if name == "lint":
+                # The commit subject check compares with origin/main.
+                self.assertIn("      - uses: actions/checkout@v7\n"
+                              "        with:\n          fetch-depth: 0\n",
+                              block, name)
                 self.assertEqual(
                     re.findall(r"^      - run: (.+)$", block, re.MULTILINE),
                     [f"python -m pip install '{PYCODESTYLE}'", "make lint"],
