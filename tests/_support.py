@@ -16,15 +16,26 @@ def add_src_to_path() -> None:
 
 
 class FakeClock:
-    """Stand-in for the time module: sleeping only advances a virtual clock."""
+    """Stand-in for the time module: sleeping only advances a virtual clock.
 
-    def __init__(self, on_sleep: Callable[[], None] | None = None) -> None:
+    ``time()`` is the wall clock, ``wall`` seconds after the epoch when
+    the clock starts, and advances with every sleep (#203).
+    """
+
+    def __init__(
+        self, on_sleep: Callable[[], None] | None = None, *,
+        wall: float = 0.0,
+    ) -> None:
         self.now = 0.0
+        self.wall = wall
         self.sleeps: list[float] = []
         self.on_sleep = on_sleep
 
     def monotonic(self) -> float:
         return self.now
+
+    def time(self) -> float:
+        return self.wall + self.now
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)

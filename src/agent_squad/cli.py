@@ -112,13 +112,17 @@ def parser() -> argparse.ArgumentParser:
         skill.add_argument("--" + name, action="store_true")
     pr = command(
         "pr",
-        ("head", "reviews", "checks", "create", "report", "merge", "cleanup"),
+        ("head", "reviews", "checks", "rerun", "create", "report", "merge",
+         "cleanup"),
     )
     for name in ("head", "reviews", "checks"):
         common(pr[name])
     pr["checks"].add_argument("--wait", type=positive_argument)
     pr["checks"].add_argument("--merge-commit", action="store_true")
     pr["checks"].add_argument("--failed-logs", action="store_true")
+    common(pr["rerun"], role="implementer", mutation=True)
+    pr["rerun"].add_argument("--wait", type=positive_argument)
+    pr["rerun"].add_argument("--merge-commit", action="store_true")
     common(pr["create"], role="implementer", number="issue", mutation=True)
     pr["create"].add_argument("--task")
     pr["create"].add_argument("--report", required=True)
@@ -387,6 +391,11 @@ def execute(args: argparse.Namespace) -> dict:
             args.reason,
             commands.read_file(args.body),
         )
+    if key == ("pr", "rerun"):
+        # Like `pr checks`: no fetch and no Herdr read (#203).
+        return commands.pr_rerun(
+            forge, args.pr, args.wait, merge_commit=args.merge_commit,
+        )
     if key == ("pr", "checks"):
         # Only the PR record and its checks: no fetch and no Herdr read.
         return commands.pr_checks(
@@ -594,6 +603,14 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                     print("    " + one_line(line))
             print(json.dumps(result, indent=2, default=json_default))
         elif (args.group, getattr(args, "command", None)) == (
+            "pr", "rerun",
+        ):
+            place = "merge commit " if args.merge_commit else ""
+            print(f"Rerun at {place}{result['head']}: " + ", ".join(
+                f"{run['id']} now at attempt {run['attempt']}"
+                for run in result["reruns"]
+            ) + ".")
+        elif (args.group, getattr(args, "command", None)) == (
             "issue", "list",
         ):
             count = len(result["issues"])
@@ -620,7 +637,12 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             1 if args.group == "doctor" and not result["ok"] else 0,
         )
     except (AgentSquadError, OSError, ValueError) as error:
-        print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
+        text = str(error)
+        if (args.group, getattr(args, "command", None)) == ("pr", "rerun"):
+            # Any error of `pr rerun` may carry forge text: show its control
+            # characters, whatever the kind of error (REV-5 of PR #213).
+            text = visible(text)
+        print("error: " + " ".join(text.splitlines()), file=sys.stderr)
         return (
             4
             if isinstance(error, GateError)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 import json
 import os
 import re
@@ -14,15 +15,14 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .forge import (
     CHECK_REFUSALS, Anchor, Check, CheckResult, ChecksUnavailable,
-    ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeCall,
-    ForgeError, ForgeUnavailable, IssueDependencies, IssueQuery, IssueRecord,
-    JobLog, Label, ListedIssue, MergeResult, Milestone, NoJobLog,
-    PullRequest, RawAnswer, RelatedIssue, Review, ReviewPublication,
-    ReviewState, Role, Snapshot, ThreadState, UnfinishedRun, V, array,
-    boolean, branch_present, closing_order, delete_and_confirm, exposed,
-    is_unavailable_status, milestone_title, object_value, oid,
-    parse_milestone, positive, related_issue, text_value, unavailable,
-    visible,
+    ClosingPullRequest, Comment, CommitChecks, Evidence, ForgeCall, ForgeError,
+    ForgeUnavailable, IssueDependencies, IssueQuery, IssueRecord, JobLog,
+    Label, ListedIssue, MergeResult, Milestone, NoJobLog, PullRequest,
+    RawAnswer, RelatedIssue, RerunUnit, Review, ReviewPublication, ReviewState,
+    Role, Snapshot, ThreadState, UnfinishedRun, V, array, boolean,
+    branch_present, closing_order, delete_and_confirm, exposed,
+    is_unavailable_status, milestone_title, object_value, oid, parse_milestone,
+    positive, related_issue, text_value, unavailable, visible,
 )
 from .initialization import Repository, decode_json
 
@@ -693,6 +693,10 @@ class GitHub:
     can_read_branch_rules = True
     # A failing step's last line; the post steps are logged after it (#176).
     log_end_marker = "##[error]"
+    # What one rerun request restarts (#203).
+    rerun_unit_name = "workflow run"
+    # One run's rerun never restarts another run (#203, REV-6).
+    rerun_restarts_units = False
 
     def __init__(
         self, repository: Repository, role: Role, *, timeout: float = 45
@@ -1448,10 +1452,17 @@ class GitHub:
 
     def job_log(self, check: Check, sha: str) -> JobLog:
         """Read the log of the Actions job behind a failed check run (#176).
+        """
+        _, job = self.find_job(check, sha)
+        return JobLog(job, self.text(f"{self.prefix}/actions/jobs/{job}/logs"))
+
+    def find_job(self, check: Check, sha: str) -> tuple[int, int]:
+        """The workflow run and the Actions job behind a check run (#176).
 
         An Actions check run's ID is its job ID, and its URL names the run
         and the job, which must be the check run itself. The job record
-        must name the same run and ``sha``.
+        must name the same run and ``sha``. No log is read, so a job that
+        never started is found too (#203).
         """
         if not check.check_run:
             raise NoJobLog("a commit status, not a GitHub Actions job")
@@ -1490,7 +1501,41 @@ class GitHub:
             raise NoJobLog(f"job {job} belongs to another run")
         if oid(data.get("head_sha"), "job.head_sha") != sha:
             raise NoJobLog(f"job {job} ran at another commit")
-        return JobLog(job, self.text(f"{self.prefix}/actions/jobs/{job}/logs"))
+        return run, job
+
+    def rerun_unit(self, check: Check, sha: str) -> RerunUnit:
+        """The workflow run behind a failed check run, the unit that one
+        rerun request restarts (#203)."""
+        run, _ = self.find_job(check, sha)
+        return self.read_unit(RerunUnit(run, 1, None, False))
+
+    def read_unit(self, unit: RerunUnit) -> RerunUnit:
+        """Read the workflow run again: its ``run_attempt`` and, once it has
+        completed, its ``updated_at`` as the end of the failed attempt. A
+        check run's ``completed_at`` is not used: for a job cancelled again
+        without a runner it keeps the earlier attempt's time (#203)."""
+        data = object_value(
+            self.api(f"{self.prefix}/actions/runs/{unit.id}"), "workflow run"
+        )
+        attempt = positive(data.get("run_attempt"), "workflow_run.run_attempt")
+        status = V.require_string(data.get("status"), "workflow_run.status")
+        # Only the wire value `completed` is terminal, as in checks (#169).
+        completed = status == "completed"
+        ended = None
+        if completed:
+            text = V.require_timestamp(
+                data.get("updated_at"), "workflow_run.updated_at"
+            )
+            ended = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return RerunUnit(unit.id, attempt, ended, completed)
+
+    def rerun(self, unit: RerunUnit) -> None:
+        """Ask GitHub to run the failed jobs of one workflow run again, with
+        the jobs that depend on them (#203); never retried."""
+        self.api(
+            f"{self.prefix}/actions/runs/{unit.id}/rerun-failed-jobs",
+            method="POST",
+        )
 
     def commit_checks(self, commit: dict) -> CommitChecks:
         """Check records of one GraphQL commit, as ``rest_checks`` reads them.

@@ -458,6 +458,9 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {"name": branch, "commit": {"id": head}}
         if parts[3] == "commits" and parts[5:] == ["status"]:
             return self.combined_status(model, account, parts[4], query)
+        if (parts[3] == "actions" and parts[4] == "jobs"
+                and parts[6:] == ["rerun"] and self.command == "POST"):
+            return self.rerun(model, parts[5])
         if parts[3] == "actions" and parts[4] in ("runs", "jobs"):
             return self.actions(model, account, parts[4:], query)
         prs = model.get("prs", {})
@@ -996,6 +999,39 @@ class Handler(BaseHTTPRequestHandler):
                 return 404, {"message": "job not found"}
             return 200, actions["logs"][parts[1]].encode("utf-8")
         return 404, {"message": "unknown actions route"}
+
+    @staticmethod
+    def rerun(model: dict, ident: str) -> tuple[int, object]:
+        """Rerun one job as the triage of #203 saw on 17.0.1.
+
+        The job and every job that needs it, directly or through another
+        job (the fake-only ``needs``, a list of job names of the same
+        run), get a higher ``attempt``; the job then waits and the others
+        are blocked. A job that is running, waiting, or blocked answers 400
+        "job is still running", an unknown job 404, and an accepted rerun
+        204; ``settings["call_failures"]`` gives any other answer.
+        """
+        for jobs in model.get("actions", {}).get("jobs", {}).values():
+            job = next((row for row in jobs if str(row["id"]) == ident),
+                       None)
+            if job is None:
+                continue
+            if job.get("status") in ("running", "waiting", "blocked"):
+                return 400, {"message": "job is still running"}
+            restarted = {job["name"]}
+            while True:
+                more = {row["name"] for row in jobs
+                        if set(row.get("needs", [])) & restarted}
+                if more <= restarted:
+                    break
+                restarted |= more
+            for row in jobs:
+                if row["name"] in restarted:
+                    row["attempt"] += 1
+                    row["status"] = ("waiting" if row is job
+                                     else "blocked")
+            return 204, None
+        return 404, {"message": "job not found"}
 
     @staticmethod
     def paged(rows: list, query: dict, settings: dict | None = None) -> list:

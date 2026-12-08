@@ -207,7 +207,9 @@ say “Let's start on issue #42” (use your issue number).
    Unless you said “don't merge”, kept the merge, or a hold applies, it records
    your start instruction as a standing instruction to merge when approved.
    Before each review request it waits for the head's checks with
-   `pr checks --wait` and fixes a failed check first.
+   `pr checks --wait` and fixes a failed check first, or reruns it with
+   `pr rerun` when the evidence shows that the change did not cause the
+   failure.
 3. A fresh Reviewer checks the full PR HEAD SHA against repository standards
    and the effective Task, then publishes its review and inline findings.
    Where the PR changes an instruction file, such as `AGENTS.md`,
@@ -276,7 +278,8 @@ A successful Herdr handoff ends the sending agent's step. It becomes idle;
 there is no polling of the receiving agent. The Reviewer posts on the configured forge
 before notifying the Implementer, so a missing notification loses no review.
 The CLI reads CI results on both forges but does not orchestrate CI, gate on
-its results, or certify that the checks a repository expects ran. `status`
+its results, or certify that the checks a repository expects ran; the one
+exception is `pr rerun`, which runs the failed jobs at a commit again. `status`
 reports them under `ci` for the current head, and `pr checks` prints the same
 result and can wait for pending checks. With `--merge-commit`, `pr checks`
 reads a merged PR's merge commit instead, which is how the Implementer reads
@@ -285,9 +288,33 @@ failed check also carries the last lines of its Actions job's log, or the
 reason there is none. On GitHub a workflow run that has not completed keeps
 the result `pending` unless a check failed, even when every check it has
 created so far has finished, and `unfinished_runs` names it. The skills
-act on them: a failed check is a defect, the Implementer waits for a head's
+act on them: a failed check is a defect unless the evidence shows that the
+change did not cause it, the Implementer waits for a head's
 checks before requesting review and for the push run after a merge, and the Reviewer does
-not approve a head with a failed check. Any
+not approve a head with a failed check.
+
+When a check failed for a reason outside the change, such as a job that no
+runner took, a runner that stopped, a time limit on a slow machine, or a failed
+download, the Implementer may run the failed jobs at the head, or after a merge
+at the merge commit, again with `pr rerun`, without asking you. It reruns only
+when that holds for every failed check at the commit, never a job that a
+person cancelled, and after a merge only jobs that publish, release, and
+deploy nothing and send nothing outside the repository, unless they never
+started. The CLI allows at most three reruns of a unit at one commit, counted
+by the forge (a GitHub workflow run, a Forgejo job), and waits 1, 5, and 15
+minutes after a failed attempt before each one; it does not judge why a job
+failed. Every rerun is listed in the PR's report and in the final report. The
+Reviewer never reruns. For a rerun the Implementer's account needs write
+permission on the repository: on GitHub a classic token with the `repo` scope
+or a fine-grained token with the "Actions" repository permission set to write;
+on Forgejo the `write:repository` scope it already has.
+
+```bash
+agent-squad pr rerun --as implementer --pr 43 --wait 300 --json
+agent-squad pr rerun --as implementer --pr 43 --merge-commit --wait 300 --json
+```
+
+Any
 other repository review-readiness policy must be satisfied separately for the
 exact revision.
 
@@ -394,7 +421,7 @@ The flag is unsupported on GitHub. Never discard a person's work implicitly.
 | 1 | Validation, Git, forge, or Herdr failure | Read the error and recheck state before retrying. |
 | 2 | Command usage error | Correct the arguments. |
 | 3 | Resources retained or a partial step needs attention | Inspect the reported paths/pane; preserve them until resolved. |
-| 4 | Protocol gate refused the action | Address the stated decision, budget, disposition, or approval gate. |
+| 4 | Protocol gate refused the action, or `pr rerun` refused a rerun | Address the stated decision, budget, disposition, or approval gate; for `pr rerun`, an error that begins `not yet:` means wait and run it again, and any other names why no rerun may be sent. |
 
 ## Command reference
 
@@ -409,6 +436,7 @@ shipped command path.
 | `issue view`, `issue list`, `issue comment`, `issue create`, `issue label` | Read the governing issue, comments, labels, milestone, dependencies, and configured paths; list a milestone's issues, issues with given labels, or issues in a state, each closed issue with the merged pull requests the forge links to it as closing it; post a marked Implementer note, such as a root cause, on an open issue; file follow-up work as a new issue labelled `needs-triage`, except a later follow-up of a PR, which goes into a comment on that PR's open follow-up issue; add or remove existing labels on an issue to apply a closing rule the repository documents, never removing `needs-triage`, `needs-info`, `ready-for-human`, or `wontfix`. |
 | `pr create`, `pr report` | Publish the Task and implementation report, ending with `Closes #<issue>`, or with `Ref #<issue>` under `pr create --partial --task <file>` for a PR that delivers part of an issue and leaves it open; update the report on an open PR, keeping that footer. |
 | `pr head`, `pr reviews`, `pr checks`, `status` | Read exact revision identities, reviews, CI results at the PR head or a merged PR's merge commit, and derived workflow state. |
+| `pr rerun` | Run the failed CI jobs at a PR's head or a merged PR's merge commit again, at most three times per unit at one commit and only after the waits after a failed attempt; Implementer only. |
 | `forge get` | Read one path below the configured repository's API root as forge evidence, as the named role, printing JSON or text with control characters made visible or writing the answer's bytes to a file inside `scratch_root`. |
 | `pr merge`, `pr cleanup` | Merge an approved revision and verify integration and owned cleanup; finish a merge that `pr merge` started but could not complete, or one the forge made without `pr merge`. |
 | `review-worktree create`, `review-worktree remove` | Manage the detached checkout for one exact revision. |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+import math
 import os
 from pathlib import Path
 import re
@@ -66,7 +67,9 @@ from .forge import (
     IssueQuery,
     IssueState,
     Label,
+    NoJobLog,
     PullRequest,
+    RerunUnit,
     ReviewComment,
     ReviewPublication,
     Snapshot,
@@ -101,6 +104,17 @@ CHECK_POLL_INTERVAL = 10.0
 # How many lines of a failed job's log ``pr checks --failed-logs`` returns.
 FAILED_LOG_LINES = 100
 LOG_REASON_LENGTH = 200
+# The limit and the waits of `pr rerun` (#203): at most RERUN_LIMIT reruns
+# of a unit at one commit, counted by the forge, and the seconds that must
+# have passed since the end of the failed attempt before the rerun of a
+# unit at attempt 1, 2, and 3.
+RERUN_LIMIT = 3
+RERUN_WAITS = (60, 300, 900)
+# After the forge accepted the reruns, `pr rerun` reads the units again,
+# at once and then every RERUN_CONFIRM_INTERVAL seconds, for at most
+# RERUN_CONFIRM_LIMIT seconds, until every one shows a higher attempt.
+RERUN_CONFIRM_INTERVAL = 2.0
+RERUN_CONFIRM_LIMIT = 60.0
 
 
 def read_file(path: str) -> str:
@@ -304,6 +318,293 @@ def pr_checks(
         "timed_out": timed_out,
         "head_changed": head_changed,
     }
+
+
+def pr_rerun(
+    forge: Forge,
+    number: int,
+    wait: int | None = None,
+    *,
+    merge_commit: bool = False,
+) -> dict:
+    """Run every failed job at the PR's head or merge commit again (#203).
+
+    Read, decide, refuse or wait, send, confirm: requests go out only when
+    the checks are ``failed``, every failed check has an Actions job, no
+    unit has had RERUN_LIMIT reruns, every unit has completed, and every
+    wait has passed, all in one read. A refusal sends nothing. With
+    ``wait`` the read repeats every CHECK_POLL_INTERVAL seconds while only
+    a unit that has not completed or a wait keeps it back. The command
+    returns once a read shows every unit at a higher attempt.
+    """
+    pr = forge.pr(number)
+    head = merged_commit(pr) if merge_commit else pr.head
+    start = time.monotonic()
+    last_not_yet = None
+    judged: frozenset[tuple] | None = None
+    while True:
+        units, not_yet, failed = rerun_decision(
+            forge, number, head, merge_commit, judged,
+        )
+        # The failed checks of the first read are the ones judged.
+        judged = failed if judged is None else judged
+        if not_yet is None:
+            # A read that ended after the wait came too late to send on
+            # (REV-2 of PR #213); a first read always may.
+            if (last_not_yet is not None and wait is not None
+                    and time.monotonic() > start + wait):
+                raise GateError(last_not_yet)
+            break
+        last_not_yet = not_yet
+        remaining = 0 if wait is None else start + wait - time.monotonic()
+        if remaining <= 0:
+            raise GateError(not_yet)
+        time.sleep(min(CHECK_POLL_INTERVAL, remaining))
+    waited = 0 if wait is None else round(time.monotonic() - start)
+    sent = send_reruns(forge, units)
+    attempts = confirm_reruns(forge, units, sent)
+    return {
+        "head": head,
+        "reruns": [
+            {"id": unit.id, "attempt": attempts[unit.id]} for unit in sent
+        ],
+        "waited_seconds": waited,
+    }
+
+
+def rerun_decision(
+    forge: Forge, number: int, head: str, merge_commit: bool,
+    judged: frozenset[tuple] | None = None,
+) -> tuple[list[RerunUnit], str | None, frozenset[tuple]]:
+    """One read and decision of `pr rerun` (#203).
+
+    ``judged`` holds the failed checks of the command's first read, the
+    ones the Implementer judged, each as its name, its URL, and its unit's
+    ID and attempt, so a failure of another job or attempt under the same
+    name does not match; a later read with another failed check refuses
+    (REV-1 of PR #213, a Task amendment). This read's failed checks are
+    returned with the decision.
+
+    A failed summary, a check with no Actions job, a unit read twice with
+    different states or no longer failed, a unit at the limit, a head
+    that changed, also while the units were read, or a failed check that
+    the checks read after the units' reads adds or no longer shows,
+    refuses at once (GateError); a unit that has not
+    completed, or a wait that has not passed, gives the ``not yet:``
+    message to wait on or to refuse with. The units come ordered by ID.
+    """
+    record, checks = read_checks(forge, head)
+    if not merge_commit:
+        current = forge.pr(number).head
+        if current != head:
+            raise GateError(
+                f"no rerun sent: the head of pull request #{number} changed"
+                f" from {head} to {current}"
+            )
+    if record["summary"] != "failed":
+        raise GateError(
+            f"no rerun sent: the checks at {head} are"
+            f' {record["summary"]}, not failed'
+        )
+    units: dict[int, RerunUnit] = {}
+    failed: set[tuple] = set()
+    refused = []
+    name = forge.rerun_unit_name
+    for check in checks:
+        if check.result != "failed":
+            continue
+        try:
+            unit = forge.rerun_unit(check, head)
+        except NoJobLog as error:
+            refused.append(f"{visible(check.name)} ({error})")
+            continue
+        failed.add((check.name, check.url, unit.id, unit.attempt))
+        earlier = units.setdefault(unit.id, unit)
+        if earlier != unit:
+            # Two failed checks of one unit read it in two states: it
+            # changed during this read (REV-4 of PR #213).
+            raise GateError(
+                f"no rerun sent: {name} {unit.id} changed while the checks"
+                f" were read (attempt {earlier.attempt}, then"
+                f" {unit.attempt})"
+            )
+    # The units' reads take time, so the checks and the head are read
+    # again and nothing that changed meanwhile is decided on (REV-3, REV-7,
+    # REV-8, and REV-9 of PR #213).
+    record, again = read_checks(forge, head)
+    if not merge_commit:
+        current = forge.pr(number).head
+        if current != head:
+            raise GateError(
+                f"no rerun sent: the head of pull request #{number} changed"
+                f" from {head} to {current}"
+            )
+    if record["summary"] != "failed":
+        raise GateError(
+            f"no rerun sent: the checks at {head} are"
+            f' {record["summary"]}, not failed'
+        )
+    before = [check for check in checks if check.result == "failed"]
+    after = [check for check in again if check.result == "failed"]
+
+    def described(check: Check) -> str:
+        # A check is told apart by its name and URL, never by its name
+        # alone: two GitHub workflow runs can each have a job of one name
+        # (REV-11 of PR #213). A check that no unit read matched shows its
+        # own URL.
+        found = sorted({
+            item[2:] for item in failed
+            if item[:2] == (check.name, check.url)
+        })
+        if not found:
+            return visible(check.name) + (
+                f" ({visible(check.url)})" if check.url else ""
+            )
+        return visible(check.name) + "".join(
+            f" ({name} {unit_id} at attempt {attempt})"
+            for unit_id, attempt in found
+        )
+
+    added = [check for check in after if check not in before]
+    if added:
+        # A check that failed, or failed again, since the first checks
+        # read, such as a Forgejo job at a higher attempt, was not judged:
+        # refuse at once, so that no later read takes it as judged.
+        raise GateError(
+            "no rerun sent: these checks failed after the command's first"
+            " read: " + ", ".join(described(check) for check in added)
+        )
+    if refused:
+        raise GateError(
+            "no rerun sent: these failed checks have no Actions job of this"
+            " repository and cannot be rerun: " + "; ".join(refused)
+        )
+    if judged is not None and not failed <= judged:
+        raise GateError(
+            "no rerun sent: these checks failed after the command's first"
+            " read: " + ", ".join(
+                f"{visible(check_name)} ({name} {unit_id} at attempt"
+                f" {attempt})"
+                for check_name, _, unit_id, attempt in sorted(
+                    failed - judged, key=lambda item: item[2:] + item[:1]
+                )
+            )
+        )
+    ordered_units = [units[key] for key in sorted(units)]
+    passed = [unit for unit in ordered_units if not unit.failed]
+    if passed:
+        raise GateError(
+            "no rerun sent: the latest attempt of " + ", ".join(
+                f"{name} {unit.id}" for unit in passed
+            ) + " no longer reads as failed; read the checks again"
+        )
+    spent = [unit for unit in ordered_units if unit.attempt > RERUN_LIMIT]
+    if spent:
+        raise GateError(
+            f"no rerun sent: the limit of {RERUN_LIMIT} reruns is reached"
+            " for " + ", ".join(
+                f"{name} {unit.id} (attempt {unit.attempt})" for unit in spent
+            )
+        )
+    gone = [check for check in before if check not in after]
+    if gone:
+        # A check that stopped failing during the units' reads refuses,
+        # after every other refusal, rather than waiting: the checks are
+        # read again before the command runs again (REV-10 of PR #213).
+        raise GateError(
+            "no rerun sent: these checks stopped failing while the checks"
+            " were read: " + ", ".join(described(check) for check in gone)
+            + "; read the checks again"
+        )
+    running = [unit for unit in ordered_units if not unit.completed]
+    if running:
+        return ordered_units, "not yet: " + ", ".join(
+            f"{name} {unit.id}" for unit in running
+        ) + (" has" if len(running) == 1 else " have") + (
+            " not completed"
+        ), frozenset(failed)
+    now = time.time()
+    waits = [
+        (RERUN_WAITS[unit.attempt - 1]
+         - (now - unit.ended_at.timestamp()), unit)
+        for unit in ordered_units
+    ]
+    left = max(seconds for seconds, _ in waits)
+    if left > 0:
+        return ordered_units, (
+            f"not yet: {math.ceil(left)} seconds until every wait after a"
+            " failed attempt has passed: " + ", ".join(
+                f"{name} {unit.id} at attempt {unit.attempt},"
+                f" {math.ceil(max(seconds, 0))} seconds left"
+                for seconds, unit in waits
+            )
+        ), frozenset(failed)
+    return ordered_units, None, frozenset(failed)
+
+
+def send_reruns(forge: Forge, units: list[RerunUnit]) -> list[RerunUnit]:
+    """Send one rerun request per unit, in order, never repeating one.
+
+    Where a rerun restarts other units (Forgejo), each unit after the
+    first is read again before its request, and one whose attempt rose
+    since the deciding read gets none: the forge restarted it with a unit
+    it needs (#203). A refused or failed request ends the command, naming
+    how many requests the forge had accepted.
+    """
+    sent: list[RerunUnit] = []
+    for unit in units:
+        if (sent and forge.rerun_restarts_units
+                and forge.read_unit(unit).attempt > unit.attempt):
+            continue
+        try:
+            forge.rerun(unit)
+        except ForgeError as error:
+            accepted = (
+                "no rerun request" if not sent
+                else "1 rerun request" if len(sent) == 1
+                else f"{len(sent)} rerun requests"
+            )
+            raise ForgeError(
+                f"the forge accepted {accepted} before the request for"
+                f" {forge.rerun_unit_name} {unit.id} failed: {error}",
+                error.status,
+            ) from None
+        sent.append(unit)
+    return sent
+
+
+def confirm_reruns(
+    forge: Forge, units: list[RerunUnit], sent: list[RerunUnit],
+) -> dict[int, int]:
+    """Read the units until every one shows a higher attempt (#203).
+
+    A read right after GitHub accepts a rerun may still show the run
+    completed at its old attempt, which a checks read would summarise as
+    ``passed``. Returns each unit's attempt as last read.
+    """
+    deadline = time.monotonic() + RERUN_CONFIRM_LIMIT
+    not_visible = AgentSquadError(
+        f"the forge accepted the reruns of {forge.rerun_unit_name} "
+        + ", ".join(str(unit.id) for unit in sent)
+        + f", but they are not visible yet after"
+        f" {RERUN_CONFIRM_LIMIT:.0f} seconds; a passed result read now may"
+        " be wrong"
+    )
+    while True:
+        attempts = {}
+        for unit in units:
+            # No read starts, and none counts, after the limit (REV-2 of
+            # PR #213).
+            if time.monotonic() > deadline:
+                raise not_visible
+            attempts[unit.id] = forge.read_unit(unit).attempt
+        if (all(attempts[unit.id] > unit.attempt for unit in units)
+                and time.monotonic() <= deadline):
+            return attempts
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise not_visible
+        time.sleep(min(RERUN_CONFIRM_INTERVAL, remaining))
 
 
 def with_failed_logs(

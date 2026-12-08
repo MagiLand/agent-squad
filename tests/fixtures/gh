@@ -853,6 +853,41 @@ if kind in ("branches", "rules"):
     if kind == "branches":
         output(settings.get("protection", {}))
     output(paged(settings.get("rules", []), query))
+if kind == "actions" and parts[4:5] == ["runs"] and len(parts) in (6, 7):
+    # A workflow run and the rerun of its failed jobs (#203):
+    # model["actions"]["runs"] maps a run ID to its record with "id",
+    # "run_attempt", "status", and "updated_at". An accepted rerun raises
+    # "run_attempt" and sets "status" to "queued"; settings["rerun_lag"] is
+    # how many reads after it still show the run as it was, as a read 0.8
+    # seconds after GitHub accepted a rerun did, each counted in
+    # settings["stale_run_reads"]. GitHub refuses a run that has not
+    # completed with 403; settings["rerun_refusal"] maps a run ID to
+    # {"status", "message"} for any other refusal.
+    runs = model.get("actions", {}).get("runs", {})
+    run = runs.get(parts[5])
+    if run is None:
+        fail("Not Found", 404)
+    if len(parts) == 6 and method == "GET":
+        if run.get("lag"):
+            run["lag"] -= 1
+            settings["stale_run_reads"] = settings.get(
+                "stale_run_reads", 0) + 1
+            output(run["before_rerun"])
+        output({key: value for key, value in run.items()
+                if key not in ("lag", "before_rerun")})
+    if len(parts) == 7 and parts[6] == "rerun-failed-jobs" and (
+            method == "POST"):
+        refusal = settings.get("rerun_refusal", {}).get(parts[5])
+        if refusal:
+            fail(refusal["message"], refusal["status"])
+        if run["status"] != "completed":
+            fail("This workflow is already running", 403)
+        before = {key: value for key, value in run.items()
+                  if key not in ("lag", "before_rerun")}
+        run.update(run_attempt=run["run_attempt"] + 1, status="queued",
+                   before_rerun=before, lag=settings.get("rerun_lag", 0))
+        output({})
+    fail("unsupported endpoint", 404)
 if kind == "actions" and parts[4:5] == ["jobs"] and len(parts) in (6, 7):
     # An Actions job and its log (#176): model["actions"] holds "jobs" and
     # "logs" by job ID. Like gh 2.105.0, the fake refuses to print a log
