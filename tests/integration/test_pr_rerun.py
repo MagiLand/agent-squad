@@ -383,6 +383,24 @@ class RerunMixin:
                          [first, second])
 
     # Criterion 13.
+    # REV-1 of PR #213, a Task amendment of 2026-12-08.
+    def test_a_check_that_fails_during_the_wait_sends_nothing(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def another_fails() -> None:
+            self.seed([job("unit", ended=ENDED),
+                       job("test", ended=ENDED, group=2)])
+
+        refused, clock = self.on_clock(5, wait=300, on_sleep=another_fails)
+        self.assertIsInstance(refused, GateError)
+        self.assertTrue(str(refused).startswith(
+            "no rerun sent: these checks failed after the command's first"
+            " read: "), str(refused))
+        self.assertIn("test", str(refused).rsplit(": ", 1)[1])
+        self.assertNotIn("not yet", str(refused))
+        self.assertEqual(clock.sleeps, [CHECK_POLL_INTERVAL])
+        self.assertEqual(self.rerun_requests(), [])
+
     # REV-2 of PR #213: a read that ends after a deadline.
     def test_an_eligible_read_that_ends_after_the_wait_sends_nothing(
             self) -> None:
@@ -682,8 +700,10 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
 
         def complete() -> None:
             if len(self.check_reads(0)) == 2:
+                # A job that now fails as well would be refused (REV-1
+                # of PR #213), so this one passes.
                 self.seed([job("unit", ended=ENDED),
-                           job("macos", ended=ENDED)])
+                           job("macos", result="success", ended=ENDED)])
 
         result, clock = self.on_clock(10_000, wait=300, on_sleep=complete)
         self.assertEqual(result["waited_seconds"], 20)

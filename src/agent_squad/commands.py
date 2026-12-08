@@ -341,8 +341,13 @@ def pr_rerun(
     head = merged_commit(pr) if merge_commit else pr.head
     start = time.monotonic()
     last_not_yet = None
+    judged: frozenset[str] | None = None
     while True:
-        units, not_yet = rerun_decision(forge, number, head, merge_commit)
+        units, not_yet, failed = rerun_decision(
+            forge, number, head, merge_commit, judged,
+        )
+        # The failed checks of the first read are the ones judged.
+        judged = failed if judged is None else judged
         if not_yet is None:
             # A read that ended after the wait came too late to send on
             # (REV-2 of PR #213); a first read always may.
@@ -369,8 +374,14 @@ def pr_rerun(
 
 def rerun_decision(
     forge: Forge, number: int, head: str, merge_commit: bool,
-) -> tuple[list[RerunUnit], str | None]:
+    judged: frozenset[str] | None = None,
+) -> tuple[list[RerunUnit], str | None, frozenset[str]]:
     """One read and decision of `pr rerun` (#203).
+
+    ``judged`` holds the names of the failed checks of the command's first
+    read, the ones the Implementer judged; a later read with another
+    failed check refuses (REV-1 of PR #213, a Task amendment). The names
+    of this read's failed checks are returned with the decision.
 
     A failed summary, a check with no Actions job, a unit read twice with
     different states or no longer failed, a unit at the limit, or a head
@@ -391,6 +402,16 @@ def rerun_decision(
         raise GateError(
             f"no rerun sent: the checks at {head} are"
             f' {record["summary"]}, not failed'
+        )
+    failed = frozenset(
+        check.name for check in checks if check.result == "failed"
+    )
+    if judged is not None and failed - judged:
+        raise GateError(
+            "no rerun sent: these checks failed after the command's first"
+            " read: " + ", ".join(visible(name) for name in sorted(
+                failed - judged
+            ))
         )
     units: dict[int, RerunUnit] = {}
     refused = []
@@ -445,7 +466,9 @@ def rerun_decision(
     if running:
         return ordered_units, "not yet: " + ", ".join(
             f"{name} {unit.id}" for unit in running
-        ) + (" has" if len(running) == 1 else " have") + " not completed"
+        ) + (" has" if len(running) == 1 else " have") + (
+            " not completed"
+        ), failed
     now = time.time()
     waits = [
         (RERUN_WAITS[unit.attempt - 1]
@@ -461,8 +484,8 @@ def rerun_decision(
                 f" {math.ceil(max(seconds, 0))} seconds left"
                 for seconds, unit in waits
             )
-        )
-    return ordered_units, None
+        ), failed
+    return ordered_units, None, failed
 
 
 def send_reruns(forge: Forge, units: list[RerunUnit]) -> list[RerunUnit]:

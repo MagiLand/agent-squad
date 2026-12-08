@@ -639,8 +639,17 @@ class CiResultSkillTests(unittest.TestCase):
             "<PR> --wait 300 --json`, adding `--merge-commit` after a merge, "
             "and give the shell command a timeout longer than the wait. "
             "Never rerun with `gh` or in any other way.",
-            "While its error begins `error: not yet:`, run it again. After "
-            "six such errors in a row, stop:",
+            "While its error begins `error: not yet:`, run it again. Before "
+            "each new run, read `agent-squad pr checks --pr <PR> "
+            "--failed-logs --json`, adding `--merge-commit` after a merge, "
+            "and run the command again only when every failed check there is "
+            "one you have judged. When another check failed, judge it under "
+            "rules 1 to 5 first, and run the command again only when they "
+            "allow it. After six `not yet:` errors in a row, stop:",
+            # REV-1 of PR #213, a Task amendment of 2026-12-08.
+            "When the error names checks that failed after the command's "
+            "first read, judge them under rules 1 to 5, and run the command "
+            "again only when they allow it.",
             "When the error says that the forge accepted the reruns and that "
             "they are not visible yet, launch no Reviewer and do not merge: "
             "report it to the Developer and wait.",
@@ -1586,10 +1595,12 @@ class ForgeFailureSkillTests(unittest.TestCase):
                 " a minute and read `agent-squad pr checks --pr <PR> --json`,"
                 " adding `--merge-commit` after a merge. When `summary` is no"
                 " longer `failed`, the rerun started: carry on with rule 7 of"
-                " section 3. When it is still `failed`, run the same command"
-                " once more; the forge keeps the count, so a repeated command"
-                " cannot exceed the limit. If that second run fails as well,"
-                " stop and report, as in step 4.",
+                " section 3. When it is still `failed`, and every failed check"
+                " there is one you have judged, run the same command once"
+                " more; the forge keeps the count, so a repeated command"
+                " cannot exceed the limit. When another check failed, judge it"
+                " under rules 1 to 5 of section 3 first. If that second run"
+                " fails as well, stop and report, as in step 4.",
                 "to the Developer in this conversation, and wait.",
                 "`pr create` and `issue create` have no number to re-read, and"
                 " they check for their own earlier write, so skip step 1 and"
