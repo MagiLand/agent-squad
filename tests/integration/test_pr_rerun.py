@@ -1101,7 +1101,9 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
             "id": 99, "context": "ci/external", "status": "failure",
             "description": "", "target_url": "https://ci.example/build/1",
             "creator": {"login": "ci-bot"},
-            "created_at": ago(1000), "updated_at": ago(1000),
+            # Fixed times, so that two calls write the same status
+            # (REV-13 of PR #213).
+            "created_at": ENDED, "updated_at": ENDED,
         })
         self.f.save_model(model)
 
