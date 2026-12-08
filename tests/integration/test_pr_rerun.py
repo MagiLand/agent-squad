@@ -120,6 +120,10 @@ class RerunMixin:
         """The unit of the failed job called ``name``."""
         raise NotImplementedError
 
+    def check_name(self, name: str) -> str:
+        """The name of job ``name``'s check as the forge shows it."""
+        raise NotImplementedError
+
     def slow(self, forge, method: str, seconds: float, *,
              after: int = 0) -> None:
         """Make every call of ``forge.<method>`` after the first ``after``
@@ -422,11 +426,10 @@ class RerunMixin:
                                              on_sleep=another_fails)
         self.assertEqual(status, 4, err)
         self.assertEqual(out, "")
-        self.assertTrue(err.startswith(
+        self.assertEqual(err, (
             "error: no rerun sent: these checks failed after the command's"
-            " first read: "), err)
-        self.assertIn("test", err)
-        self.assertNotIn("not yet", err)
+            f" first read: {self.check_name('test')} ({self.unit_name}"
+            f" {self.unit_of('test')} at attempt 1)\n"))
         self.assertEqual(self.clock.sleeps, [10.0])
         self.assertEqual(self.rerun_requests(), [])
 
@@ -443,8 +446,10 @@ class RerunMixin:
         status, _, err = self.cli_on_clock(5, "--wait", "300",
                                            on_sleep=same_name_elsewhere)
         self.assertEqual(status, 4, err)
-        moved = self.unit_of_failed("unit")
-        self.assertIn(f"({self.unit_name} {moved} at attempt 1)", err)
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks failed after the command's"
+            f" first read: {self.check_name('unit')} ({self.unit_name}"
+            f" {self.unit_of_failed('unit')} at attempt 1)\n"))
         self.assertEqual(self.rerun_requests(), [])
 
     # REV-2 of PR #213: a read that ends after a deadline.
@@ -702,6 +707,9 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
             f"gh: {message} (HTTP 403)",
         })
 
+    def check_name(self, name: str) -> str:
+        return name
+
     def unit_of_failed(self, name: str) -> int:
         model = self.f.read_model()
         failed = {row["id"] for row in model["checks"][self.head]["check_runs"]
@@ -944,6 +952,9 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
             f"GET /repos/MagiLand/trial/actions/runs/{run}/jobs":
             {"status": 403, "message": message},
         })
+
+    def check_name(self, name: str) -> str:
+        return f"Tests / {name} (pull_request)"
 
     def unit_of_failed(self, name: str) -> int:
         return next(row["id"] for row in self.jobs()

@@ -393,16 +393,9 @@ def execute(args: argparse.Namespace) -> dict:
         )
     if key == ("pr", "rerun"):
         # Like `pr checks`: no fetch and no Herdr read (#203).
-        try:
-            return commands.pr_rerun(
-                forge, args.pr, args.wait, merge_commit=args.merge_commit,
-            )
-        except AgentSquadError as error:
-            # Every error of the command may carry forge text: show its
-            # control characters, keeping the error's kind and so its exit
-            # status (REV-5 of PR #213).
-            error.args = (visible(str(error)), *error.args[1:])
-            raise
+        return commands.pr_rerun(
+            forge, args.pr, args.wait, merge_commit=args.merge_commit,
+        )
     if key == ("pr", "checks"):
         # Only the PR record and its checks: no fetch and no Herdr read.
         return commands.pr_checks(
@@ -644,7 +637,12 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             1 if args.group == "doctor" and not result["ok"] else 0,
         )
     except (AgentSquadError, OSError, ValueError) as error:
-        print("error: " + " ".join(str(error).splitlines()), file=sys.stderr)
+        text = str(error)
+        if (args.group, getattr(args, "command", None)) == ("pr", "rerun"):
+            # Any error of `pr rerun` may carry forge text: show its control
+            # characters, whatever the kind of error (REV-5 of PR #213).
+            text = visible(text)
+        print("error: " + " ".join(text.splitlines()), file=sys.stderr)
         return (
             4
             if isinstance(error, GateError)

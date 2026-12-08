@@ -799,9 +799,10 @@ its write landed." When a command exits 1 with such an error:
   read `agent-squad pr checks --pr <PR> --failed-logs --json`, adding
   `--merge-commit` after a merge. When `summary` is no longer `failed`, the
   rerun started: carry on with rule 7 of section 3. When it is still
-  `failed`, judge every failed check there that you have not judged under
-  rules 1 to 5 of section 3. Run the same command once more only when those
-  rules allow a rerun for every failed check there; the forge keeps the
+  `failed`, judge every failed check there again under rules 1 to 5 of
+  section 3, from what this read shows, because the rerun may have started
+  and failed again. Run the same command once more only when those rules
+  allow a rerun for every failed check there; the forge keeps the
   count, so a repeated command cannot exceed the limit. Otherwise do what
   section 3 says for a failed check that you may not rerun. If that second
   run fails as well, stop and report, as in step 4.
