@@ -695,6 +695,8 @@ class GitHub:
     log_end_marker = "##[error]"
     # What one rerun request restarts (#203).
     rerun_unit_name = "workflow run"
+    # One run's rerun never restarts another run (#203, REV-6).
+    rerun_restarts_units = False
 
     def __init__(
         self, repository: Repository, role: Role, *, timeout: float = 45

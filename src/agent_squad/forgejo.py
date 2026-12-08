@@ -89,6 +89,11 @@ STATES = {
     "COMMENT": ReviewState.COMMENTED,
     "PENDING": ReviewState.PENDING,
 }
+# A job's own state in a run's job listing (#203): one of these has not
+# completed, and one of the others has passed, so a failed status read
+# before it is out of date (REV-4 of PR #213).
+RUNNING_JOB_STATES = frozenset({"running", "waiting", "blocked"})
+PASSED_JOB_STATES = frozenset({"success", "skipped"})
 TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
 )
@@ -549,6 +554,8 @@ class Forgejo:
     log_end_marker = None
     # What one rerun request restarts (#203).
     rerun_unit_name = "job"
+    # A job's rerun restarts every job that needs it (#203).
+    rerun_restarts_units = True
 
     def __init__(
         self,
@@ -1237,16 +1244,22 @@ class Forgejo:
         """The Actions job behind a failed status, the unit that one rerun
         request restarts (#203): its ``attempt`` from the run's job listing,
         and the status's ``updated_at`` as the end of the failed attempt.
-        No log is read, so a job that never started is found too."""
+        No log is read, so a job that never started is found too. The
+        job's own ``status`` tells whether it has completed and whether its
+        latest attempt still failed (REV-4 of PR #213)."""
         run_id, job = self.find_job(check, sha)
         if check.updated_at is None:
-            raise ForgeError(f"the status of {check.name} has no updated_at")
+            raise ForgeError(
+                f"the status of {visible(check.name)} has no updated_at"
+            )
+        state = text_value(job.get("status"), "job.status")
         return RerunUnit(
             positive(job.get("id"), "job.id"),
             positive(job.get("attempt"), "job.attempt"),
             instant(check.updated_at, "status.updated_at"),
-            True,
+            state not in RUNNING_JOB_STATES,
             run_id,
+            state not in PASSED_JOB_STATES,
         )
 
     def read_unit(self, unit: RerunUnit) -> RerunUnit:

@@ -106,6 +106,26 @@ class RerunMixin:
         HTTP status."""
         raise NotImplementedError
 
+    def set_url(self, name: str, url: str) -> None:
+        """Give ``name``'s failed check another URL."""
+        raise NotImplementedError
+
+    def slow(self, forge, method: str, seconds: float, *,
+             after: int = 0) -> None:
+        """Make every call of ``forge.<method>`` after the first ``after``
+        take ``seconds`` on the virtual clock."""
+        original = getattr(forge, method)
+        calls = [0]
+
+        def slowed(*args):
+            found = original(*args)
+            calls[0] += 1
+            if calls[0] > after:
+                self.clock.now += seconds
+            return found
+
+        setattr(forge, method, slowed)
+
     def rerun(self, *args: str, expected: int = 0,
               cwd: Path | None = None) -> dict:
         return self.f.cli("pr", "rerun", "--as", "implementer", "--pr", "1",
@@ -118,6 +138,7 @@ class RerunMixin:
         """Run the command in process; ``elapsed`` seconds have passed
         since ENDED when it starts. Returns the result or the error."""
         clock = FakeClock(on_sleep, wall=ENDED_AT + elapsed)
+        self.clock = clock
         with patch.dict(os.environ, self.f.env, clear=True):
             repository = load_initialized_repository(self.f.repo)
             forge = make_forge(repository, "implementer")
@@ -362,6 +383,94 @@ class RerunMixin:
                          [first, second])
 
     # Criterion 13.
+    # REV-2 of PR #213: a read that ends after a deadline.
+    def test_an_eligible_read_that_ends_after_the_wait_sends_nothing(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        # The first read leaves 5 seconds; the second ends 6 seconds after
+        # the 10-second wait.
+        refused, _ = self.on_clock(
+            55, wait=10,
+            forge_hook=lambda forge: self.slow(forge, "checks", 6, after=1))
+        self.assertIsInstance(refused, GateError)
+        self.assertTrue(str(refused).startswith("not yet: 5 seconds"),
+                        str(refused))
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_a_slow_first_read_still_sends(self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+        result, _ = self.on_clock(
+            1000, wait=10,
+            forge_hook=lambda forge: self.slow(forge, "checks", 30))
+        self.assertEqual(len(self.rerun_requests()), 1)
+        self.assertEqual(result["reruns"][0]["attempt"], 2)
+
+    def test_a_higher_attempt_read_after_the_limit_does_not_count(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED)])
+
+        def hook(forge) -> None:
+            send = forge.rerun
+            sent = [False]
+
+            def rerun(unit):
+                send(unit)
+                sent[0] = True
+
+            forge.rerun = rerun
+            read = forge.read_unit
+
+            def read_unit(unit):
+                found = read(unit)
+                if sent[0]:
+                    self.clock.now += RERUN_CONFIRM_LIMIT + 1
+                return found
+
+            forge.read_unit = read_unit
+
+        failed, _ = self.on_clock(1000, forge_hook=hook)
+        self.assertIsInstance(failed, AgentSquadError)
+        self.assertNotIsInstance(failed, GateError)
+        self.assertIn("not visible yet after 60 seconds", str(failed))
+        self.assertEqual(len(self.rerun_requests()), 1)
+
+    # REV-3 of PR #213.
+    def test_head_changed_while_the_units_were_read_sends_nothing(
+            self) -> None:
+        self.seed([job("unit")])
+
+        def hook(forge) -> None:
+            read = forge.rerun_unit
+
+            def rerun_unit_then_push(check, sha):
+                found = read(check, sha)
+                self.f.push("moved = 1\n")
+                return found
+
+            forge.rerun_unit = rerun_unit_then_push
+
+        refused, _ = self.on_clock(10_000, forge_hook=hook)
+        self.assertIsInstance(refused, GateError)
+        self.assertIn(f"the head of pull request #1 changed from {self.head}",
+                      str(refused))
+        self.assertEqual(self.rerun_requests(), [])
+
+    # REV-5 of PR #213.
+    def test_forge_text_in_a_refusal_is_shown_escaped(self) -> None:
+        self.seed([job("unit")])
+        self.set_url("unit", "https://ci.example/\x1b[31mred")
+        refused = self.rerun(expected=4)["error"]
+        self.assertIn("\\x1b[31mred", refused)
+        self.assertNotIn("\x1b", refused)
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_a_refusal_message_is_shown_escaped(self) -> None:
+        self.seed([job("unit")])
+        self.refuse("unit", 403, "no \x1b[31mway")
+        failed = self.rerun(expected=1)["error"]
+        self.assertIn("\\x1b[31mway", failed)
+        self.assertNotIn("\x1b", failed)
+
     def test_a_run_is_recorded_as_one_event_without_outcome(self) -> None:
         self.seed([job("unit")])
         store = Path(self.f.env["XDG_STATE_HOME"]) / "agent-squad/events"
@@ -476,6 +585,61 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
             f"POST /repos/MagiLand/trial/actions/runs/{self.unit_of(name)}"
             "/rerun-failed-jobs": "unexpected end of JSON input",
         })
+
+    def set_url(self, name: str, url: str) -> None:
+        model = self.f.read_model()
+        for row in model["checks"][self.head]["check_runs"]:
+            if row["name"] == name:
+                row["html_url"] = url
+        self.f.save_model(model)
+
+    def set_run(self, run: int, **fields) -> None:
+        model = self.f.read_model()
+        model["actions"]["runs"][str(run)].update(fields)
+        self.f.save_model(model)
+
+    # REV-4 of PR #213.
+    def test_a_run_read_in_two_states_sends_nothing(self) -> None:
+        self.seed([job("a", attempt=2, ended=ENDED), job("b")])
+
+        def hook(forge) -> None:
+            read = forge.rerun_unit
+
+            def then_attempt_three(check, sha):
+                found = read(check, sha)
+                self.set_run(501, run_attempt=3)
+                return found
+
+            forge.rerun_unit = then_attempt_three
+
+        refused, _ = self.on_clock(10_000, forge_hook=hook)
+        self.assertIsInstance(refused, GateError)
+        self.assertIn("workflow run 501 changed while the checks were read"
+                      " (attempt 2, then 3)", str(refused))
+        self.assertEqual(self.rerun_requests(), [])
+
+    # REV-6 of PR #213.
+    def test_a_run_restarted_by_another_still_gets_its_request(self) -> None:
+        self.seed([job("a", group=1, ended=ENDED),
+                   job("b", group=2, ended=ENDED)])
+
+        def hook(forge) -> None:
+            send = forge.rerun
+
+            def rerun(unit):
+                send(unit)
+                # A person reruns the second run meanwhile.
+                self.set_run(502, run_attempt=2, status="queued")
+
+            forge.rerun = rerun
+
+        failed, _ = self.on_clock(10_000, forge_hook=hook)
+        self.assertIsInstance(failed, AgentSquadError)
+        self.assertIn("the forge accepted 1 rerun request before the request"
+                      " for workflow run 502 failed", str(failed))
+        self.assertIn("This workflow is already running", str(failed))
+        self.assertEqual([unit for unit, _ in self.rerun_requests()],
+                         [501, 502])
 
     # Criterion 2.
     def test_one_request_per_workflow_run_in_order_of_run_id(self) -> None:
@@ -649,6 +813,39 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
         })
 
     # Criterion 3.
+    def set_url(self, name: str, url: str) -> None:
+        model = self.f.read_model()
+        for row in model["checks"][self.head]:
+            if row["context"] == f"Tests / {name} (pull_request)":
+                row["target_url"] = url
+        self.f.save_model(model)
+
+    def set_job(self, name: str, **fields) -> None:
+        model = self.f.read_model()
+        for rows in model["actions"]["jobs"].values():
+            for row in rows:
+                if row["name"] == name:
+                    row.update(fields)
+        self.f.save_model(model)
+
+    # REV-4 of PR #213: the job's own record is newer than its status.
+    def test_a_job_whose_record_passed_sends_nothing(self) -> None:
+        self.seed([job("unit")])
+        self.set_job("unit", attempt=2, status="success")
+        refused = self.rerun(expected=4)["error"]
+        self.assertIn(f"the latest attempt of job {self.unit_of('unit')} no"
+                      " longer reads as failed", refused)
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_a_job_whose_record_runs_is_not_yet(self) -> None:
+        self.seed([job("unit")])
+        self.set_job("unit", attempt=2, status="running")
+        refused = self.rerun(expected=4)["error"]
+        self.assertTrue(refused.startswith(
+            f"error: not yet: job {self.unit_of('unit')} has not completed"),
+            refused)
+        self.assertEqual(self.rerun_requests(), [])
+
     def test_independent_failed_jobs_get_a_request_each(self) -> None:
         self.seed([job("b", group=2), job("a", group=1)])
         result = self.rerun()

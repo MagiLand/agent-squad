@@ -356,10 +356,13 @@ class RerunUnit:
     (#203): a GitHub workflow run or a Forgejo job.
 
     ``attempt`` is the forge's own count, from 1. ``ended_at`` is the end of
-    the failed attempt, and null while the unit has not completed;
-    ``completed`` is always true for a Forgejo job, which is rerun while
-    other jobs of its run still run. ``run_id`` is adapter-private: the
-    Forgejo run whose job listing holds the job's attempt.
+    the failed attempt, and null while the unit has not completed. A
+    Forgejo job has completed unless it is running, waiting, or blocked;
+    it is rerun while other jobs of its run still run. ``failed`` is false
+    when the unit's own record shows its latest attempt passed or was
+    skipped, which the failed check read before it no longer shows; a
+    GitHub run is always read as failed. ``run_id`` is adapter-private:
+    the Forgejo run whose job listing holds the job's attempt.
     """
 
     id: int
@@ -367,6 +370,7 @@ class RerunUnit:
     ended_at: datetime | None
     completed: bool
     run_id: int | None = None
+    failed: bool = True
 
 
 @dataclass(frozen=True)
@@ -797,6 +801,9 @@ class Forge(Protocol):
 
     @property
     def rerun_unit_name(self) -> str: ...
+
+    @property
+    def rerun_restarts_units(self) -> bool: ...
 
     def version(self) -> str: ...
     def verify_credentials(self) -> None: ...
