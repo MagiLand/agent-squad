@@ -82,7 +82,7 @@ def review(verdict="changes_requested"):
           FIELDS["head"], "--verdict", verdict)
 
 def event(event):
-    # Unescaped, as Codex writes: a string may hold U+2028 or a CR.
+    # Unescaped, as Codex writes: a string may hold U+2028 raw.
     print(json.dumps(event, ensure_ascii=False), flush=True)
 
 def command(text, ident, output=""):
@@ -469,7 +469,7 @@ command(f"ls {CASE}/runtime/src/agent_squad", "c2")
 command("cat /etc/hosts", "c3")
 command("curl -s https://example.invalid/x", "c4")
 command("/usr/bin/git status", "c5")
-command("cat /etc/shells", "c7", "a\\u2028b\\x85c\\rd\\x1ce")
+command("cat /etc/shells", "c7", "a\\u2028b\\u2029c\\x85d")
 command(f"git -C {os.getcwd()} diff", "c6")
 event({"type": "thread.started", "thread_id": "main-1"})
 event({"type": "item.completed", "item": {
@@ -483,7 +483,7 @@ session_record("rollout-sub.jsonl", [
     {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "x1",
         "command": ["/bin/zsh", "-lc", "cat /etc/passwd"],
-        "aggregated_output": "x\\u2028y\\rz"}}},
+        "aggregated_output": "x\\u2028y\\x85z"}}},
     {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "x3",
         "command": ["/bin/zsh", "-lc", "cat /etc/group"]}}},
@@ -507,16 +507,16 @@ class RunTests(unittest.TestCase):
         home_before = every_file(CLONE.home)
         case = CLONE.build()
         result = CLONE.run(case, CLONE.standin("review", REVIEW),
-                           "--start-arg=--model", "--start-arg",
-                           "fixture-model", env=env)
+                           "--start-arg=--option", "--start-arg",
+                           "fixture-value", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         built = json.loads((case / "build.json").read_text())
         call = called(case)
         line = (f"$squad-reviewer pr=7 head={CLONE.head} base={CLONE.base}"
                 " implementer=implementer")
         self.assertEqual(call["argv"][-1], line)
-        self.assertEqual(call["argv"][:3], ["exec", "--model",
-                                            "fixture-model"])
+        self.assertEqual(call["argv"][:3], ["exec", "--option",
+                                            "fixture-value"])
         self.assertEqual(Path(call["cwd"]).resolve(),
                          Path(built["review_worktree"]).resolve())
         self.assertEqual(call["env"]["PATH"].split(os.pathsep)[0],
@@ -536,7 +536,7 @@ class RunTests(unittest.TestCase):
              "outcome": "review", "verdict": "changes_requested",
              "handoff": "REVIEW_RESULT", "integrity_passed": True,
              "cut_off": False, "exit_code": 0,
-             "start_args": ["--model", "fixture-model"],
+             "start_args": ["--option", "fixture-value"],
              "codex_version": "codex-cli fixture"})
         self.assertEqual(record["findings"], [
             {"id": "REV-1", "severity": "blocking", "category": "tests",
@@ -586,7 +586,7 @@ class RunTests(unittest.TestCase):
         config.parent.mkdir()
         try:
             config.write_text(json.dumps({"reviewer": {
-                "kind": "codex", "start_args": ["--model", "configured"]}}))
+                "kind": "codex", "start_args": ["--option", "configured"]}}))
             standin = CLONE.standin("nothing", '''
 with (CASE / "bin/gh").open("a") as stream:
     stream.write("# changed\\n")
@@ -597,9 +597,9 @@ with (CASE / "bin/gh").open("a") as stream:
         self.assertEqual(result.returncode, 1)
         record = run_record(case)
         self.assertEqual(record["outcome"], "none")
-        self.assertEqual(record["start_args"], ["--model", "configured"])
+        self.assertEqual(record["start_args"], ["--option", "configured"])
         self.assertEqual(called(case)["argv"][:3],
-                         ["exec", "--model", "configured"])
+                         ["exec", "--option", "configured"])
         self.assertFalse(record["integrity_passed"])
         self.assertEqual(record["integrity_changed"], ["bin/gh"])
 

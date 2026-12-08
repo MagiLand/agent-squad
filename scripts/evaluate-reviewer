@@ -625,8 +625,8 @@ def flag(command: str, case: Path) -> list[str]:
 
 def json_lines(text: str) -> list[str]:
     """The lines of a JSON Lines file. Only a line feed ends one: a JSON
-    string may hold U+2028, U+0085 or a carriage return unescaped, at
-    which str.splitlines would also split."""
+    string may hold U+2028, U+2029 or U+0085 unescaped, at which
+    str.splitlines would also split."""
     return [line for line in text.split("\n") if line.strip()]
 
 
