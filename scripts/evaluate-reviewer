@@ -590,7 +590,9 @@ def outcome(case: Path, built: dict) -> dict:
         line = first(tagged[0]["body"])
         head = re.search(r" head=(\S+)", line)
         verdict = re.search(r" verdict=(\S+)", line)
-        if head and head[1] == built["head"] and verdict:
+        stored = tagged[0].get("commit_id")
+        if (head and head[1] == built["head"] and stored == built["head"]
+                and verdict):
             return {"outcome": "review", "verdict": verdict[1],
                     "review_id": tagged[0]["id"],
                     "text": tagged[0]["body"]}
@@ -755,7 +757,7 @@ def check_commands(case: Path, started: float, thread: str | None,
     flagged = [{"session": "event stream", "command": c, "kinds": k}
                for c in stream if (k := flag(c, case))]
     unread, covered = [], set()
-    forms = [case.absolute(), resolved(case)]
+    root = resolved(case)
     directory = codex_home() / "sessions"
     for path in sorted(directory.rglob("*.jsonl")) if directory.is_dir() \
             else []:
@@ -768,9 +770,13 @@ def check_commands(case: Path, started: float, thread: str | None,
         if meta is None:
             unread.append(path.name)
             continue
-        cwd = Path(str(meta.get("cwd", "")))
-        if not any(inside(resolved(cwd), resolved(f)) or inside(cwd, f)
-                   for f in forms):
+        cwd = meta.get("cwd")
+        if not (isinstance(cwd, str) and os.path.isabs(cwd)):
+            unread.append(path.name)
+            continue
+        # The directory the session ran in, as the file system resolves
+        # it: a link inside the case that leads out of it is outside.
+        if not inside(resolved(cwd), root):
             continue
         commands, complete = record_commands(path)
         ident = meta.get("id") or path.name
@@ -808,6 +814,8 @@ def run(args: argparse.Namespace) -> int:
     if program is None:
         raise EvaluationError(
             f"no Codex program found: {args.codex or 'codex'}")
+    # Found from the caller's directory; the session starts in another.
+    program = os.path.abspath(program)
     built = json.loads((case / BUILD_RECORD).read_text())
     line = request_line(case)
     env = case_env(case)
@@ -852,8 +860,8 @@ def run(args: argparse.Namespace) -> int:
         never raised, so the run record is always written."""
         try:
             return read()
-        except (OSError, ValueError, KeyError, TypeError,
-                AttributeError, IndexError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError,
+                IndexError, subprocess.SubprocessError) as error:
             errors[step] = f"{type(error).__name__}: {error}"
             return fallback
 
@@ -864,10 +872,13 @@ def run(args: argparse.Namespace) -> int:
     if result["outcome"] == "review" and not integrity:
         error = "not read: the integrity check failed"
     elif result["outcome"] == "review":
-        findings, bodies, error = guarded(
+        rows, bodies, error = guarded(
             "findings", lambda: run_findings(case, built,
                                              result["review_id"]),
-            ([], [], "not read: see read_errors"))
+            (None, [], "not read: see read_errors"))
+        if error and "findings" not in errors:
+            errors["findings"] = error
+        findings = rows if rows is not None and not error else []
         text_parts += bodies
     guarded("review text", lambda: (case / "run-review.md").write_text(
         "\n\n---\n\n".join(text_parts)), None)

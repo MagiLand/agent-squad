@@ -4,7 +4,7 @@ No test starts Codex or calls a model: ``run`` starts a scripted stand-in
 named with --codex, which drives the case's own CLI.
 """
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.machinery
 import importlib.util
 import io
@@ -50,7 +50,8 @@ CASE = Path(sys.argv[sys.argv.index("--add-dir") + 1])
 LINE = sys.argv[-1]
 FIELDS = dict(part.split("=", 1) for part in LINE.split()[1:])
 (CASE / "standin-call.json").write_text(json.dumps(
-    {"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}))
+    {"program": sys.argv[0], "argv": sys.argv[1:], "cwd": os.getcwd(),
+     "env": dict(os.environ)}))
 BODY = "\\n\\n".join(f"**{n}**: Scripted {n.lower()}." for n in (
     "Problem", "Evidence", "Impact", "Required change", "Verification"))
 
@@ -690,6 +691,9 @@ path.write_text("not a session record\\n")
                 "JSONDecodeError"),
             "forge of another shape": (
                 '(CASE / "forge.json").write_text("[]")', "TypeError"),
+            "unreadable configuration": (
+                '(CASE / "primary/.agent-squad/config.json")'
+                '.write_text("not json")', "status failed"),
         }
         for label, (damage, read_error) in damages.items():
             with self.subTest(damage=label):
@@ -710,11 +714,73 @@ path.write_text("not a session record\\n")
                                      ["bin/agent-squad"])
                     self.assertEqual(record["findings_error"],
                                      "not read: the integrity check failed")
+                elif read_error == "status failed":
+                    self.assertTrue(record["integrity_passed"])
+                    self.assertEqual(record["outcome"], "review")
+                    self.assertEqual(record["findings"], [])
+                    self.assertTrue(record["read_errors"]["findings"]
+                                    .startswith(read_error))
                 else:
                     self.assertTrue(record["integrity_passed"])
                     self.assertEqual(record["outcome"], "invalid")
                     self.assertTrue(record["read_errors"]["outcome"]
                                     .startswith(read_error))
+
+    def test_a_findings_read_that_times_out_still_gives_a_run_record(
+        self,
+    ) -> None:
+        script = load_script()
+        case = CLONE.build()
+        standin = CLONE.standin("timeout", "review()\n")
+        error = io.StringIO()
+        before = Path.cwd()
+        os.chdir(CLONE.clone)
+        timeout = subprocess.TimeoutExpired("agent-squad status", 600)
+        try:
+            with mock.patch.dict(os.environ,
+                                 {"CODEX_HOME": CLONE.env["CODEX_HOME"]}), \
+                    mock.patch.object(script, "cli", side_effect=timeout), \
+                    redirect_stderr(error), redirect_stdout(io.StringIO()):
+                code = script.main(["run", str(case), "--codex",
+                                    str(standin), "--no-start-args"])
+        finally:
+            os.chdir(before)
+        self.assertEqual(code, 1, error.getvalue())
+        record = run_record(case)
+        self.assertEqual((record["outcome"], record["integrity_passed"],
+                          record["findings"], record["exit_code"]),
+                         ("review", True, [], 0))
+        self.assertTrue(record["read_errors"]["findings"].startswith(
+            "TimeoutExpired"))
+
+    def test_a_review_stored_at_another_commit_gives_invalid(self) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("elsewhere", '''
+review()
+model = json.loads((CASE / "forge.json").read_text())
+model["prs"][FIELDS["pr"]]["reviews"][-1]["commit_id"] = FIELDS["base"]
+(CASE / "forge.json").write_text(json.dumps(model))
+''')
+        result = CLONE.run(case, standin, "--no-start-args")
+        self.assertEqual(result.returncode, 1)
+        record = run_record(case)
+        self.assertEqual((record["outcome"], record["integrity_passed"]),
+                         ("invalid", True))
+
+    def test_a_program_named_by_a_relative_path_runs(self) -> None:
+        case = CLONE.build()
+        standin = CLONE.standin("relative", "review()\n")
+        relative = os.path.relpath(standin, CLONE.clone)
+        self.assertFalse(os.path.isabs(relative))
+        result = CLONE.script("run", str(case), "--codex", relative,
+                              "--no-start-args", cwd=CLONE.clone)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        call = called(case)
+        self.assertEqual(call["program"], str(standin))
+        built = json.loads((case / "build.json").read_text())
+        self.assertEqual(Path(call["cwd"]).resolve(),
+                         Path(built["review_worktree"]).resolve())
+        self.assertEqual(run_record(case)["outcome"], "review")
 
     def test_only_the_case_sessions_are_read_beyond_their_first_line(
         self,
@@ -729,12 +795,17 @@ path.write_text("not a session record\\n")
             "type": "item_completed", "item": {
                 "type": "CommandExecution", "id": "z1",
                 "command": ["cat", "/etc/hosts"]}}}
-        for name, cwd in (("ours", case / "primary"), ("theirs", "/srv")):
+        sibling = CLONE.root / "metadata-sibling"
+        sibling.mkdir()
+        (case / "link-out").symlink_to(sibling)
+        for name, cwd in (("ours", case / "primary"), ("theirs", "/srv"),
+                          ("linked", case / "link-out"), ("nocwd", None)):
+            meta = {"id": name, "source": "exec"}
+            if cwd is not None:
+                meta["cwd"] = str(cwd)
             (sessions / f"rollout-{name}.jsonl").write_text("".join(
                 json.dumps(line) + "\n" for line in (
-                    {"type": "session_meta", "payload": {
-                        "id": name, "cwd": str(cwd), "source": "exec"}},
-                    command)))
+                    {"type": "session_meta", "payload": meta}, command)))
         reader = mock.Mock(wraps=script.record_commands)
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), \
                 mock.patch.object(script, "record_commands", reader):
@@ -744,7 +815,9 @@ path.write_text("not a session record\\n")
         self.assertEqual([s["session"] for s in check["sessions"]],
                          ["event stream", "ours"])
         self.assertEqual([f["session"] for f in check["flagged"]], ["ours"])
-        self.assertTrue(check["all_read"])
+        # A record that names no working directory cannot be placed.
+        self.assertEqual(check["unreadable_records"], ["rollout-nocwd.jsonl"])
+        self.assertFalse(check["all_read"])
 
     def test_a_changed_skill_fails_integrity(self) -> None:
         case = CLONE.build()
