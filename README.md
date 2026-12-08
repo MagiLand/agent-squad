@@ -254,9 +254,15 @@ answers a pending human decision.
 
 Follow-up work the Implementer finds outside the Task becomes a new issue
 through `issue create`, labelled `needs-triage` and opened with the
-Implementer's `NOTE` line. It waits for your triage; the Implementer never
-starts work on it and lists it in its report. The repository needs a label
-named exactly `needs-triage`; without one the command creates nothing.
+Implementer's `NOTE` line, except that the follow-ups it accepts for one PR
+share one issue, titled `Follow-ups from PR #<PR>`, and a later one is stated
+in a comment on that issue while it is open. It waits for your triage; the
+Implementer never starts work on it and lists it in its report. The deferred
+findings of a closing pass are not among the follow-ups that share an issue.
+While the PR is open, leave the title of its follow-up issue, and the `NOTE`
+line and the origin line at the top of its body, as they are: the Implementer
+finds the issue by them. The repository needs a label named exactly
+`needs-triage`; without one the command creates nothing.
 
 After a merge that closes the issue, the Implementer applies the issue-
 closing rule your repository documents, if it documents one, through
@@ -400,7 +406,7 @@ shipped command path.
 | Commands | Purpose |
 | --- | --- |
 | `init`, `doctor`, `skill install` | Configure the consuming repository, diagnose prerequisites, install role skills. |
-| `issue view`, `issue list`, `issue comment`, `issue create`, `issue label` | Read the governing issue, comments, labels, milestone, dependencies, and configured paths; list a milestone's issues, issues with given labels, or issues in a state, each closed issue with the merged pull requests the forge links to it as closing it; post a marked Implementer note, such as a root cause, on an open issue; file follow-up work as a new issue labelled `needs-triage`; add or remove existing labels on an issue to apply a closing rule the repository documents, never removing `needs-triage`, `needs-info`, `ready-for-human`, or `wontfix`. |
+| `issue view`, `issue list`, `issue comment`, `issue create`, `issue label` | Read the governing issue, comments, labels, milestone, dependencies, and configured paths; list a milestone's issues, issues with given labels, or issues in a state, each closed issue with the merged pull requests the forge links to it as closing it; post a marked Implementer note, such as a root cause, on an open issue; file follow-up work as a new issue labelled `needs-triage`, except a later follow-up of a PR, which goes into a comment on that PR's open follow-up issue; add or remove existing labels on an issue to apply a closing rule the repository documents, never removing `needs-triage`, `needs-info`, `ready-for-human`, or `wontfix`. |
 | `pr create`, `pr report` | Publish the Task and implementation report, ending with `Closes #<issue>`, or with `Ref #<issue>` under `pr create --partial --task <file>` for a PR that delivers part of an issue and leaves it open; update the report on an open PR, keeping that footer. |
 | `pr head`, `pr reviews`, `pr checks`, `status` | Read exact revision identities, reviews, CI results at the PR head or a merged PR's merge commit, and derived workflow state. |
 | `forge get` | Read one path below the configured repository's API root as forge evidence, as the named role, printing JSON or text with control characters made visible or writing the answer's bytes to a file inside `scratch_root`. |

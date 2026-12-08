@@ -395,7 +395,8 @@ The follow-ups that you accept for one PR go into one issue, the PR's
 follow-up issue. The first time you defer a finding of the PR to follow-up
 work, whether an optional finding or a blocking finding that the Developer
 sent to a follow-up (section 5), file the issue with `agent-squad issue create
---as implementer --title <text> --body <file> --from-issue <N> --from-pr <PR>`
+--as implementer --title "Follow-ups from PR #<PR>" --body <file> --from-issue
+<N> --from-pr <PR>`
 and state the finding in the body. A later one gets no new issue: state the
 finding in a comment on that issue with `agent-squad issue comment --as
 implementer --issue <M> --body <file>`. Each of these `--deferred-to` replies
@@ -403,6 +404,52 @@ names that issue, and the reply on a blocking finding names it in its text. If
 that issue is no longer open, file a new one and use it from then on. Whether an optional finding gets
 a follow-up at all is still decided by the block above. The deferred findings
 of a closing pass keep their own rules in the paragraph above.
+
+The PR's follow-up issue has the title `Follow-ups from PR #<PR>`, with the
+PR's number and otherwise exactly so, capitals included. Give that title to no
+other issue: a follow-up issue for a deferred finding of a closing pass, and
+follow-up work that is not a finding of a PR, keep titles that describe the
+work. Before you file the PR's follow-up issue or state a finding in it, find
+out which issue it is, in this order:
+
+- (a) The issue named by the latest of your earlier replies that send a
+  finding of this PR to its follow-up issue, when that issue is open. Such a
+  reply is on a finding that is not a deferred finding of a closing pass,
+  which `status` shows with `deferred: true`. On an optional finding the
+  reply was made with `--deferred-to`; on a blocking finding it names the
+  issue in its text.
+- (b) Otherwise, an open issue that has exactly that title, when its body
+  begins with the Implementer's `NOTE` line and, after one empty line, an
+  origin line that names this PR, such as `Follow-up from issue #<N> and pull
+  request #<PR>.`. When more than one open issue qualifies, it is the one with
+  the lowest number.
+- (c) Otherwise, when no open issue has that title, there is none: file it.
+
+Read your replies with `agent-squad status --pr <PR> --json`, the open issues
+with `agent-squad issue list --state open --json`, and an issue with
+`agent-squad issue view --issue <M> --json`. The list only finds a candidate;
+step (b) checks it with `issue view`. When the issue that your replies name is
+no longer open, steps (b) and (c) find or file the new one, and it takes the
+same title.
+
+When steps (a) and (b) find none and an open issue has that title, that issue
+was not filed for this PR: do not use it, and file nothing. Report the issue to
+the Developer and wait. When the issue that step (b) finds carries no label, use
+it and also report its number to the Developer, as section 2 says after exit 3
+of `issue create`.
+
+State each finding in the PR's follow-up issue once. Every statement of a
+finding there, in the body or in a comment, names the finding by its ID
+(`REV-<n>`). Before you state a finding there, read the issue with `issue
+view`, and do not state a finding that the issue already states. Reply on the
+finding either way: with `--deferred-to` on an optional finding, and naming
+the issue in its text on a blocking finding.
+
+When `issue create` refuses the title because an open issue has it, apply step
+(b) and the rule on an issue that was not filed for this PR to the issue that
+the error names, and file under no other title. After a failed forge call of
+`issue create`, section 12 comes first: run the command once more without
+this look-up, and when that run is refused, report to the Developer and wait.
 
 ## 7. Human decisions and Task amendments
 
