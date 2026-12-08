@@ -49,6 +49,10 @@ class LoopReportTests:
                   if (e["group"], e["command"]) == ("review", "post")]
         calls = f.read_model()["calls"]
         herdr = f.herdr_model()
+        # The records the run must leave unchanged hold the loop's calls.
+        self.assertTrue(calls)
+        self.assertTrue(herdr["calls"])
+        self.assertIsNotNone(launch)
         result = f.cli("events", "report")
         self.assertEqual(f.read_model()["calls"], calls)
         self.assertEqual(f.herdr_model(), herdr)

@@ -569,7 +569,8 @@ def read_store(
                     continue
                 try:
                     event = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    # Not JSON, not UTF-8, or nested too deeply to parse.
                     event = None
                 if isinstance(event, dict) and isinstance(
                     event.get("time"), str

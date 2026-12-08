@@ -435,10 +435,11 @@ class ReportTests(unittest.TestCase):
         store.save()
         with (store.directory / "events-2026-12.jsonl").open("ab") as stream:
             stream.write(b"\nnot json\n[1]\n{\"time\": 5}\n\xff\n"
+                         + b"[" * 100000 + b"\n"
                          b"{\"time\": \"2026-12-01T09:5")
         result = store.report()
         self.assertEqual(result["store"],
-                         {"files": 1, "events": 1, "skipped_lines": 5})
+                         {"files": 1, "events": 1, "skipped_lines": 6})
         self.assertTrue(self.row(result, 7)["approved"])
 
     def test_a_missing_store_prints_zeros(self) -> None:
