@@ -386,9 +386,10 @@ def rerun_decision(
     returned with the decision.
 
     A failed summary, a check with no Actions job, a unit read twice with
-    different states or no longer failed, a unit at the limit, or a head
-    that changed, also while the units were read, refuses at once
-    (GateError); a unit that has not
+    different states or no longer failed, a unit at the limit, a head
+    that changed, also while the units were read, or a failed check that
+    the checks read after the units' reads adds or no longer shows,
+    refuses at once (GateError); a unit that has not
     completed, or a wait that has not passed, gives the ``not yet:``
     message to wait on or to refuse with. The units come ordered by ID.
     """
@@ -445,30 +446,34 @@ def rerun_decision(
         )
     before = [check for check in checks if check.result == "failed"]
     after = [check for check in again if check.result == "failed"]
+
+    def described(check: Check) -> str:
+        # A check is told apart by its name and URL, never by its name
+        # alone: two GitHub workflow runs can each have a job of one name
+        # (REV-11 of PR #213). A check that no unit read matched shows its
+        # own URL.
+        found = sorted({
+            item[2:] for item in failed
+            if item[:2] == (check.name, check.url)
+        })
+        if not found:
+            return visible(check.name) + (
+                f" ({visible(check.url)})" if check.url else ""
+            )
+        return visible(check.name) + "".join(
+            f" ({name} {unit_id} at attempt {attempt})"
+            for unit_id, attempt in found
+        )
+
     added = [check for check in after if check not in before]
     if added:
         # A check that failed, or failed again, since the first checks
         # read, such as a Forgejo job at a higher attempt, was not judged:
         # refuse at once, so that no later read takes it as judged.
-        def described(check: Check) -> str:
-            return visible(check.name) + "".join(
-                f" ({name} {unit_id} at attempt {attempt})"
-                for unit_id, attempt in sorted({
-                    item[2:] for item in failed if item[0] == check.name
-                })
-            )
-
         raise GateError(
             "no rerun sent: these checks failed after the command's first"
             " read: " + ", ".join(described(check) for check in added)
         )
-    gone = {check.name for check in before if check not in after}
-    if gone:
-        # Only checks that stopped failing: read again, and keep as judged
-        # only the failures both reads showed.
-        return [units[key] for key in sorted(units)], (
-            "not yet: the failed checks changed while they were read"
-        ), frozenset(item for item in failed if item[0] not in gone)
     if refused:
         raise GateError(
             "no rerun sent: these failed checks have no Actions job of this"
@@ -500,6 +505,16 @@ def rerun_decision(
             " for " + ", ".join(
                 f"{name} {unit.id} (attempt {unit.attempt})" for unit in spent
             )
+        )
+    gone = [check for check in before if check not in after]
+    if gone:
+        # A check that stopped failing during the units' reads refuses,
+        # after every other refusal, rather than waiting: the checks are
+        # read again before the command runs again (REV-10 of PR #213).
+        raise GateError(
+            "no rerun sent: these checks stopped failing while the checks"
+            " were read: " + ", ".join(described(check) for check in gone)
+            + "; read the checks again"
         )
     running = [unit for unit in ordered_units if not unit.completed]
     if running:

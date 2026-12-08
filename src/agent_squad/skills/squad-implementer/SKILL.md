@@ -295,6 +295,11 @@ asking the Developer, under these rules.
    - When the error names checks that failed after the command's first
      read, judge them under rules 1 to 5, and run the command again only
      when they allow it.
+   - When the error names checks that stopped failing while the checks
+     were read, read `agent-squad pr checks --pr <PR> --failed-logs --json`
+     again, adding `--merge-commit` after a merge, and act on it as on any
+     read: run the command again only when every failed check there is one
+     you have judged and rules 1 to 5 allow it.
    - When the error says that the forge accepted the reruns and that they
      are not visible yet, launch no Reviewer and do not merge: report it to
      the Developer and wait.

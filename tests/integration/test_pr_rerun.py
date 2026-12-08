@@ -184,19 +184,25 @@ class RerunMixin:
                            *args, "--json"])
         return status, out.getvalue(), err.getvalue()
 
-    def on_second_checks_read(self, change):
-        """Patch the adapter so that ``change`` runs just before the
-        second checks read, the one after the units' reads."""
+    def on_checks_reads(self, changes: dict):
+        """Patch the adapter so that ``changes[n]`` runs just before its
+        n-th checks read; each read of a decision reads the checks twice,
+        before and after the units' reads."""
         read = self.adapter.checks
         calls = [0]
 
         def checks(forge, sha):
             calls[0] += 1
-            if calls[0] == 2:
-                change()
+            if calls[0] in changes:
+                changes[calls[0]]()
             return read(forge, sha)
 
         return patch.object(self.adapter, "checks", checks)
+
+    def on_second_checks_read(self, change):
+        """``change`` runs just before the checks read after the units'
+        reads."""
+        return self.on_checks_reads({2: change})
 
     def close_pr(self, *, merged: bool = True) -> None:
         model = self.f.read_model()
@@ -481,9 +487,14 @@ class RerunMixin:
         with self.on_second_checks_read(another_fails):
             status, _, err = self.cli_on_clock(10_000, "--wait", "300")
         self.assertEqual(status, 4, err)
-        self.assertEqual(err, (
+        # No unit read matched the new check, so it shows its own URL
+        # (REV-11 of PR #213).
+        self.assertTrue(err.startswith(
             "error: no rerun sent: these checks failed after the command's"
-            f" first read: {self.check_name('test')}\n"))
+            f" first read: {self.check_name('test')} ("), err)
+        self.assertTrue(err.endswith("/job/11)\n" if self.unit_name
+                                     == "workflow run" else "/jobs/0)\n"),
+                        err)
         self.assertEqual(self.clock.sleeps, [])
         self.assertEqual(self.rerun_requests(), [])
 
@@ -517,6 +528,76 @@ class RerunMixin:
                       err)
         self.assertEqual(self.clock.sleeps, [])
         self.assertEqual(self.rerun_requests(), [])
+
+    # REV-10 of PR #213: a check that stops failing during the units'
+    # reads refuses, and only after every other refusal.
+    def assert_refused_at_once(self, status: int, err: str) -> None:
+        self.assertEqual(status, 4, err)
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertEqual(self.rerun_requests(), [])
+
+    def test_a_check_that_stops_failing_during_the_units_reads_refuses(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED), job("lint", group=2)])
+        with self.on_second_checks_read(lambda: self.seed([
+                job("unit", ended=ENDED),
+                job("lint", result="success", group=2)])):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assert_refused_at_once(status, err)
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks stopped failing while the"
+            f" checks were read: {self.check_name('lint')}"
+            f" ({self.unit_name} {self.unit_of('lint')} at attempt 1);"
+            " read the checks again\n"))
+
+    def test_a_new_failure_is_named_although_another_check_recovers(
+            self) -> None:
+        # The first decision waits; the second reads a new failure,
+        # ``test``, in both of its reads while ``lint`` stops failing.
+        a, b = job("unit", ended=ENDED), job("lint", ended=ENDED, group=2)
+        c = job("test", ended=ENDED, group=3)
+        self.seed([a, b])
+        with self.on_checks_reads({
+                3: lambda: self.seed([a, b, c]),
+                4: lambda: self.seed([
+                    a, job("lint", result="success", ended=ENDED, group=2),
+                    c])}):
+            status, _, err = self.cli_on_clock(30, "--wait", "300")
+        self.assertEqual(status, 4, err)
+        self.assertEqual(len(self.clock.sleeps), 1)
+        self.assertEqual(self.rerun_requests(), [])
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks failed after the command's"
+            f" first read: {self.check_name('test')}"
+            f" ({self.unit_name} {self.unit_of('test')} at attempt 1)\n"))
+
+    def test_a_check_with_no_job_refuses_although_another_recovers(
+            self) -> None:
+        self.seed([job("unit", ended=ENDED), job("lint", group=2)])
+        self.other_status()
+
+        def lint_recovers() -> None:
+            self.seed([job("unit", ended=ENDED),
+                       job("lint", result="success", group=2)])
+            self.other_status()
+
+        with self.on_second_checks_read(lint_recovers):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assert_refused_at_once(status, err)
+        self.assertTrue(err.startswith(
+            "error: no rerun sent: these failed checks have no Actions job"
+        ), err)
+
+    def test_the_limit_refuses_although_another_check_recovers(
+            self) -> None:
+        self.seed([job("unit", attempt=4, ended=ENDED),
+                   job("lint", group=2)])
+        with self.on_second_checks_read(lambda: self.seed([
+                job("unit", attempt=4, ended=ENDED),
+                job("lint", result="success", group=2)])):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assert_refused_at_once(status, err)
+        self.assertIn("the limit of 3 reruns is reached", err)
 
     # REV-2 of PR #213: a read that ends after a deadline.
     def test_an_eligible_read_that_ends_after_the_wait_sends_nothing(
@@ -789,6 +870,34 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
         model = self.f.read_model()
         model["actions"]["runs"][str(run)].update(fields)
         self.f.save_model(model)
+
+    # REV-11 of PR #213: two workflow runs each with a job of one name.
+    def test_a_new_failure_of_a_shared_name_names_its_own_check(
+            self) -> None:
+        self.seed([job("shared", ended=ENDED)])
+        with self.on_second_checks_read(lambda: self.seed([
+                job("shared", ended=ENDED),
+                job("shared", ended=ENDED, group=2)])):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assert_refused_at_once(status, err)
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks failed after the command's"
+            " first read: shared (https://github.com/MagiLand/trial/actions"
+            "/runs/502/job/11)\n"))
+
+    def test_a_recovered_check_of_a_shared_name_names_only_itself(
+            self) -> None:
+        self.seed([job("shared", ended=ENDED),
+                   job("shared", ended=ENDED, group=2)])
+        with self.on_second_checks_read(lambda: self.seed([
+                job("shared", ended=ENDED),
+                job("shared", result="success", ended=ENDED, group=2)])):
+            status, _, err = self.cli_on_clock(10_000, "--wait", "300")
+        self.assert_refused_at_once(status, err)
+        self.assertEqual(err, (
+            "error: no rerun sent: these checks stopped failing while the"
+            " checks were read: shared (workflow run 502 at attempt 1);"
+            " read the checks again\n"))
 
     # REV-4 of PR #213.
     def test_a_run_read_in_two_states_sends_nothing(self) -> None:
