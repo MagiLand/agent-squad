@@ -796,13 +796,15 @@ its write landed." When a command exits 1 with such an error:
      call, as the error names it, to the Developer in this conversation,
      and wait.
 - For `pr rerun`, the read of step 1 is `pr checks`: wait half a minute and
-  read `agent-squad pr checks --pr <PR> --json`, adding `--merge-commit`
-  after a merge. When `summary` is no longer `failed`, the rerun started:
-  carry on with rule 7 of section 3. When it is still `failed`, and every
-  failed check there is one you have judged, run the same command once
-  more; the forge keeps the count, so a repeated command cannot exceed the
-  limit. When another check failed, judge it under rules 1 to 5 of section
-  3 first. If that second run fails as well, stop and report, as in step 4.
+  read `agent-squad pr checks --pr <PR> --failed-logs --json`, adding
+  `--merge-commit` after a merge. When `summary` is no longer `failed`, the
+  rerun started: carry on with rule 7 of section 3. When it is still
+  `failed`, judge every failed check there that you have not judged under
+  rules 1 to 5 of section 3. Run the same command once more only when those
+  rules allow a rerun for every failed check there; the forge keeps the
+  count, so a repeated command cannot exceed the limit. Otherwise do what
+  section 3 says for a failed check that you may not rerun. If that second
+  run fails as well, stop and report, as in step 4.
 - `pr create` and `issue create` have no number to re-read, and they check
   for their own earlier write, so skip step 1 and run the command once more.
   When `issue create` refuses because an open issue has the same title, or

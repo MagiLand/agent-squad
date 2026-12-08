@@ -341,7 +341,7 @@ def pr_rerun(
     head = merged_commit(pr) if merge_commit else pr.head
     start = time.monotonic()
     last_not_yet = None
-    judged: frozenset[str] | None = None
+    judged: frozenset[tuple] | None = None
     while True:
         units, not_yet, failed = rerun_decision(
             forge, number, head, merge_commit, judged,
@@ -374,14 +374,16 @@ def pr_rerun(
 
 def rerun_decision(
     forge: Forge, number: int, head: str, merge_commit: bool,
-    judged: frozenset[str] | None = None,
-) -> tuple[list[RerunUnit], str | None, frozenset[str]]:
+    judged: frozenset[tuple] | None = None,
+) -> tuple[list[RerunUnit], str | None, frozenset[tuple]]:
     """One read and decision of `pr rerun` (#203).
 
-    ``judged`` holds the names of the failed checks of the command's first
-    read, the ones the Implementer judged; a later read with another
-    failed check refuses (REV-1 of PR #213, a Task amendment). The names
-    of this read's failed checks are returned with the decision.
+    ``judged`` holds the failed checks of the command's first read, the
+    ones the Implementer judged, each as its name, its URL, and its unit's
+    ID and attempt, so a failure of another job or attempt under the same
+    name does not match; a later read with another failed check refuses
+    (REV-1 of PR #213, a Task amendment). This read's failed checks are
+    returned with the decision.
 
     A failed summary, a check with no Actions job, a unit read twice with
     different states or no longer failed, a unit at the limit, or a head
@@ -403,17 +405,8 @@ def rerun_decision(
             f"no rerun sent: the checks at {head} are"
             f' {record["summary"]}, not failed'
         )
-    failed = frozenset(
-        check.name for check in checks if check.result == "failed"
-    )
-    if judged is not None and failed - judged:
-        raise GateError(
-            "no rerun sent: these checks failed after the command's first"
-            " read: " + ", ".join(visible(name) for name in sorted(
-                failed - judged
-            ))
-        )
     units: dict[int, RerunUnit] = {}
+    failed: set[tuple] = set()
     refused = []
     name = forge.rerun_unit_name
     for check in checks:
@@ -422,8 +415,9 @@ def rerun_decision(
         try:
             unit = forge.rerun_unit(check, head)
         except NoJobLog as error:
-            refused.append(f"{visible(check.name)} ({visible(str(error))})")
+            refused.append(f"{visible(check.name)} ({error})")
             continue
+        failed.add((check.name, check.url, unit.id, unit.attempt))
         earlier = units.setdefault(unit.id, unit)
         if earlier != unit:
             # Two failed checks of one unit read it in two states: it
@@ -445,6 +439,17 @@ def rerun_decision(
         raise GateError(
             "no rerun sent: these failed checks have no Actions job of this"
             " repository and cannot be rerun: " + "; ".join(refused)
+        )
+    if judged is not None and not failed <= judged:
+        raise GateError(
+            "no rerun sent: these checks failed after the command's first"
+            " read: " + ", ".join(
+                f"{visible(check_name)} ({name} {unit_id} at attempt"
+                f" {attempt})"
+                for check_name, _, unit_id, attempt in sorted(
+                    failed - judged, key=lambda item: item[2:] + item[:1]
+                )
+            )
         )
     ordered_units = [units[key] for key in sorted(units)]
     passed = [unit for unit in ordered_units if not unit.failed]
@@ -468,7 +473,7 @@ def rerun_decision(
             f"{name} {unit.id}" for unit in running
         ) + (" has" if len(running) == 1 else " have") + (
             " not completed"
-        ), failed
+        ), frozenset(failed)
     now = time.time()
     waits = [
         (RERUN_WAITS[unit.attempt - 1]
@@ -484,8 +489,8 @@ def rerun_decision(
                 f" {math.ceil(max(seconds, 0))} seconds left"
                 for seconds, unit in waits
             )
-        ), failed
-    return ordered_units, None, failed
+        ), frozenset(failed)
+    return ordered_units, None, frozenset(failed)
 
 
 def send_reruns(forge: Forge, units: list[RerunUnit]) -> list[RerunUnit]:
@@ -512,8 +517,7 @@ def send_reruns(forge: Forge, units: list[RerunUnit]) -> list[RerunUnit]:
             )
             raise ForgeError(
                 f"the forge accepted {accepted} before the request for"
-                f" {forge.rerun_unit_name} {unit.id} failed:"
-                f" {visible(str(error))}",
+                f" {forge.rerun_unit_name} {unit.id} failed: {error}",
                 error.status,
             ) from None
         sent.append(unit)
@@ -530,22 +534,27 @@ def confirm_reruns(
     ``passed``. Returns each unit's attempt as last read.
     """
     deadline = time.monotonic() + RERUN_CONFIRM_LIMIT
+    not_visible = AgentSquadError(
+        f"the forge accepted the reruns of {forge.rerun_unit_name} "
+        + ", ".join(str(unit.id) for unit in sent)
+        + f", but they are not visible yet after"
+        f" {RERUN_CONFIRM_LIMIT:.0f} seconds; a passed result read now may"
+        " be wrong"
+    )
     while True:
-        attempts = {unit.id: forge.read_unit(unit).attempt for unit in units}
-        # A read that ended after the limit does not count (REV-2 of
-        # PR #213).
+        attempts = {}
+        for unit in units:
+            # No read starts, and none counts, after the limit (REV-2 of
+            # PR #213).
+            if time.monotonic() > deadline:
+                raise not_visible
+            attempts[unit.id] = forge.read_unit(unit).attempt
         if (all(attempts[unit.id] > unit.attempt for unit in units)
                 and time.monotonic() <= deadline):
             return attempts
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise AgentSquadError(
-                f"the forge accepted the reruns of {forge.rerun_unit_name} "
-                + ", ".join(str(unit.id) for unit in sent)
-                + f", but they are not visible yet after"
-                f" {RERUN_CONFIRM_LIMIT:.0f} seconds; a passed result read"
-                " now may be wrong"
-            )
+            raise not_visible
         time.sleep(min(RERUN_CONFIRM_INTERVAL, remaining))
 
 

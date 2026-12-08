@@ -393,9 +393,16 @@ def execute(args: argparse.Namespace) -> dict:
         )
     if key == ("pr", "rerun"):
         # Like `pr checks`: no fetch and no Herdr read (#203).
-        return commands.pr_rerun(
-            forge, args.pr, args.wait, merge_commit=args.merge_commit,
-        )
+        try:
+            return commands.pr_rerun(
+                forge, args.pr, args.wait, merge_commit=args.merge_commit,
+            )
+        except AgentSquadError as error:
+            # Every error of the command may carry forge text: show its
+            # control characters, keeping the error's kind and so its exit
+            # status (REV-5 of PR #213).
+            error.args = (visible(str(error)), *error.args[1:])
+            raise
     if key == ("pr", "checks"):
         # Only the PR record and its checks: no fetch and no Herdr read.
         return commands.pr_checks(
