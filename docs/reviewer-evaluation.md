@@ -126,6 +126,8 @@ The check covers the commands of the session's event stream (`command_execution`
 
 `command_check` lists the `sessions` covered with the number of commands each, the `flagged` commands with their session and kinds, `unreadable_records` (records written during the run whose layout was not recognised), `spawned_without_record` (sub-agents the event stream names with no record found), and `all_read`, which is false whenever some commands could not be read. A run whose `all_read` is false has not shown that nothing was flagged.
 
+Because the check reads text, it also flags what only looks like an absolute path: Python's `/` operator in an inline script, a glob or a regular expression such as `!**/.git` or `(^|/)`, or a placeholder such as `<scratch>/name` in text the session writes. A lone `/` stays flagged, because it can name the root directory, as in `find /`. Read each flagged command before judging it.
+
 ## 5. One session at a time
 
 Make one run at a time, and not while another test job runs. A session may run the whole test suite with a job count of its own choosing.

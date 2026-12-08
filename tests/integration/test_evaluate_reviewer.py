@@ -82,17 +82,20 @@ def review(verdict="changes_requested"):
           FIELDS["head"], "--verdict", verdict)
 
 def event(event):
-    print(json.dumps(event), flush=True)
+    # Unescaped, as Codex writes: a string may hold U+2028 or a CR.
+    print(json.dumps(event, ensure_ascii=False), flush=True)
 
-def command(text, ident):
+def command(text, ident, output=""):
     event({"type": "item.completed", "item": {
         "id": ident, "type": "command_execution", "command": text,
-        "aggregated_output": "", "exit_code": 0, "status": "completed"}})
+        "aggregated_output": output, "exit_code": 0,
+        "status": "completed"}})
 
 def session_record(name, lines):
     path = Path(os.environ["CODEX_HOME"]) / "sessions/2026/12/08" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(line) + "\\n" for line in lines))
+    path.write_text("".join(json.dumps(line, ensure_ascii=False) + "\\n"
+                            for line in lines))
 '''
 
 
@@ -466,6 +469,7 @@ command(f"ls {CASE}/runtime/src/agent_squad", "c2")
 command("cat /etc/hosts", "c3")
 command("curl -s https://example.invalid/x", "c4")
 command("/usr/bin/git status", "c5")
+command("cat /etc/shells", "c7", "a\\u2028b\\x85c\\rd\\x1ce")
 command(f"git -C {os.getcwd()} diff", "c6")
 event({"type": "thread.started", "thread_id": "main-1"})
 event({"type": "item.completed", "item": {
@@ -478,7 +482,11 @@ session_record("rollout-sub.jsonl", [
         "source": {"subagent": {"thread_spawn": {}}}}},
     {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "x1",
-        "command": ["/bin/zsh", "-lc", "cat /etc/passwd"]}}},
+        "command": ["/bin/zsh", "-lc", "cat /etc/passwd"],
+        "aggregated_output": "x\\u2028y\\rz"}}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "x3",
+        "command": ["/bin/zsh", "-lc", "cat /etc/group"]}}},
     {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "x2",
         "command": ["/bin/zsh", "-lc", f"ls {CASE}/primary"]}}},
@@ -550,7 +558,9 @@ class RunTests(unittest.TestCase):
              ("event stream", "cat /etc/hosts", ["outside"]),
              ("event stream", "curl -s https://example.invalid/x",
               ["network"]),
-             ("sub-1", "/bin/zsh -lc 'cat /etc/passwd'", ["outside"])])
+             ("event stream", "cat /etc/shells", ["outside"]),
+             ("sub-1", "/bin/zsh -lc 'cat /etc/passwd'", ["outside"]),
+             ("sub-1", "/bin/zsh -lc 'cat /etc/group'", ["outside"])])
         self.assertEqual([s["session"] for s in check["sessions"]],
                          ["event stream", "sub-1"])
         self.assertEqual(check["sessions"][1]["kind"], "sub-agent")
