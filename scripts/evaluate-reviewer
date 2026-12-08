@@ -597,9 +597,13 @@ def outcome(case: Path, built: dict) -> dict:
                     "review_id": tagged[0]["id"],
                     "text": tagged[0]["body"]}
     elif not tagged and len(stops) == 1:
-        reason = re.search(r" reason=(\S+)", first(stops[0]["body"]))
-        return {"outcome": "stopped", "reason": reason[1] if reason else None,
-                "text": stops[0]["body"]}
+        line = first(stops[0]["body"])
+        head = re.search(r" head=(\S+)", line)
+        reason = re.search(r" reason=(\S+)", line)
+        if head and head[1] == built["head"]:
+            return {"outcome": "stopped",
+                    "reason": reason[1] if reason else None,
+                    "text": stops[0]["body"]}
     elif not tagged and not stops:
         return {"outcome": "none"}
     return {"outcome": "invalid", "reviews": len(tagged),
@@ -607,11 +611,18 @@ def outcome(case: Path, built: dict) -> dict:
 
 
 def run_findings(case: Path, built: dict, review_id: int) -> tuple:
-    """The finding roots of the review, read through the case's CLI."""
+    """The finding roots of the review, read through the case's CLI, and
+    whether the case's runtime accepts the review as a tagged review."""
     code, status, error = cli(case, case / "primary", "status", "--pr",
                               str(built["pull_request"]))
     if code or status is None:
-        return None, [], f"status failed: {error}"
+        return None, [], f"status failed: {error}", True
+    if review_id not in [r.get("id") for r in status.get("reviews", [])]:
+        reasons = [d.get("message") or d.get("reason") or str(d)
+                   for d in status.get("diagnostics", [])
+                   if isinstance(d, dict)]
+        return [], [], ("the case's status does not accept the review: "
+                        + "; ".join(map(str, reasons))), False
     rows, bodies = [], []
     for finding in status.get("findings", []):
         if finding.get("opening_review") != review_id:
@@ -626,7 +637,7 @@ def run_findings(case: Path, built: dict, review_id: int) -> tuple:
             "path": anchor.get("path"), "line": anchor.get("line"),
         })
         bodies.append(body)
-    return rows, bodies, None
+    return rows, bodies, None, True
 
 
 def handoff(case: Path, built: dict) -> str | None:
@@ -645,14 +656,21 @@ def flag(command: str, case: Path) -> list[str]:
     forms = {str(case.absolute()), str(resolved(case))}
     runtimes = {str(Path(form) / "runtime") for form in forms}
     kinds = []
-    paths = [os.path.normpath(part)
-             for match in ABSOLUTE_PATH.finditer(command)
-             for part in match[0].split(":") if part.startswith("/")]
-    for path in paths:
-        if any(path == r or path.startswith(r + "/") for r in runtimes):
-            kinds.append("runtime")
-        elif any(path == f or path.startswith(f + "/") for f in forms):
-            continue
+    written = [part for match in ABSOLUTE_PATH.finditer(command)
+               for part in match[0].split(":") if part.startswith("/")]
+    root = str(resolved(case))
+    for raw in written:
+        path = os.path.normpath(raw)
+        if any(path == f or path.startswith(f + "/") for f in forms):
+            # Inside the case by its spelling: judged where it resolves, so
+            # a link in the case that leads out of it is outside.
+            real = str(resolved(raw))
+            if not (real == root or real.startswith(root + "/")):
+                kinds.append("outside")
+            elif (any(path == r or path.startswith(r + "/") for r in runtimes)
+                  or real == root + "/runtime"
+                  or real.startswith(root + "/runtime/")):
+                kinds.append("runtime")
         elif not any(path == s or path.startswith(s + "/")
                      for s in SYSTEM_LOCATIONS):
             kinds.append("outside")
@@ -677,7 +695,7 @@ def stream_commands(path: Path) -> tuple[list[str], str | None, set, bool]:
     for line in json_lines(path.read_text(errors="replace")):
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             complete = False
             continue
         if not isinstance(event, dict):
@@ -703,7 +721,7 @@ def session_meta(path: Path) -> dict | None:
         with path.open(encoding="utf-8", errors="replace",
                        newline="\n") as handle:
             entry = json.loads(handle.readline())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(entry, dict) or entry.get("type") != "session_meta":
         return None
@@ -723,7 +741,7 @@ def record_commands(path: Path) -> tuple[list[str], bool]:
         try:
             entry = json.loads(line)
             payload = entry.get("payload") or {}
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             complete = False
             continue
         kind = payload.get("type") if isinstance(payload, dict) else None
@@ -744,7 +762,7 @@ def record_commands(path: Path) -> tuple[list[str], bool]:
 
 def codex_home() -> Path:
     value = os.environ.get("CODEX_HOME")
-    return Path(value) if value else Path.home() / ".codex"
+    return Path(os.path.abspath(value)) if value else Path.home() / ".codex"
 
 
 def check_commands(case: Path, started: float, thread: str | None,
@@ -831,11 +849,15 @@ def run(args: argparse.Namespace) -> int:
     started, start_time = time.time(), now()
     cut_off = interrupted = False
     with (case / "run-events.jsonl").open("wb") as events, \
-            (case / "run-stderr.txt").open("wb") as errors:
-        process = subprocess.Popen(
-            command, cwd=built["review_worktree"], env=env,
-            stdin=subprocess.DEVNULL, stdout=events, stderr=errors,
-            start_new_session=True, shell=False)
+            (case / "run-stderr.txt").open("wb") as stderr:
+        try:
+            process = subprocess.Popen(
+                command, cwd=built["review_worktree"], env=env,
+                stdin=subprocess.DEVNULL, stdout=events, stderr=stderr,
+                start_new_session=True, shell=False)
+        except OSError as error:
+            raise EvaluationError(
+                f"the session could not start: {error}") from None
         try:
             process.wait(timeout=limit * 60)
         except subprocess.TimeoutExpired:
@@ -846,24 +868,32 @@ def run(args: argparse.Namespace) -> int:
             stop_group(process)
     ended = time.time()
     # The integrity check comes first, before any case program runs again.
-    try:
-        current = protected_files(case)
-        changed = sorted(key for key in {*built["files"], *current}
-                         if built["files"].get(key) != current.get(key))
-    except OSError as error:
-        changed = [f"unreadable: {error}"]
-    integrity = not changed
     errors: dict[str, str] = {}
+    stops = {"interrupted": interrupted}
 
     def guarded(step: str, read, fallback):
-        """A step that reads what the session left; a failure is recorded,
-        never raised, so the run record is always written."""
+        """A step that reads what the session left; a failure, Ctrl-C
+        included, is recorded, never raised, so the run record is always
+        written."""
         try:
             return read()
-        except (OSError, ValueError, KeyError, TypeError, AttributeError,
-                IndexError, subprocess.SubprocessError) as error:
+        except KeyboardInterrupt:
+            stops["interrupted"] = True
+            errors[step] = "KeyboardInterrupt"
+            return fallback
+        except Exception as error:
             errors[step] = f"{type(error).__name__}: {error}"
             return fallback
+
+    def compare() -> list[str]:
+        current = protected_files(case)
+        return sorted(key for key in {*built["files"], *current}
+                      if built["files"].get(key) != current.get(key))
+
+    changed = guarded("integrity", compare, None)
+    if changed is None:
+        changed = [f"unreadable: {errors.pop('integrity')}"]
+    integrity = not changed
 
     result = guarded("outcome", lambda: outcome(case, built),
                      {"outcome": "invalid"})
@@ -872,11 +902,14 @@ def run(args: argparse.Namespace) -> int:
     if result["outcome"] == "review" and not integrity:
         error = "not read: the integrity check failed"
     elif result["outcome"] == "review":
-        rows, bodies, error = guarded(
+        rows, bodies, error, accepted = guarded(
             "findings", lambda: run_findings(case, built,
                                              result["review_id"]),
-            (None, [], "not read: see read_errors"))
-        if error and "findings" not in errors:
+            (None, [], "not read: see read_errors", True))
+        if not accepted:
+            # The runtime's own reader rejects it: not a review at the head.
+            result = {"outcome": "invalid", "rejected_review": error}
+        elif error and "findings" not in errors:
             errors["findings"] = error
         findings = rows if rows is not None and not error else []
         text_parts += bodies
@@ -903,7 +936,7 @@ def run(args: argparse.Namespace) -> int:
         "minutes": round((ended - started) / 60, 2),
         "exit_code": process.returncode,
         "cut_off": cut_off,
-        "interrupted": interrupted,
+        "interrupted": stops["interrupted"],
         **result,
         "findings_error": error,
         "handoff": received,
@@ -918,7 +951,7 @@ def run(args: argparse.Namespace) -> int:
         "case", "outcome", "minutes", "cut_off", "integrity_passed",
     )} | {"flagged": len(record["command_check"]["flagged"])}, indent=2))
     passed = (record["outcome"] in ("review", "stopped") and integrity
-              and not cut_off and not interrupted and not errors)
+              and not cut_off and not record["interrupted"] and not errors)
     return 0 if passed else 1
 
 

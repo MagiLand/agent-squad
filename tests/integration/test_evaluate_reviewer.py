@@ -488,6 +488,8 @@ command(f"sed --file={CASE}/runtime/src/x.sed notes.txt", "c9")
 command(f"wc --files0-from={CASE}/primary/list --exec-path=/usr/lib", "c10")
 command("git fetch --url=https://example.invalid/x", "c11")
 command("env PATH=/usr/bin:/srv/tools make", "c12")
+os.symlink("/etc", CASE / "standin-link")
+command(f"cat {CASE}/standin-link/hosts", "c13")
 event({"type": "thread.started", "thread_id": "main-1"})
 event({"type": "item.completed", "item": {
     "id": "s1", "type": "collab_tool_call", "tool": "spawn_agent",
@@ -588,6 +590,8 @@ class RunTests(unittest.TestCase):
               f"sed --file={case}/runtime/src/x.sed notes.txt",
               ["runtime"]),
              ("event stream", "env PATH=/usr/bin:/srv/tools make",
+              ["outside"]),
+             ("event stream", f"cat {case}/standin-link/hosts",
               ["outside"]),
              ("sub-1", "/bin/zsh -lc 'cat /etc/passwd'", ["outside"]),
              ("sub-1", "/bin/zsh -lc 'cat /etc/group'", ["outside"]),
@@ -691,6 +695,9 @@ path.write_text("not a session record\\n")
                 "JSONDecodeError"),
             "forge of another shape": (
                 '(CASE / "forge.json").write_text("[]")', "TypeError"),
+            "deeply nested forge": (
+                '(CASE / "forge.json").write_text("[" * 100000)',
+                "RecursionError"),
             "unreadable configuration": (
                 '(CASE / "primary/.agent-squad/config.json")'
                 '.write_text("not json")', "status failed"),
@@ -730,53 +737,99 @@ path.write_text("not a session record\\n")
         self,
     ) -> None:
         script = load_script()
-        case = CLONE.build()
         standin = CLONE.standin("timeout", "review()\n")
-        error = io.StringIO()
-        before = Path.cwd()
-        os.chdir(CLONE.clone)
-        timeout = subprocess.TimeoutExpired("agent-squad status", 600)
-        try:
-            with mock.patch.dict(os.environ,
-                                 {"CODEX_HOME": CLONE.env["CODEX_HOME"]}), \
-                    mock.patch.object(script, "cli", side_effect=timeout), \
-                    redirect_stderr(error), redirect_stdout(io.StringIO()):
-                code = script.main(["run", str(case), "--codex",
-                                    str(standin), "--no-start-args"])
-        finally:
-            os.chdir(before)
-        self.assertEqual(code, 1, error.getvalue())
-        record = run_record(case)
-        self.assertEqual((record["outcome"], record["integrity_passed"],
-                          record["findings"], record["exit_code"]),
-                         ("review", True, [], 0))
-        self.assertTrue(record["read_errors"]["findings"].startswith(
-            "TimeoutExpired"))
+        failures = {
+            "TimeoutExpired": (
+                subprocess.TimeoutExpired("agent-squad status", 600), False),
+            "KeyboardInterrupt": (KeyboardInterrupt(), True),
+        }
+        for name, (failure, interrupted) in failures.items():
+            with self.subTest(failure=name):
+                case = CLONE.build()
+                error = io.StringIO()
+                before = Path.cwd()
+                os.chdir(CLONE.clone)
+                try:
+                    with mock.patch.dict(os.environ, {
+                            "CODEX_HOME": CLONE.env["CODEX_HOME"]}), \
+                            mock.patch.object(script, "cli",
+                                              side_effect=failure), \
+                            redirect_stderr(error), \
+                            redirect_stdout(io.StringIO()):
+                        code = script.main(["run", str(case), "--codex",
+                                            str(standin), "--no-start-args"])
+                finally:
+                    os.chdir(before)
+                self.assertEqual(code, 1, error.getvalue())
+                record = run_record(case)
+                self.assertEqual(
+                    (record["outcome"], record["integrity_passed"],
+                     record["findings"], record["exit_code"],
+                     record["interrupted"]),
+                    ("review", True, [], 0, interrupted))
+                self.assertTrue(record["read_errors"]["findings"].startswith(
+                    name))
 
-    def test_a_review_stored_at_another_commit_gives_invalid(self) -> None:
-        case = CLONE.build()
-        standin = CLONE.standin("elsewhere", '''
-review()
+    def test_a_review_or_stop_off_the_case_head_gives_invalid(self) -> None:
+        edit = '''
 model = json.loads((CASE / "forge.json").read_text())
-model["prs"][FIELDS["pr"]]["reviews"][-1]["commit_id"] = FIELDS["base"]
+pr = model["prs"][FIELDS["pr"]]
+{}
 (CASE / "forge.json").write_text(json.dumps(model))
-''')
-        result = CLONE.run(case, standin, "--no-start-args")
-        self.assertEqual(result.returncode, 1)
-        record = run_record(case)
-        self.assertEqual((record["outcome"], record["integrity_passed"]),
-                         ("invalid", True))
+'''
+        stop = '''
+squad("stop", "post", "--as", "reviewer", "--pr", FIELDS["pr"], "--head",
+      FIELDS["head"], "--reason", "design", "--body",
+      write("stop.md", "Scripted stop."))
+'''
+        variants = {
+            # The tag line names the head; the forge stored another commit.
+            "stored commit": "review()" + edit.format(
+                'pr["reviews"][-1]["commit_id"] = FIELDS["base"]'),
+            # Head and commit agree, but the runtime's reader rejects it.
+            "another pull request": "review()" + edit.format(
+                'r = pr["reviews"][-1]\n'
+                'r["body"] = r["body"].replace(" pr=7 ", " pr=8 ", 1)'),
+            "stop at another head": stop + edit.format(
+                'c = pr["conversation"][-1]\n'
+                'c["body"] = c["body"].replace(FIELDS["head"],'
+                ' FIELDS["base"], 1)'),
+        }
+        for label, body in variants.items():
+            with self.subTest(variant=label):
+                case = CLONE.build()
+                result = CLONE.run(case, CLONE.standin("elsewhere", body),
+                                   "--no-start-args")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                record = run_record(case)
+                self.assertEqual(
+                    (record["outcome"], record["integrity_passed"]),
+                    ("invalid", True))
+                if label == "another pull request":
+                    self.assertIn("does not accept the review",
+                                  record["rejected_review"])
 
     def test_a_program_named_by_a_relative_path_runs(self) -> None:
         case = CLONE.build()
-        standin = CLONE.standin("relative", "review()\n")
+        standin = CLONE.standin("relative", '''
+review()
+session_record("rollout-relative.jsonl", [
+    {"type": "session_meta", "payload": {
+        "id": "relative-1", "cwd": os.getcwd(), "source": "exec"}}])
+''')
         relative = os.path.relpath(standin, CLONE.clone)
         self.assertFalse(os.path.isabs(relative))
+        home = os.path.relpath(CLONE.env["CODEX_HOME"], CLONE.clone)
         result = CLONE.script("run", str(case), "--codex", relative,
-                              "--no-start-args", cwd=CLONE.clone)
+                              "--no-start-args", cwd=CLONE.clone,
+                              env={**CLONE.env, "CODEX_HOME": home})
         self.assertEqual(result.returncode, 0, result.stderr)
         call = called(case)
         self.assertEqual(call["program"], str(standin))
+        self.assertEqual(Path(call["env"]["CODEX_HOME"]),
+                         Path(CLONE.env["CODEX_HOME"]).absolute())
+        self.assertIn("relative-1", [s["session"] for s in run_record(
+            case)["command_check"]["sessions"]])
         built = json.loads((case / "build.json").read_text())
         self.assertEqual(Path(call["cwd"]).resolve(),
                          Path(built["review_worktree"]).resolve())
@@ -876,6 +929,14 @@ time.sleep(300)
                     self.assertIn(message, result.stderr)
                     self.assertFalse((case / "standin-call.json").exists())
                     self.assertFalse((case / "run.json").exists())
+        gone = CLONE.build()
+        built = json.loads((gone / "build.json").read_text())
+        shutil.rmtree(built["review_worktree"])
+        result = CLONE.run(gone, quick, "--no-start-args")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the session could not start", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((gone / "run.json").exists())
         missing = CLONE.script("run", str(case), "--no-start-args")
         self.assertEqual(missing.returncode, 1)
         self.assertIn("no Codex program found", missing.stderr)
