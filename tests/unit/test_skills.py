@@ -2080,8 +2080,9 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "defer a finding of the PR to follow-up work, whether an "
             "optional finding or a blocking finding that the Developer sent "
             "to a follow-up (section 5), file the issue with `agent-squad "
-            "issue create --as implementer --title <text> --body <file> "
-            "--from-issue <N> --from-pr <PR>` and state the finding in the "
+            "issue create --as implementer --title \"Follow-ups from PR "
+            "#<PR>\" --body <file> --from-issue <N> --from-pr <PR>` and "
+            "state the finding in the "
             "body. A later one gets no new issue: state the finding in a "
             "comment on that issue with `agent-squad issue comment --as "
             "implementer --issue <M> --body <file>`. Each of these "
@@ -2101,8 +2102,9 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "follow-up issue. The first time it defers a finding of the PR "
             "to follow-up work, whether an optional finding or a blocking "
             "finding that the Developer sent to a follow-up (rule 5), it "
-            "files the issue with `issue create --from-issue <N> --from-pr "
-            "<PR>` and states the finding in the body. A later one gets no "
+            "files the issue with `issue create --title \"Follow-ups from PR "
+            "#<PR>\" --from-issue <N> --from-pr <PR>` and states the finding "
+            "in the body. A later one gets no "
             "new issue: the Implementer states the finding in a comment on "
             "that issue with `issue comment`. Each of these `--deferred-to` "
             "replies names that issue, and the reply on a blocking finding "
@@ -2168,6 +2170,245 @@ class SeverityRuleSkillTests(unittest.TestCase):
         self.assertIn(
             "and the `deferred` counts of the reviews after it. **Severity "
             "weighed by how a defect is reached in v0.10.0.**", history)
+
+
+class FollowUpTitleSkillTests(unittest.TestCase):
+    """#207: the title of a PR's follow-up issue, in section 6 of the
+    Implementer skill and spec §12.2 rule 6, and the summaries of the rule."""
+
+    # (skill, spec): each point in the voice of each text; None when the
+    # specification says it in the skill's words.
+    TITLE = (
+        ("has the title `Follow-ups from PR #<PR>`, with the PR's number and "
+         "otherwise exactly so, capitals included", None),
+        ("Give that title to no other issue: a follow-up issue for a deferred "
+         "finding of a closing pass, and follow-up work that is not a finding "
+         "of a PR, keep titles that describe the work.",
+         "the Implementer gives that title to no other issue: a follow-up "
+         "issue for a deferred finding of a closing pass, and follow-up work "
+         "that is not a finding of a PR, keep titles that describe the "
+         "work."),
+        ("--title \"Follow-ups from PR #<PR>\" --body <file> --from-issue <N> "
+         "--from-pr <PR>` and state the finding in the body.",
+         "`issue create --title \"Follow-ups from PR #<PR>\" --from-issue <N> "
+         "--from-pr <PR>` and states the finding in the body."),
+        ("When the issue that your replies name is no longer open, steps (b) "
+         "and (c) find or file the new one, and it takes the same title.",
+         "When the issue that its replies name is no longer open, steps (b) "
+         "and (c) find or file the new one, and it takes the same title."),
+    )
+    # The look-up comes before either write, then its three steps, in this
+    # order (REV-1).
+    STEPS = (
+        ("Before you file the PR's follow-up issue or state a finding in it, "
+         "find out which issue it is, in this order:",
+         "Before the Implementer files the PR's follow-up issue or states a "
+         "finding in it, it finds out which issue that is, in this order:"),
+        ("(a) The issue named by the latest of your earlier replies that "
+         "send a finding of this PR to its follow-up issue, when that issue "
+         "is open. Such a reply is on a finding that is not a deferred "
+         "finding of a closing pass, which `status` shows with `deferred: "
+         "true`. On an optional finding the reply was made with "
+         "`--deferred-to`; on a blocking finding it names the issue in its "
+         "text.",
+         "(a) the issue named by the latest of its earlier replies that send "
+         "a finding of this PR to its follow-up issue, when that issue is "
+         "open; such a reply is on a finding that is not a deferred finding "
+         "of a closing pass, which `status` shows with `deferred: true`, and "
+         "on an optional finding it was made with `--deferred-to`, while on "
+         "a blocking finding it names the issue in its text;"),
+        ("(b) Otherwise, an open issue that has exactly that title, when its "
+         "body begins with the Implementer's `NOTE` line and, after one "
+         "empty line, an origin line that names this PR, such as `Follow-up "
+         "from issue #<N> and pull request #<PR>.`. When more than one open "
+         "issue qualifies, it is the one with the lowest number.",
+         "(b) otherwise an open issue that has exactly that title, when its "
+         "body begins with the Implementer's `NOTE` line and, after one "
+         "empty line, an origin line that names this PR, such as `Follow-up "
+         "from issue #<N> and pull request #<PR>.`; when more than one open "
+         "issue qualifies, it is the one with the lowest number;"),
+        ("(c) Otherwise, when no open issue has that title, there is none: "
+         "file it.",
+         "(c) otherwise, when no open issue has that title, there is none, "
+         "and the Implementer files it."),
+        ("Read your replies with `agent-squad status --pr <PR> --json`, the "
+         "open issues with `agent-squad issue list --state open --json`, and "
+         "an issue with `agent-squad issue view --issue <M> --json`. The list "
+         "only finds a candidate; step (b) checks it with `issue view`.",
+         "The Implementer reads its replies with `status --pr <PR> --json`, "
+         "the open issues with `issue list --state open --json`, and an "
+         "issue with `issue view --issue <M> --json`; the list only finds a "
+         "candidate, which step (b) checks with `issue view`."),
+    )
+    # Points 3 to 6.
+    POINTS = (
+        ("When steps (a) and (b) find none and an open issue has that title, "
+         "that issue was not filed for this PR: do not use it, and file "
+         "nothing. Report the issue to the Developer and wait.",
+         "When steps (a) and (b) find none and an open issue has that title, "
+         "that issue was not filed for this PR: the Implementer does not use "
+         "it, files nothing, reports the issue to the Developer, and waits."),
+        ("When the issue that step (b) finds carries no label, use it and "
+         "also report its number to the Developer, as section 2 says after "
+         "exit 3 of `issue create`.",
+         "When the issue that step (b) finds carries no label, the "
+         "Implementer uses it and also reports its number to the Developer, "
+         "as rule 2 says after exit 3 of `issue create`."),
+        ("Every statement of a finding there, in the body or in a comment, "
+         "names the finding by its ID (`REV-<n>`). Before you state a "
+         "finding there, read the issue with `issue view`, and do not state "
+         "a finding that the issue already states. Reply on the finding "
+         "either way: with `--deferred-to` on an optional finding, and "
+         "naming the issue in its text on a blocking finding.",
+         "every statement of a finding there, in the body or in a comment, "
+         "names the finding by its ID (`REV-<n>`), and before the "
+         "Implementer states a finding there, it reads the issue with `issue "
+         "view` and does not state a finding that the issue already states. "
+         "It replies on the finding either way: with `--deferred-to` on an "
+         "optional finding, and naming the issue in its text on a blocking "
+         "finding."),
+        ("When `issue create` refuses the title because an open issue has "
+         "it, apply step (b) and the rule on an issue that was not filed for "
+         "this PR to the issue that the error names, and file under no other "
+         "title. After a failed forge call of `issue create`, section 12 "
+         "comes first: run the command once more without this look-up, and "
+         "when that run is refused, report to the Developer and wait.",
+         "When `issue create` refuses the title because an open issue has "
+         "it, the Implementer applies step (b) and the rule on an issue that "
+         "was not filed for this PR to the issue that the error names, and "
+         "files under no other title. After a failed forge call of `issue "
+         "create`, rule 12 comes first: the command is run once more without "
+         "this look-up, and when that run is refused, the Implementer "
+         "reports to the Developer and waits."),
+    )
+
+    def setUp(self) -> None:
+        self.spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        self.spec = flat(self.spec_raw)
+        self.implementer_raw = packaged_skill("squad-implementer").decode()
+        self.skill = section(
+            self.implementer_raw, "## 6. Non-blocking and optional findings",
+            "## 7.")
+        self.rule = section(
+            section(self.spec, "### 12.2 `squad-implementer`: mandatory "
+                    "rules", "### 12.3"),
+            "6. **Non-blocking", "7. **Needs-human")
+
+    def texts(self) -> tuple[tuple[str, str], ...]:
+        return (("skill", flat(self.skill)), ("spec", self.rule))
+
+    def assert_points(self, points: tuple[tuple[str, str | None], ...]
+                      ) -> list[dict[str, int]]:
+        found = []
+        for skill, spec in points:
+            where = {}
+            for name, text in self.texts():
+                point = skill if name == "skill" or spec is None else spec
+                with self.subTest(source=name, point=point):
+                    self.assertIn(point, text)
+                    where[name] = text.find(point)
+            found.append(where)
+        return found
+
+    def test_the_title_is_fixed_and_reserved(self) -> None:
+        self.assert_points(self.TITLE)
+
+    def test_the_three_steps_come_in_order(self) -> None:
+        found = self.assert_points(self.STEPS)
+        for name, _ in self.texts():
+            with self.subTest(source=name):
+                places = [where[name] for where in found]
+                self.assertEqual(places, sorted(places))
+
+    def test_points_3_to_6(self) -> None:
+        self.assert_points(self.POINTS)
+
+    def test_the_points_stand_outside_the_block_after_the_rule(self) -> None:
+        runs = quote_runs(self.skill.encode())
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn(b"Follow-ups from PR", runs[0])
+        for name, text in self.texts():
+            with self.subTest(source=name):
+                rule = text.index("The follow-ups that you accept for one PR"
+                                  if name == "skill" else
+                                  "**One follow-up issue for each PR "
+                                  "(#205).**")
+                self.assertLess(rule, text.index("Follow-ups from PR #<PR>"))
+                # Every point follows the paragraph of #205.
+                self.assertLess(rule, text.index("(a) "))
+
+    def test_closing_pass_issues_keep_their_titles(self) -> None:
+        # The paragraph on deferred findings still files under a title that
+        # describes the work.
+        self.assertIn(
+            "file a follow-up issue with `agent-squad issue create --as "
+            "implementer --title <text> --body <file> --from-issue <N> "
+            "--from-pr <PR>` and reply", flat(self.skill))
+        self.assertIn(
+            "the Implementer files a follow-up issue with `issue create "
+            "--from-issue <N> --from-pr <PR>` and replies", self.rule)
+
+    def test_the_summaries_name_the_exception(self) -> None:
+        readme = flat((PROJECT_ROOT / "README.md").read_text())
+        self.assertIn(
+            "Follow-up work the Implementer finds outside the Task becomes a "
+            "new issue through `issue create`, labelled `needs-triage` and "
+            "opened with the Implementer's `NOTE` line, except that the "
+            "follow-ups it accepts for one PR share one issue, titled "
+            "`Follow-ups from PR #<PR>`, and a later one is stated in a "
+            "comment on that issue while it is open.", readme)
+        self.assertIn(
+            "The deferred findings of a closing pass are not among the "
+            "follow-ups that share an issue. While the PR is open, leave the "
+            "title of its follow-up issue, and the `NOTE` line and the origin "
+            "line at the top of its body, as they are: the Implementer finds "
+            "the issue by them.", readme)
+        # The sentence on the closing pass is as it was.
+        self.assertIn(
+            "The Implementer files a follow-up issue for each deferred "
+            "finding, and the PR then waits for your review before "
+            "merging.", readme)
+        self.assertIn(
+            "file follow-up work as a new issue labelled `needs-triage`, "
+            "except a later follow-up of a PR, which goes into a comment on "
+            "that PR's open follow-up issue;", readme)
+        implementer = section(self.spec, "### 4.2 Implementer", "### 4.3")
+        self.assertIn(
+            "so that it waits for triage and is not a Task (§7.2), except a "
+            "later follow-up of a PR, which it states in a comment on that "
+            "PR's open follow-up issue (§12.2 rule 6);", implementer)
+
+    def test_the_provenance_map_and_the_history_record_it(self) -> None:
+        def row(destination: str) -> str:
+            lines = [line for line in self.spec_raw.splitlines()
+                     if line.startswith(f"| [{destination}](")]
+            self.assertEqual(len(lines), 1)
+            return re.sub(r"\]\([^)]*\)", "]", lines[0].split(" | ")[-1])
+        for destination, tail in (
+                ("§4.2", "[#144], [#207] |"),
+                ("§7.5", "[#197], [#205] |"),
+                ("§12.2", "[#197], [#205], [#207] |"),
+                ("§12.3", "[#197], [#205], [#202] |"),
+                ("§20", "[#197], [#205], [#200], [#202], [#207] |")):
+            with self.subTest(destination=destination):
+                self.assertTrue(row(destination).endswith(tail))
+        history = section(self.spec, "## 20. Decision History",
+                          "# Appendix A")
+        entry = section(
+            history, "**The follow-up issue of a PR found by its title in "
+            "v0.10.0.**", "\0")
+        for part in (
+                "Finding REV-6 of pull request #206",
+                "is titled exactly `Follow-ups from PR #<PR>`",
+                "(a) the issue that the latest of its earlier replies",
+                "(b) otherwise an open issue with exactly that title",
+                "(c) otherwise, when no open issue has the title, it files "
+                "one.",
+                "Two sessions that work on one PR at the same time are not "
+                "covered.",
+                "under item 3 of the review-before-merge rule"):
+            with self.subTest(part=part):
+                self.assertIn(part, entry)
 
 
 class BaseCopySkillTests(unittest.TestCase):
