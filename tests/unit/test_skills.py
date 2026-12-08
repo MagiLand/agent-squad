@@ -2197,8 +2197,13 @@ class FollowUpTitleSkillTests(unittest.TestCase):
          "When the issue that its replies name is no longer open, steps (b) "
          "and (c) find or file the new one, and it takes the same title."),
     )
-    # The three steps, in this order.
+    # The look-up comes before either write, then its three steps, in this
+    # order (REV-1).
     STEPS = (
+        ("Before you file the PR's follow-up issue or state a finding in it, "
+         "find out which issue it is, in this order:",
+         "Before the Implementer files the PR's follow-up issue or states a "
+         "finding in it, it finds out which issue that is, in this order:"),
         ("(a) The issue named by the latest of your earlier replies that "
          "send a finding of this PR to its follow-up issue, when that issue "
          "is open. Such a reply is on a finding that is not a deferred "
