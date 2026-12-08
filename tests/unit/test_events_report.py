@@ -265,13 +265,17 @@ class ReportTests(unittest.TestCase):
         store.add("review", "post", review("changes_requested", 1, 1), pr=4)
         store.add("review", "post", review("approved", 2, optional=1), pr=4)
         store.add("review", "post", review("approved", 3), pr=4)
+        # An approval that a later pass does not repeat.
+        store.add("review", "post", review("approved", 1), pr=5)
+        store.add("review", "post", review("changes_requested", 2, 1), pr=5)
         store.save()
         result = store.report()
         self.assertEqual(
             [(r["pr"], r["complete"], r["approved"], r["passes"],
               r["first_approval"]) for r in result["pull_requests"]],
             [(1, False, True, 3, 2), (2, False, True, 3, 1),
-             (3, False, False, None, None), (4, True, True, 3, 2)])
+             (3, False, False, None, None), (4, True, True, 3, 2),
+             (5, True, False, 2, 1)])
         self.assertEqual(self.row(result, 3)["reviews"], [])
         figures = result["totals"]["pull_requests"]
         self.assertEqual(
