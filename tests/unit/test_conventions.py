@@ -902,6 +902,138 @@ class DecisionRecordTests(unittest.TestCase):
         ))["merge_hold"])
 
 
+STOPPED_REASON = "STOPPED is newer than the latest ordinary general DECISION"
+
+
+def on_finding(ident: int, *, author: str = "dev", line: bool = True,
+               fid: str = "REV-1") -> Evidence:
+    """A decision on one finding, with or without its record line."""
+    text = "> Developer: leave it out of this PR."
+    return decision(ident, finding=fid, author=author,
+                    body=record("finding") + "\n\n" + text if line else text)
+
+
+def general(ident: int, kind: str) -> Evidence:
+    """An ordinary general decision of ``kind``; ``hand`` has no line."""
+    quote = "\n\n> Developer: go on."
+    if kind == "hand":
+        return decision(ident, body="Written by hand: go on.")
+    if kind == "task-amendment":
+        return decision(ident, body=record(kind) + quote
+                        + "\n\n## Task\n\nNew task.")
+    budget = 5 if kind in ("closing-pass", "budget") else None
+    return decision(ident, budget=budget, body=record(kind) + quote)
+
+
+class FindingDecisionStopTests(unittest.TestCase):
+    """#214: only an ordinary general decision lifts a stop."""
+
+    def stop(self, ident: int, reason: str = "budget") -> Evidence:
+        return evidence(ident, render_line("stop", head=H, reason=reason))
+
+    def state(self, *conversation: Evidence, reviews: tuple = ()) -> dict:
+        return derive_state(snapshot(
+            reviews=reviews or (review(
+                10, "changes_requested",
+                findings="REV-1 [blocking] Finding"),),
+            comments=(root(9),), conversation=conversation))
+
+    def test_a_decision_on_a_finding_lifts_no_stop(self) -> None:
+        for name, decisions, kinds in (
+            ("record line", (on_finding(12),), ["finding"]),
+            ("no line, Implementer account",
+             (on_finding(12, line=False),), ["unknown"]),
+            ("no line, Developer account",
+             (on_finding(12, author="human", line=False),), ["unknown"]),
+            ("two findings",
+             (on_finding(12), on_finding(13, fid="REV-2", line=False)),
+             ["finding", "unknown"]),
+        ):
+            with self.subTest(name=name):
+                state = self.state(self.stop(11), *decisions)
+                # Each decision is read and listed, not dropped.
+                self.assertEqual(
+                    [(d["id"], d["kind"]) for d in state["decisions"]],
+                    [(d.id, k) for d, k in zip(decisions, kinds)])
+                self.assertEqual(state["general_decisions"], [])
+                self.assertEqual(state["diagnostics"], [])
+                self.assertTrue(state["gates"]["stopped"])
+                self.assertEqual(state["next_action"], "stopped")
+                self.assertEqual(state["reasons"], [STOPPED_REASON])
+
+    def test_an_older_general_decision_lifts_no_newer_stop(self) -> None:
+        for kind in ("continuation", "closing-pass", "hand"):
+            for name, conversation in (
+                ("before the stop",
+                 (general(11, kind), self.stop(12), on_finding(13))),
+                ("before an earlier stop",
+                 (self.stop(11, "repeat"), general(12, kind),
+                  self.stop(13), on_finding(14),
+                  on_finding(15, author="human", line=False))),
+            ):
+                with self.subTest(kind=kind, name=name):
+                    state = self.state(*conversation)
+                    self.assertEqual(len(state["general_decisions"]), 1)
+                    self.assertTrue(state["gates"]["stopped"])
+                    self.assertEqual(state["next_action"], "stopped")
+
+    def test_each_general_decision_lifts_it_in_either_order(self) -> None:
+        for kind in ("continuation", "closing-pass", "task-amendment",
+                     "hand", "budget", "answer"):
+            for order in ("finding first", "finding last"):
+                with self.subTest(kind=kind, order=order):
+                    pair = (on_finding(12), general(13, kind))
+                    if order == "finding last":
+                        pair = (general(12, kind), on_finding(13))
+                    state = self.state(self.stop(11), *pair)
+                    self.assertEqual(
+                        len(state["general_decisions"]), 1)
+                    self.assertFalse(state["gates"]["stopped"])
+                    self.assertNotEqual(state["next_action"], "stopped")
+
+    def test_records_and_standing_lines_still_lift_no_stop(self) -> None:
+        for body in (MERGE_INSTRUCTION, MERGE_WITHDRAWAL,
+                     record("task-approval") + "\n\n> Approved.",
+                     record("hold-release") + "\n\n> Released."):
+            for order in ("finding first", "finding last"):
+                with self.subTest(body=body, order=order):
+                    pair = (on_finding(12), decision(13, body=body))
+                    if order == "finding last":
+                        pair = (decision(12, body=body), on_finding(13))
+                    state = self.state(self.stop(11), *pair)
+                    self.assertEqual(len(state["decisions"]), 2)
+                    self.assertTrue(state["gates"]["stopped"])
+                    self.assertEqual(state["next_action"], "stopped")
+
+    def test_a_finding_decision_still_settles_its_question(self) -> None:
+        # needs_decision is unchanged: the decision on REV-1 answers the
+        # needs-human disposition, and the stop stays.
+        asked = reply(12, "DISPOSITION needs-human\nChoose.", root_id=9)
+        for decisions, needs in (((), True), ((on_finding(14),), False)):
+            with self.subTest(decided=bool(decisions)):
+                state = derive_state(snapshot(
+                    reviews=(review(10, "changes_requested",
+                                    findings="REV-1 [blocking] Finding"),),
+                    comments=(root(9), asked),
+                    conversation=(self.stop(13, "judgement"), *decisions)))
+                self.assertIs(state["gates"]["needs_decision"], needs)
+                self.assertTrue(state["gates"]["stopped"])
+                self.assertEqual(state["next_action"], "stopped")
+
+    def test_merge_needs_the_general_decision(self) -> None:
+        conversation = [self.stop(11, "scope"), on_finding(12),
+                        decision(13, body=MERGE_INSTRUCTION)]
+        for continued, expected in ((False, "approved"), (True, "merge")):
+            with self.subTest(continued=continued):
+                if continued:
+                    conversation.append(general(14, "continuation"))
+                state = self.state(*conversation, reviews=(review(15),))
+                self.assertIsNotNone(state["merge_instruction"])
+                self.assertTrue(state["approval"]["approved"])
+                self.assertIs(state["gates"]["stopped"], not continued)
+                self.assertEqual(state["next_action"], expected)
+
+
 class GrammarTests(unittest.TestCase):
     def test_all_tagged_lines_round_trip(self) -> None:
         lines = [

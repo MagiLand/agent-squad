@@ -1131,6 +1131,12 @@ def derive(
         if not d["merge_directive"] and d["kind"] not in RECORD_KINDS
     ]
     latest_decision = ordinary_decisions[-1] if ordinary_decisions else None
+    # Only an ordinary general decision lifts a stop: a decision on one
+    # finding settles its thread and lifts none (#214).
+    general_decisions = [
+        d for d in ordinary_decisions if d["finding"] == "none"
+    ]
+    latest_general = general_decisions[-1] if general_decisions else None
     latest_stop = stops[-1] if stops else None
     amendments = [d for d in decisions if d.get("task")]
     amendment = amendments[-1] if amendments else None
@@ -1231,7 +1237,7 @@ def derive(
         )
     )
     gates = {
-        "stopped": newer(latest_stop, latest_decision),
+        "stopped": newer(latest_stop, latest_general),
         "needs_decision": bool(needs_decision),
         "unanchored_findings": any(f["unanchored"] for f in blocking),
         "unaddressed_findings": bool(unaddressed),
@@ -1307,7 +1313,9 @@ def derive(
         "closed": ["PR is closed without a merge"],
         "approved": ["all six approval conditions hold"],
         "merge": ["approved with a standing merge instruction and no hold"],
-        "stopped": ["STOPPED is newer than the latest ordinary DECISION"],
+        "stopped": [
+            "STOPPED is newer than the latest ordinary general DECISION"
+        ],
         "needs_decision": [
             "a Developer decision or budget extension is required"
         ],
@@ -1373,9 +1381,7 @@ def derive(
         ],
         "unaddressed_findings": unaddressed,
         "decisions": decisions,
-        "general_decisions": [
-            d for d in ordinary_decisions if d["finding"] == "none"
-        ],
+        "general_decisions": general_decisions,
         "stops": stops,
         "budget": {
             "effective": effective,
