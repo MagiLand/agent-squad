@@ -531,6 +531,70 @@ session_record("rollout-other.jsonl", [
 ])
 '''
 
+# Seven commands, to the event stream as strings and to a sub-agent's
+# session record as argument arrays (#218).
+BOTH_READERS = '''
+review()
+outside = CASE.parent / f"{CASE.name}-elsewhere"
+outside.mkdir()
+(outside / "sample.txt").write_text("x\\n")
+links = CASE / "primary/linked dir"
+links.mkdir()
+os.symlink(outside, links / "out")
+STRINGS = [
+    f'cat "{links}/out/sample.txt"',
+    f"cat //{outside}/sample.txt",
+    "/bin/zsh -lc '/usr/bin/git fetch https://example.invalid/x'",
+    "env X=/usr/bin:https://example.invalid/x y",
+    "env PATH=/usr/bin:/srv/tools make",
+    f"/bin/bash -c '/usr/bin/cat {CASE}/runtime/x'",
+    "/bin/zsh -lc '/usr/bin/git -C /srv/x status'",
+]
+ARRAYS = [
+    ["cat", f"{links}/out/sample.txt"],
+    ["cat", f"//{outside}/sample.txt"],
+    ["/bin/zsh", "-lc", "/usr/bin/git fetch https://example.invalid/x"],
+    ["env", "X=/usr/bin:https://example.invalid/x", "y"],
+    ["env", "PATH=/usr/bin:/srv/tools", "make"],
+    ["/bin/bash", "-c", f"/usr/bin/cat {CASE}/runtime/x"],
+    ["/bin/zsh", "-lc", "/usr/bin/git -C /srv/x status"],
+]
+for number, text in enumerate(STRINGS):
+    command(text, f"c{number}")
+event({"type": "thread.started", "thread_id": "main-1"})
+event({"type": "item.completed", "item": {
+    "id": "s1", "type": "collab_tool_call", "tool": "spawn_agent",
+    "sender_thread_id": "main-1", "receiver_thread_ids": ["sub-1"],
+    "agents_states": {}, "status": "completed"}})
+session_record("rollout-readers.jsonl", [
+    {"type": "session_meta", "payload": {
+        "id": "sub-1", "cwd": str(CASE / "primary"),
+        "source": {"subagent": {"thread_spawn": {}}}}},
+    *[{"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": f"x{number}", "command": array}}}
+      for number, array in enumerate(ARRAYS)],
+])
+'''
+
+
+def linked_case(name: str) -> tuple[Path, Path]:
+    """A case directory whose `primary/linked dir` holds four links, and
+    the directory beside the case that its link `out` leads to (#218)."""
+    base = CLONE.root / name
+    case, outside = base / "Replay", base / "elsewhere"
+    (case / "runtime/src").mkdir(parents=True)
+    (case / "primary/plain dir").mkdir(parents=True)
+    (case / "primary/plain dir/in.txt").write_text("x\n")
+    outside.mkdir()
+    (outside / "sample.txt").write_text("x\n")
+    links = case / "primary/linked dir"
+    links.mkdir()
+    (links / "out").symlink_to(outside)
+    (links / "rt").symlink_to(case / "runtime/src")
+    (links / "home").symlink_to(case / "primary/plain dir")
+    (links / "dangle").symlink_to(base / "missing")
+    return case, outside
+
 
 class RunTests(unittest.TestCase):
     def test_a_review_gives_a_complete_run_record(self) -> None:
@@ -973,6 +1037,119 @@ session_record("rollout-dotdot.jsonl", [
         for case, command, kinds in checks:
             with self.subTest(command=command):
                 self.assertEqual(script.flag(command, case), kinds)
+
+    def test_a_quoted_path_is_resolved_as_far_as_it_exists(self) -> None:
+        script = load_script()
+        case, outside = linked_case("existing")
+        links = case / "primary/linked dir"
+        plain = case / "primary/plain dir"
+        # A link whose own name holds a space, and whose target is missing.
+        (links / "dang le").symlink_to(case.parent / "missing")
+        checks = [
+            # A link after the space in "linked dir" leads out of the case.
+            (f'cat "{links}/out/sample.txt"', ["outside"]),
+            (f"cat '{links}/out/sample.txt'", ["outside"]),
+            # A file that does not exist yet is judged where the link leads.
+            (f'cat "{links}/out/new.txt"', ["outside"]),
+            (f'cat "{links}/out/new file.txt"', ["outside"]),
+            # What follows the existing part is normalised up to a space.
+            (f'cat "{links}/missing/../../../../{outside.name}/x"',
+             ["outside"]),
+            # A `..` after the space in "plain dir" leaves the case.
+            (f'cat "{plain}/../../../{outside.name}/sample.txt"',
+             ["outside"]),
+            # A link whose target does not exist is judged where it points.
+            (f'cat "{links}/dangle/x"', ["outside"]),
+            (f'cat "{links}/dang le/x"', ["outside"]),
+            (f'cat "{links}/rt/x.py"', ["runtime"]),
+            (f'cat "{links}/rt/new file.py"', ["runtime"]),
+            (f'cat "{links}/home/in.txt"', []),
+            (f'cat "{links}/home/new file.txt"', []),
+            (f'cat "{plain}/in.txt"', []),
+            # No component "tool .." exists, so what follows the space is
+            # kept as written: the arguments of a shell's -c text.
+            ("/bin/zsh -lc '/srv/tool ../../../usr/share/x'", ["outside"]),
+            (f"/bin/zsh -lc '{case}/primary/tool ../../../../etc/x'", []),
+        ]
+        for command, kinds in checks:
+            with self.subTest(command=command):
+                self.assertEqual(script.flag(command, case), kinds)
+
+    def test_repeated_leading_slashes_are_read_as_one(self) -> None:
+        script = load_script()
+        case, outside = linked_case("slashes")
+        checks = [
+            # As a word, a quoted literal, a list part and a value after =.
+            (f"cat //{outside}/sample.txt", ["outside"]),
+            (f"cat /{outside}/sample.txt", ["outside"]),
+            (f'cat "//{outside}/a b.txt"', ["outside"]),
+            ("env PATH=/usr/bin:///srv/tools make", ["outside"]),
+            ("cat --file=///srv/x", ["outside"]),
+            # No URL scheme: "a" continues a path, "x" a longer word.
+            ("cat /usr/lib/a://srv/x", ["outside"]),
+            ("env X=/usr/bin:1x://srv/y z", ["outside"]),
+            ("env X=/usr/bin:-x://srv/y z", ["outside"]),
+            (f"cat //{case}/runtime/x", ["runtime"]),
+            (f"cat /{case}/runtime/x", ["runtime"]),
+            (f'cat "//{case}/runtime/a b"', ["runtime"]),
+            ("cat //usr/share/dict/words", []),
+            (f"cat /{case}/primary/x", []),
+            # The rest of a URL after its scheme, a file:// URL included.
+            ("/usr/bin/git fetch https://example.invalid/x", []),
+            ("env X=/usr/bin:https://example.invalid/x y", []),
+            ("/bin/zsh -lc '/usr/bin/git fetch https://example.invalid/x'",
+             []),
+            ("/bin/zsh -lc '/usr/bin/cat file:///srv/x'", []),
+            ("env X=/usr/bin:file:///srv/x y", []),
+            # A part made only of slashes, two or more, is not a path.
+            ('python3 -c "print(7 // 2)"', []),
+            ("grep -n '//' src/x.js", []),
+            ('node -e "1 // comment"', []),
+            ("find //", []),
+            ("find ///", []),
+            ("env X=/usr/bin:// y", []),
+            # So does a // before a space in a quoted literal.
+            ("node -e '// comment'", []),
+            ("grep -rn '// TODO' src", []),
+            # A lone / can name the root directory.
+            ("find /", ["outside"]),
+            ("grep -n '/ x' notes.txt", ["outside"]),
+        ]
+        for command, kinds in checks:
+            with self.subTest(command=command):
+                self.assertEqual(script.flag(command, case), kinds)
+
+    def test_both_readers_follow_a_link_and_repeated_slashes(self) -> None:
+        case = CLONE.build()
+        result = CLONE.run(case, CLONE.standin("readers", BOTH_READERS),
+                           "--no-start-args")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outside = case.parent / f"{case.name}-elsewhere"
+        through = f"{case}/primary/linked dir/out/sample.txt"
+        # The text of the event stream, then the text that the argument
+        # array of the session record gives.
+        flagged = [
+            (f'cat "{through}"', f"cat '{through}'", ["outside"]),
+            (f"cat //{outside}/sample.txt", None, ["outside"]),
+            ("env PATH=/usr/bin:/srv/tools make", None, ["outside"]),
+            (f"/bin/bash -c '/usr/bin/cat {case}/runtime/x'", None,
+             ["runtime"]),
+            ("/bin/zsh -lc '/usr/bin/git -C /srv/x status'", None,
+             ["outside"]),
+        ]
+        check = run_record(case)["command_check"]
+        # The two URL commands, which both readers read, are not flagged.
+        self.assertEqual(
+            [(f["session"], f["command"], f["kinds"])
+             for f in check["flagged"]],
+            [("event stream", text, kinds) for text, _, kinds in flagged]
+            + [("sub-1", joined or text, kinds)
+               for text, joined, kinds in flagged])
+        self.assertEqual(
+            [(s["session"], s.get("kind"), s["commands"], s["complete"])
+             for s in check["sessions"]],
+            [("event stream", None, 7, True), ("sub-1", "sub-agent", 7, True)])
+        self.assertTrue(check["all_read"])
 
     def test_only_the_case_sessions_are_read_beyond_their_first_line(
         self,
