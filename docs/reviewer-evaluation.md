@@ -118,7 +118,7 @@ After the session ends, however it ends, `run` first checks the integrity of `bi
 
 ### The flagged commands
 
-The check is an aid for the person who reads the run, not a guarantee. It reads the text of commands and cannot see what a program reads, nor a relative path that leads out of the case directory. A path inside the case directory by its spelling is judged where it resolves, so one through a symbolic link in the case that leads out of it counts as outside. A command is flagged when its text names, as a word, after `=` as in `--file=/a`, as part of a list such as `PATH=/a:/b`, or as a quoted literal, which is read whole with any spaces it holds:
+The check is an aid for the person who reads the run, not a guarantee. It reads the text of commands and cannot see what a program reads, nor a relative path that leads out of the case directory. A path inside the case directory by its spelling is judged where it resolves, so one through a symbolic link in the case that leads out of it counts as outside. A command is flagged when its text names, as a word, after `=` as in `--file=/a`, as part of a list such as `PATH=/a:/b`, or as a quoted literal, which is read whole with any spaces it holds; the text inside a quoted literal is still scanned, so a shell's `-c` text that starts with an absolute program, as in `sh -c '/bin/x /a'`, has its paths read too:
 
 - `outside`: an absolute path outside the case directory, other than a path under one of these system locations: `/bin`, `/sbin`, `/usr`, `/opt/homebrew`, `/System`, `/Library/Developer/CommandLineTools`, `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/fd`, `/dev/tty`;
 - `runtime`: the runtime copy in the case directory, which contains the merged code of the case's pull request;

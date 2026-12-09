@@ -57,8 +57,7 @@ NETWORK_PROGRAMS = (
 # An absolute path as a word or after `=`, as in `--file=/a`; a match
 # may be a list such as `/a:/b`, whose parts are classified one by one.
 ABSOLUTE_PATH = re.compile(r"(?<![\w.:~/$@%+-])/[^\s'\"`;|&<>(){}]*")
-# A quoted literal that is an absolute path is read whole, spaces included.
-QUOTED_PATH = re.compile(r"""(['"])(/[^'"\n]*)\1""")
+
 WORD = re.compile(r"[^\s'\"`;|&<>(){}]+")
 STOP_GRACE_SECONDS = 5.0
 RUN_RECORD = "run.json"
@@ -671,14 +670,35 @@ def handoff(case: Path, built: dict) -> str | None:
     return None
 
 
+def quoted_paths(command: str) -> list[tuple[int, str]]:
+    """Each quoted literal that begins with `/`, read whole up to its own
+    closing quote, spaces and the other quote character included, with
+    where it starts. A literal inside another one is found too. A literal
+    may be a whole shell command, such as the text of `sh -c '/bin/x /a'`;
+    the scan of the command text still finds the paths inside it."""
+    found = []
+    for index, mark in enumerate(command):
+        if mark in "'\"" and command[index + 1:index + 2] == "/":
+            end = command.find(mark, index + 1)
+            line = command.find("\n", index + 1)
+            if end != -1 and (line == -1 or end < line):
+                found.append((index + 1, command[index + 1:end]))
+    return found
+
+
 def flag(command: str, case: Path) -> list[str]:
     """Why a command's text is flagged: kinds of Part 3, in order."""
     forms = {str(case.absolute()), str(resolved(case))}
     runtimes = {str(Path(form) / "runtime") for form in forms}
     kinds = []
-    literals = [match[2] for match in QUOTED_PATH.finditer(command)]
-    rest = QUOTED_PATH.sub(" ", command)
-    literals += [match[0] for match in ABSOLUTE_PATH.finditer(rest)]
+    quoted = quoted_paths(command)
+    starts = {start for start, _ in quoted}
+    # Every path in the text, as before; a match where a quoted literal
+    # starts is that literal cut at its first space, so the literal stands
+    # for it.
+    literals = [text for _, text in quoted]
+    literals += [match[0] for match in ABSOLUTE_PATH.finditer(command)
+                 if match.start() not in starts]
     written = [part for literal in literals
                for part in literal.split(":") if part.startswith("/")]
     root = str(resolved(case))

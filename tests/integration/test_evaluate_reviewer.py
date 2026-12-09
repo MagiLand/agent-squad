@@ -490,6 +490,8 @@ command("git fetch --url=https://example.invalid/x", "c11")
 command("env PATH=/usr/bin:/srv/tools make", "c12")
 os.symlink("/etc", CASE / "standin-link")
 command(f"cat {CASE}/standin-link/hosts", "c13")
+# A shell's -c text that starts with an absolute program is still scanned.
+command("/bin/zsh -lc '/usr/bin/git -C /srv/elsewhere status'", "c14")
 event({"type": "thread.started", "thread_id": "main-1"})
 event({"type": "item.completed", "item": {
     "id": "s1", "type": "collab_tool_call", "tool": "spawn_agent",
@@ -515,6 +517,10 @@ session_record("rollout-sub.jsonl", [
     {"type": "event_msg", "payload": {"type": "item_completed", "item": {
         "type": "CommandExecution", "id": "x5",
         "command": ["ls", f"--directory={CASE}/primary", "--x=/srv"]}}},
+    {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "CommandExecution", "id": "x6",
+        "command": ["/bin/bash", "-c",
+                    f"/usr/bin/cat {CASE}/runtime/README.md"]}}},
 ])
 session_record("rollout-other.jsonl", [
     {"type": "session_meta", "payload": {"id": "other", "cwd": "/elsewhere",
@@ -593,11 +599,16 @@ class RunTests(unittest.TestCase):
               ["outside"]),
              ("event stream", f"cat {case}/standin-link/hosts",
               ["outside"]),
+             ("event stream",
+              "/bin/zsh -lc '/usr/bin/git -C /srv/elsewhere status'",
+              ["outside"]),
              ("sub-1", "/bin/zsh -lc 'cat /etc/passwd'", ["outside"]),
              ("sub-1", "/bin/zsh -lc 'cat /etc/group'", ["outside"]),
              ("sub-1", f"cat --file={case}/runtime/README.md", ["runtime"]),
              ("sub-1", f"ls --directory={case}/primary --x=/srv",
-              ["outside"])])
+              ["outside"]),
+             ("sub-1", f"/bin/bash -c '/usr/bin/cat {case}/runtime/README.md'",
+              ["runtime"])])
         self.assertEqual([s["session"] for s in check["sessions"]],
                          ["event stream", "sub-1"])
         self.assertEqual(check["sessions"][1]["kind"], "sub-agent")
@@ -932,6 +943,19 @@ session_record("rollout-dotdot.jsonl", [
             (spaced, f'cat "{spaced}/runtime/src/x.py"', ["runtime"]),
             (spaced, f'ls "{spaced}/primary/a b.txt"', []),
             (spaced, f'sed --file="{spaced}/runtime/x.sed" y', ["runtime"]),
+            # The other quote character inside a quoted path.
+            (short, f'cat "{base}/Replay\'s archive/x"', ["outside"]),
+            (short, f"cat '{base}/Replay\"s archive/x'", ["outside"]),
+            # A shell's -c text: read whole, and scanned for paths inside.
+            (short, "/bin/zsh -lc '/usr/bin/git -C /srv/x status'",
+             ["outside"]),
+            (short, f"/bin/bash -c '/usr/bin/cat {short}/runtime/x'",
+             ["runtime"]),
+            (short, f"/bin/bash -c '/usr/bin/cat {short}/primary/x'", []),
+            (spaced, f"/bin/bash -lc '/usr/bin/cat \"{spaced}/primary/a b\"'",
+             []),
+            (spaced, f"/bin/bash -lc '/usr/bin/cat \"{spaced}/runtime/a b\"'",
+             ["runtime"]),
             # Unquoted forms are read as before.
             (short, f"cat {short}/runtime/x", ["runtime"]),
             (short, "env PATH=/usr/bin:/srv/tools make", ["outside"]),
