@@ -363,7 +363,7 @@ class MarkdownLinkTests(unittest.TestCase):
         (repo / "out").symlink_to("..")
         self.write("repo/README.md", "\n".join((
             "A [link out](../outside.md) here.",
-            f"An [absolute link]({outside}) here.",
+            f"An [absolute link](<{outside}>) here.",
             "An [ignored file](.local/draft.md) here.",
             "An [untracked file](untracked.md) here.",
             "A [tracked symbolic link](link-out.md) here.",
