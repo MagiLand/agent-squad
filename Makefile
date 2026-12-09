@@ -25,7 +25,8 @@ doctor:
 lint:
 	$(PYTHON) -m pycodestyle src tests scripts scripts/measure-cli-processes \
 		scripts/run-smoke-tests scripts/run-test-files scripts/run-test-group \
-		scripts/check-commit-subjects tests/fixtures/gh
+		scripts/check-commit-subjects scripts/evaluate-reviewer \
+		tests/fixtures/gh
 	$(PYTHON) scripts/check-commit-subjects
 	$(PYTHON) -m unittest -q tests.unit.test_ci_groups \
 		tests.unit.test_repository_rules

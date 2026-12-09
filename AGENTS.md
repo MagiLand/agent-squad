@@ -8,7 +8,7 @@ Judgment that the checks cannot make:
 
 - Follow the specification's focused increments, one per pull request. Link the governing issue or specification section, list the exact verification commands and their results, and name any deliberate deviation from the specification.
 - Prefer combining small modules over creating shallow wrappers. Prefer `pathlib`, typed models and the standard library.
-- Give every protocol derivation, validator, configuration write, recovery path and Git identity check deterministic coverage (specification Section 16). Integration tests use temporary repositories and fake Herdr processes; tests never call real models.
+- Give every protocol derivation, validator, configuration write, recovery path and Git identity check deterministic coverage (specification Section 16). Integration tests use temporary repositories and fake Herdr processes; tests never call real models. An evaluation run of `scripts/evaluate-reviewer` calls a real model: it is never part of the automated suite, and an agent starts one only on the Developer's instruction.
 - Never report a command as passing until it has run successfully.
 - Preserve exact Git object identities. A detached worktree is not a security sandbox.
 - Do not commit credentials or generated review output.
