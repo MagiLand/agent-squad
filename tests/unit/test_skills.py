@@ -703,6 +703,9 @@ class CiResultSkillTests(unittest.TestCase):
                         ", [#214](https://github.com/MagiLand/agent-squad/"
                         "issues/214)" if destination in (
                             "§12.2", "§16.1", "§16.2", "§20")
+                        else "") + (
+                        ", [#211](https://github.com/MagiLand/agent-squad/"
+                        "issues/211)" if destination in ("§16.1", "§20")
                         else "") + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
@@ -2519,7 +2522,7 @@ class FollowUpTitleSkillTests(unittest.TestCase):
                 ("§12.2", "[#197], [#205], [#207], [#203], [#214] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
-                 " [#198], [#214] |")):
+                 " [#198], [#214], [#211] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
