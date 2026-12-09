@@ -374,7 +374,8 @@ define the exact grammar. In summary:
   `changed`, `none`); the CLI writes both into a `Decision record` line and
   `status` reports them. `STOPPED` halts automatic review until a later
   authorized continuation; standing merge instructions and withdrawals,
-  `task-approval`, and `hold-release` cannot provide that continuation. A new commit or Task amendment invalidates the earlier approval.
+  `task-approval`, `hold-release`, and a decision on a finding cannot provide
+  that continuation. A new commit or Task amendment invalidates the earlier approval.
 
 Forge writes require `--as implementer` or `--as reviewer`, subject to the
 command's role. GitHub tokens are selected only for the child process; Forgejo tokens are

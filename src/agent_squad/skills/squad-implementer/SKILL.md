@@ -561,7 +561,8 @@ the PR: `continuation` unless the PR is stopped, `closing-pass` unless the
 PR is stopped and its latest `STOPPED` has `reason=budget`, `budget` and
 `answer` while it is stopped, `hold-release` unless the latest tagged review
 carries a merge hold. `task-approval` and `hold-release` are records: like a standing
-instruction, neither lifts a stop nor settles `needs_decision`.
+instruction, neither lifts a stop nor settles `needs_decision`. A decision on
+a finding lifts no stop either (section 9).
 
 On `needs_human`, or before a `needs-human` disposition, relay the required
 decision to the Developer and wait for the answer. Record the actual answer,
@@ -751,6 +752,31 @@ another option, and say why, only when one of these holds:
    decision;
 2. a fix needs a design change or leaves the Task;
 3. you can state why another review of the whole PR is needed.
+
+A decision on a finding lifts no stop. You may record a decision on a
+finding before or after the decision that continues the loop. When the
+Developer's answer at a stop rules on a finding, record that decision on the
+finding.
+
+When the same answer also tells you to do further work on the PR, such as a
+fix, and the stop's reason is not `budget`, also record a `continuation`.
+Both decisions quote that answer. The decision on the finding is not the
+continuation, so the continuation is still exactly one decision. Such an
+answer is the Developer's continuation, so recording it is not inventing a
+decision (section 7). Each of the two decisions carries the
+`--recommendation` value that section 7 defines for it; for the
+`continuation` that is `none` when you recommended nothing on whether to
+continue.
+
+When the answer rules on a finding and does not say whether the loop goes
+on, the PR stays stopped: ask the Developer whether and how to continue.
+
+At a stop with `reason=budget`, record the decision that continues the loop
+only from an answer that names a closing pass or a budget: kind
+`closing-pass` for a closing pass, otherwise kind `continuation`. After an
+answer that rules on a finding and names neither, the PR stays stopped, even
+when the answer asks for a fix; ask the Developer for that choice, with the
+recommendation that this section requires.
 
 Record the Developer's continuation with exactly one decision whose body
 file quotes the Developer: when the Developer chooses a closing pass,

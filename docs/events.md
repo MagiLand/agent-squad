@@ -433,8 +433,13 @@ attach a pass to its Reviewer launch ([Report](#report)).
   changes with the installed CLI. Older events are not rewritten.
 - **Closing passes.** To see what a closing pass changes, take the passes to
   approval after a `stop post` event whose `reason` is `budget`, split by the
-  `kind` of the `decision post` event that follows it, `continuation` or
-  `closing-pass`, and the `deferred` counts of the reviews after it.
+  `kind` of the first `decision post` event for the same PR that comes after
+  it and before the next `stop post` event and whose `kind` is
+  `continuation` or `closing-pass`, and the `deferred` counts of the reviews
+  after it. A decision on a finding may come between the two. A budget stop
+  with no such event belongs to neither group: one that a Task amendment or
+  a decision written on the forge lifted, one that a decision on a finding
+  lifted before #214, and one that was never continued.
 - **Holds and paths.** To see how a list of paths and the agents' holds
   agree, compare `merge_hold` and `hold_item` with the `paths_*` keys of
   the same reviews, one group at a time, and leave out a group that fits a

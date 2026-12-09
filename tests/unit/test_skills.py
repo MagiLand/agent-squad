@@ -699,6 +699,10 @@ class CiResultSkillTests(unittest.TestCase):
                         ", [#198](https://github.com/MagiLand/agent-squad/"
                         "issues/198)" if destination in (
                             "§10.1", "§10.2", "§16.1", "§16.2", "§20")
+                        else "") + (
+                        ", [#214](https://github.com/MagiLand/agent-squad/"
+                        "issues/214)" if destination in (
+                            "§12.2", "§16.1", "§16.2", "§20")
                         else "") + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
@@ -2512,10 +2516,10 @@ class FollowUpTitleSkillTests(unittest.TestCase):
         for destination, tail in (
                 ("§4.2", "[#144], [#207], [#203] |"),
                 ("§7.5", "[#197], [#205] |"),
-                ("§12.2", "[#197], [#205], [#207], [#203] |"),
+                ("§12.2", "[#197], [#205], [#207], [#203], [#214] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
-                 " [#198] |")):
+                 " [#198], [#214] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -2602,3 +2606,124 @@ class BaseCopySkillTests(unittest.TestCase):
             "Where the PR changes an instruction file, the review worktree "
             "holds the base's copy of it (rule 14, #202).",
             section(self.rules, "5. **Two-axis review", "6. **Severity"))
+
+
+class FindingDecisionStopSkillTests(unittest.TestCase):
+    """#214: sections 7 and 9 of the Implementer skill and §12.2 rule 9."""
+
+    def setUp(self) -> None:
+        self.implementer = flat(packaged_skill("squad-implementer").decode())
+        spec = flat((PROJECT_ROOT / "docs/agent-squad-spec.md").read_text())
+        self.rule = section(
+            spec, "9. **Manual-intervention guard", "10. **Handoff")
+
+    def assert_in_order(self, rules: tuple[str, ...], text: str) -> None:
+        positions = []
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+                positions.append(text.index(rule))
+        self.assertEqual(positions, sorted(positions))
+
+    def test_section_9_states_the_five_points_before_the_record(
+        self,
+    ) -> None:
+        stop = section(self.implementer, "## 9. Manual intervention",
+                       "## 10.")
+        self.assert_in_order((
+            # The earlier pointer still names the last paragraph.
+            "record the Developer's continuation as exactly one decision, as "
+            "the last paragraph of this section says.",
+            # 1. A decision on a finding lifts no stop.
+            "A decision on a finding lifts no stop. You may record a decision "
+            "on a finding before or after the decision that continues the "
+            "loop.",
+            # 2. A ruling on a finding.
+            "When the Developer's answer at a stop rules on a finding, record "
+            "that decision on the finding.",
+            # 3. One answer, two decisions.
+            "When the same answer also tells you to do further work on the "
+            "PR, such as a fix, and the stop's reason is not `budget`, also "
+            "record a `continuation`. Both decisions quote that answer. The "
+            "decision on the finding is not the continuation, so the "
+            "continuation is still exactly one decision. Such an answer is "
+            "the Developer's continuation, so recording it is not inventing "
+            "a decision (section 7). Each of the two decisions carries the "
+            "`--recommendation` value that section 7 defines for it; for the "
+            "`continuation` that is `none` when you recommended nothing on "
+            "whether to continue.",
+            # 4. An answer that leaves it open.
+            "When the answer rules on a finding and does not say whether the "
+            "loop goes on, the PR stays stopped: ask the Developer whether "
+            "and how to continue.",
+            # 5. A budget stop.
+            "At a stop with `reason=budget`, record the decision that "
+            "continues the loop only from an answer that names a closing "
+            "pass or a budget: kind `closing-pass` for a closing pass, "
+            "otherwise kind `continuation`. After an answer that rules on a "
+            "finding and names neither, the PR stays stopped, even when the "
+            "answer asks for a fix; ask the Developer for that choice, with "
+            "the recommendation that this section requires.",
+            "Record the Developer's continuation with exactly one decision "
+            "whose body file quotes the Developer:",
+        ), stop)
+        # The last paragraph is still the one that records it.
+        last = stop.rsplit("Record the Developer's continuation", 1)[1]
+        self.assertNotIn("decision on a finding", last)
+        # Section 7 keeps the forbidding sentence and gains the new one.
+        decisions = section(self.implementer, "## 7. Human decisions",
+                            "## 8.")
+        self.assert_in_order((
+            "`task-approval` and `hold-release` are records: like a standing "
+            "instruction, neither lifts a stop nor settles `needs_decision`. "
+            "A decision on a finding lifts no stop either (section 9).",
+            "Do not invent a decision or extend the review budget yourself.",
+        ), decisions)
+
+    def test_the_other_rows_of_the_provenance_map_record_it(self) -> None:
+        spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        for destination, tail in (
+                ("§7.6", "[#147], [#197], [#214] |"),
+                ("§7.7", "[#147], [#197], [#214] |"),
+                ("§7.9", "[#180], [#197], [#214] |"),
+                ("§18.1", "[#114], [#202], [#214] |")):
+            with self.subTest(destination=destination):
+                rows = [line for line in spec_raw.splitlines()
+                        if line.startswith(f"| [{destination}](")]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(re.sub(
+                    r"\]\([^)]*\)", "]", rows[0].split(" | ")[-1]
+                ).endswith(tail))
+
+    def test_rule_9_states_the_five_points(self) -> None:
+        self.assert_in_order((
+            "Neither standing line, `task-approval`, nor `hold-release` lifts "
+            "a stop. Nor does a decision on a finding (#214).",
+            "never both, because a `continuation` lifts the stop and "
+            "`closing-pass` is then refused.",
+            "The Implementer may record a decision on a finding before or "
+            "after the decision that continues the loop, because that "
+            "decision lifts no stop (#214).",
+            "When the Developer's answer at a stop rules on a finding, the "
+            "Implementer records that decision on the finding.",
+            "When the same answer also tells the Implementer to do further "
+            "work on the PR, such as a fix, and the stop's reason is not "
+            "`budget`, the Implementer also records a `continuation`; both "
+            "decisions quote that answer. The decision on the finding is not "
+            "the continuation, so the continuation is still exactly one "
+            "decision; such an answer is the Developer's continuation, so "
+            "recording it is not inventing a decision (rule 7). Each of the "
+            "two decisions carries the `--recommendation` value that rule 7 "
+            "defines for it; for the `continuation` that is `none` when the "
+            "Implementer recommended nothing on whether to continue.",
+            "When the answer rules on a finding and does not say whether the "
+            "loop goes on, the PR stays stopped, and the Implementer asks the "
+            "Developer whether and how to continue.",
+            "At a stop with `reason=budget`, the Implementer records the "
+            "decision that continues the loop only from an answer that names "
+            "a closing pass or a budget: kind `closing-pass` for a closing "
+            "pass, otherwise kind `continuation`; after an answer that rules "
+            "on a finding and names neither, the PR stays stopped, even when "
+            "the answer asks for a fix, and the Implementer asks for that "
+            "choice with the recommendation that this rule requires.",
+        ), self.rule)

@@ -327,5 +327,160 @@ class DecisionRecordTests(unittest.TestCase):
             ("task-amendment", "changed"))
 
 
+REASONS = ("budget", "repeat", "scope", "design", "ambiguity", "judgement")
+FOLLOW = ("--recommendation", "followed")
+STOPPED = "STOPPED is newer than the latest ordinary general DECISION"
+SAME = ("next_action", "reasons", "gates", "budget")
+
+
+class FindingDecisionAtStopTests(unittest.TestCase):
+    """#214: a decision on a finding lifts no stop; a general one does.
+
+    Every check runs against both fake forges with real Git and the CLI.
+    """
+
+    def fixture(self, kind: type) -> ForgeFixture:
+        """A PR whose first review leaves REV-1 open."""
+        f = kind()
+        self.addCleanup(f.close)
+        f.initialize()
+        f.candidate()
+        f.create_pr()
+        f.review("changes_requested", [finding()])
+        return f
+
+    def each_fake(self, check) -> None:
+        for kind in (ForgeFixture, ForgejoFixture):
+            with self.subTest(forge=kind.__name__):
+                check(kind)
+
+    def post(self, f: ForgeFixture, *options: str,
+             expected: int = 0) -> dict:
+        return f.cli(
+            "decision", "post", "--as", "implementer", "--pr", "1",
+            *options, "--body", f.write("decision.md", QUOTE),
+            expected=expected,
+        )
+
+    def stop(self, f: ForgeFixture, reason: str) -> None:
+        f.cli(
+            "stop", "post", "--as", "reviewer", "--pr", "1",
+            "--head", f.git("rev-parse", "HEAD", cwd=f.worktree),
+            "--reason", reason,
+            "--body", f.write("stop.md", "Scripted stop."),
+        )
+
+    def on_finding(self, f: ForgeFixture) -> None:
+        self.post(f, "--finding", "REV-1", *FOLLOW)
+
+    def closing_pass(self, f: ForgeFixture) -> None:
+        self.post(f, *GENERAL, "--kind", "closing-pass", "--budget", "5",
+                  *FOLLOW)
+
+    def continuation(self, f: ForgeFixture) -> None:
+        self.post(f, *GENERAL, "--kind", "continuation", *FOLLOW)
+
+    def assert_stopped(self, f: ForgeFixture) -> dict:
+        state = f.status()
+        self.assertTrue(state["gates"]["stopped"])
+        self.assertEqual(state["next_action"], "stopped")
+        self.assertEqual(state["reasons"], [STOPPED])
+        return state
+
+    def test_both_orders_end_in_the_same_state(self) -> None:
+        self.each_fake(self.check_orders)
+
+    def check_orders(self, kind: type) -> None:
+        first, last = self.fixture(kind), self.fixture(kind)
+        # At a budget stop: the closing pass after or before the decision
+        # on the finding.
+        for f in (first, last):
+            self.stop(f, "budget")
+        self.on_finding(first)
+        self.assert_stopped(first)
+        self.closing_pass(first)
+        self.closing_pass(last)
+        self.on_finding(last)
+        states = (first.status(), last.status())
+        for state in states:
+            self.assertFalse(state["gates"]["stopped"])
+            self.assertIsNotNone(state["closing_pass"])
+            self.assertEqual(state["budget"]["effective"], 5)
+        for key in SAME:
+            with self.subTest(stop="budget", key=key):
+                self.assertEqual(states[0][key], states[1][key])
+        # At a stop with another reason: a continuation after or before.
+        for f in (first, last):
+            self.stop(f, "repeat")
+        self.on_finding(first)
+        self.assert_stopped(first)
+        self.continuation(first)
+        self.continuation(last)
+        self.on_finding(last)
+        states = (first.status(), last.status())
+        for state in states:
+            self.assertFalse(state["gates"]["stopped"])
+            self.assertIsNone(state["closing_pass"])
+        for key in SAME:
+            with self.subTest(stop="repeat", key=key):
+                self.assertEqual(states[0][key], states[1][key])
+
+    def test_each_reason_waits_for_a_general_decision(self) -> None:
+        self.each_fake(self.check_reasons)
+
+    def check_reasons(self, kind: type) -> None:
+        f = self.fixture(kind)
+        for reason in REASONS:
+            with self.subTest(reason=reason):
+                self.stop(f, reason)
+                self.on_finding(f)
+                self.assert_stopped(f)
+                if reason in ("budget", "repeat"):
+                    self.check_refusals(f, reason)
+                if reason == "repeat":
+                    self.check_launch(f)
+                self.continuation(f)
+                state = f.status()
+                self.assertFalse(state["gates"]["stopped"])
+                self.assertNotEqual(state["next_action"], "stopped")
+
+    def check_refusals(self, f: ForgeFixture, reason: str) -> None:
+        kinds = ("continuation or closing-pass" if reason == "budget"
+                 else "continuation")
+        for options, name in (
+            ((*GENERAL, "--kind", "budget", "--budget", "5", *FOLLOW),
+             "budget"),
+            ((*GENERAL, "--kind", "answer", *FOLLOW), "answer"),
+        ):
+            with self.subTest(kind=name):
+                before = f.read_model()
+                error = self.post(f, *options, expected=4)["error"]
+                self.assertIn(
+                    "the PR is stopped: the decision that continues it is"
+                    f" kind {kinds}, not {name}", error)
+                after = f.read_model()
+                self.assertEqual(
+                    [c for c in after["calls"][len(before["calls"]):]
+                     if is_write(c)], [])
+                self.assertEqual(after["prs"], before["prs"])
+
+    def check_launch(self, f: ForgeFixture) -> None:
+        f.reply("REV-1", "Scripted rejection citing the decision.",
+                disposition="rejected")
+        state = f.status()
+        self.assertEqual(
+            [gate for gate, on in state["gates"].items() if on],
+            ["stopped"])
+        herdr = f.herdr_model()
+        before = f.read_model()
+        error = f.cli("reviewer", "launch", "--pr", "1", expected=4)
+        self.assertEqual(error["error"],
+                         "error: reviewer launch refused: stopped")
+        after = f.herdr_model()
+        for key in ("workspaces", "tabs", "panes", "agents"):
+            self.assertEqual(after[key], herdr[key])
+        self.assertEqual(f.read_model()["prs"], before["prs"])
+
+
 if __name__ == "__main__":
     unittest.main()
