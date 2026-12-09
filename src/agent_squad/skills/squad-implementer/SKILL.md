@@ -753,11 +753,10 @@ another option, and say why, only when one of these holds:
 2. a fix needs a design change or leaves the Task;
 3. you can state why another review of the whole PR is needed.
 
-A decision on a finding lifts no stop: only a general decision that is not a
-record, such as a `continuation` or a `closing-pass`, does. You may record a
-decision on a finding before or after the decision that continues the loop.
-When the Developer's answer at a stop rules on a finding, record that
-decision on the finding.
+A decision on a finding lifts no stop. You may record a decision on a
+finding before or after the decision that continues the loop. When the
+Developer's answer at a stop rules on a finding, record that decision on the
+finding.
 
 When the same answer also tells you to do further work on the PR, such as a
 fix, and the stop's reason is not `budget`, also record a `continuation`.

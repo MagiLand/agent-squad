@@ -2516,12 +2516,8 @@ class FollowUpTitleSkillTests(unittest.TestCase):
         for destination, tail in (
                 ("§4.2", "[#144], [#207], [#203] |"),
                 ("§7.5", "[#197], [#205] |"),
-                ("§7.6", "[#147], [#197], [#214] |"),
-                ("§7.7", "[#147], [#197], [#214] |"),
-                ("§7.9", "[#180], [#197], [#214] |"),
                 ("§12.2", "[#197], [#205], [#207], [#203], [#214] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
-                ("§18.1", "[#114], [#202], [#214] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
                  " [#198], [#214] |")):
             with self.subTest(destination=destination):
@@ -2639,10 +2635,9 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             "record the Developer's continuation as exactly one decision, as "
             "the last paragraph of this section says.",
             # 1. A decision on a finding lifts no stop.
-            "A decision on a finding lifts no stop: only a general decision "
-            "that is not a record, such as a `continuation` or a "
-            "`closing-pass`, does. You may record a decision on a finding "
-            "before or after the decision that continues the loop.",
+            "A decision on a finding lifts no stop. You may record a decision "
+            "on a finding before or after the decision that continues the "
+            "loop.",
             # 2. A ruling on a finding.
             "When the Developer's answer at a stop rules on a finding, record "
             "that decision on the finding.",
@@ -2684,6 +2679,21 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             "A decision on a finding lifts no stop either (section 9).",
             "Do not invent a decision or extend the review budget yourself.",
         ), decisions)
+
+    def test_the_other_rows_of_the_provenance_map_record_it(self) -> None:
+        spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        for destination, tail in (
+                ("§7.6", "[#147], [#197], [#214] |"),
+                ("§7.7", "[#147], [#197], [#214] |"),
+                ("§7.9", "[#180], [#197], [#214] |"),
+                ("§18.1", "[#114], [#202], [#214] |")):
+            with self.subTest(destination=destination):
+                rows = [line for line in spec_raw.splitlines()
+                        if line.startswith(f"| [{destination}](")]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(re.sub(
+                    r"\]\([^)]*\)", "]", rows[0].split(" | ")[-1]
+                ).endswith(tail))
 
     def test_rule_9_states_the_five_points(self) -> None:
         self.assert_in_order((

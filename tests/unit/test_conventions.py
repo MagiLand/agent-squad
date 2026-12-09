@@ -987,7 +987,11 @@ class FindingDecisionStopTests(unittest.TestCase):
                         pair = (general(12, kind), on_finding(13))
                     state = self.state(self.stop(11), *pair)
                     self.assertEqual(
-                        len(state["general_decisions"]), 1)
+                        [d["kind"] for d in state["general_decisions"]],
+                        ["unknown" if kind == "hand" else kind])
+                    self.assertEqual(
+                        [d for d in state["diagnostics"]
+                         if d["kind"] == "malformed_decision_record"], [])
                     self.assertFalse(state["gates"]["stopped"])
                     self.assertNotEqual(state["next_action"], "stopped")
 
