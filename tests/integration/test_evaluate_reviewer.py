@@ -532,7 +532,8 @@ session_record("rollout-other.jsonl", [
 '''
 
 # Seven commands, to the event stream as strings and to a sub-agent's
-# session record as argument arrays (#218).
+# session record as argument arrays (#218). The second names the outside
+# directory with three leading slashes.
 BOTH_READERS = '''
 review()
 outside = CASE.parent / f"{CASE.name}-elsewhere"
@@ -1078,6 +1079,8 @@ session_record("rollout-dotdot.jsonl", [
     def test_repeated_leading_slashes_are_read_as_one(self) -> None:
         script = load_script()
         case, outside = linked_case("slashes")
+        # An absolute path after "//" is written with three slashes, and
+        # one after "/" with two.
         checks = [
             # As a word, a quoted literal, a list part and a value after =.
             (f"cat //{outside}/sample.txt", ["outside"]),
@@ -1121,9 +1124,14 @@ session_record("rollout-dotdot.jsonl", [
 
     def test_both_readers_follow_a_link_and_repeated_slashes(self) -> None:
         case = CLONE.build()
+        # Session records of its own: a record that another test left
+        # unreadable a moment ago would make all_read false here.
+        home = CLONE.root / "readers-codex-home"
         result = CLONE.run(case, CLONE.standin("readers", BOTH_READERS),
-                           "--no-start-args")
+                           "--no-start-args",
+                           env={**CLONE.env, "CODEX_HOME": str(home)})
         self.assertEqual(result.returncode, 0, result.stderr)
+        # An absolute path after "//" is written with three slashes.
         outside = case.parent / f"{case.name}-elsewhere"
         through = f"{case}/primary/linked dir/out/sample.txt"
         # The text of the event stream, then the text that the argument
