@@ -54,7 +54,8 @@
     "tests/unit/test_forgejo.py",
     "tests/integration/test_path_check.py",
     "tests/unit/test_repository_rules.py",
-    "tests/unit/test_reviewer_cases.py"
+    "tests/unit/test_reviewer_cases.py",
+    "tests/unit/test_markdown_links.py"
   ],
   "main-only": [
     "tests/integration/test_source_export.py",
