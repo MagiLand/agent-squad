@@ -699,15 +699,21 @@ def flag(command: str, case: Path) -> list[str]:
     literals = [text for _, text in quoted]
     literals += [match[0] for match in ABSOLUTE_PATH.finditer(command)
                  if match.start() not in starts]
-    written = [part for literal in literals
-               for part in literal.split(":") if part.startswith("/")]
+    # A part starting with `//` is the rest of a URL such as https://x.
+    written = [part for literal in literals for part in literal.split(":")
+               if part.startswith("/") and not part.startswith("//")]
     root = str(resolved(case))
     for raw in written:
-        path = os.path.normpath(raw)
+        # Only the part before the first space is a directory to normalise
+        # or resolve; after a space a quoted literal may hold the arguments
+        # of a command, whose `..` must not move the path it starts with.
+        head = re.match(r"\S*", raw)[0]
+        rest = raw[len(head):]
+        path = os.path.normpath(head) + rest
         if any(path == f or path.startswith(f + "/") for f in forms):
             # Inside the case by its spelling: judged where it resolves, so
             # a link in the case that leads out of it is outside.
-            real = str(resolved(raw))
+            real = str(resolved(head)) + rest
             if not (real == root or real.startswith(root + "/")):
                 kinds.append("outside")
             elif (any(path == r or path.startswith(r + "/") for r in runtimes)

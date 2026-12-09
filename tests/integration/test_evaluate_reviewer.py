@@ -954,6 +954,14 @@ session_record("rollout-dotdot.jsonl", [
             (short, f"/bin/bash -c '/usr/bin/cat {short}/primary/x'", []),
             (spaced, f"/bin/bash -lc '/usr/bin/cat \"{spaced}/primary/a b\"'",
              []),
+            # Double-quoted -c text, and what follows a space in a literal.
+            (short, '/bin/zsh -lc "/usr/bin/git -C /srv/x status"',
+             ["outside"]),
+            (short, "/bin/zsh -lc '/srv/tool ../../../usr/share/x'",
+             ["outside"]),
+            (short,
+             "/bin/zsh -lc '/usr/bin/git fetch https://example.invalid/x'",
+             []),
             (spaced, f"/bin/bash -lc '/usr/bin/cat \"{spaced}/runtime/a b\"'",
              ["runtime"]),
             # Unquoted forms are read as before.
