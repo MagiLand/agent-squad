@@ -4,7 +4,8 @@ An inline link, `[text](target)` or `![text](target)`, whose target has no
 scheme and does not start with `#`, must name a file or a folder that exists,
 resolved against the folder of the file that holds it, with the part from `#`
 on removed. Anchors, reference-style links, and links inside fenced code
-blocks or inline code spans are not checked.
+blocks or inline code spans are not checked. Only regular files that Git
+tracks are read; a tracked symbolic link is not followed.
 """
 
 import os
@@ -14,14 +15,13 @@ import subprocess
 import tempfile
 import unittest
 
+from agent_squad.conventions import fence_marker
+from agent_squad.reviewer import shown
 from tests._support import PROJECT_ROOT
 
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+QUOTE = re.compile(r"^(?:\s*>)+")
 BACKTICKS = re.compile(r"`+")
 BLANK_LINE = re.compile(r"\n[ \t]*\n")
-# Link text: brackets nested one level deep, escapes kept whole.
-TEXT = re.compile(
-    r"\[(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*\]\(", re.DOTALL)
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 
@@ -31,23 +31,17 @@ def blank(text: str) -> str:
 
 
 def without_fences(text: str) -> str:
-    """The text with each fenced code block blanked, its fences included."""
+    """The text with each fenced code block blanked, its fences included.
+
+    A fence may be indented, as in a list item, or quoted.
+    """
     lines = text.split("\n")
-    fence = ""
+    fence = None
     for number, line in enumerate(lines):
-        found = FENCE.match(line)
-        if not fence and found:
-            fence = found.group(1)
-        elif fence:
-            if (found and found.group(1)[0] == fence[0]
-                    and len(found.group(1)) >= len(fence)
-                    and not line.strip().strip(fence[0])):
-                lines[number] = ""
-                fence = ""
-                continue
-        else:
-            continue
-        lines[number] = ""
+        after = fence_marker(QUOTE.sub("", line).lstrip(), fence)
+        if fence is not None or after is not None:
+            lines[number] = ""
+        fence = after
     return "\n".join(lines)
 
 
@@ -76,27 +70,73 @@ def without_code_spans(text: str) -> str:
     return "".join(parts)
 
 
-def destination(text: str, start: int) -> tuple[int, str]:
-    """Where a link's target starts after `](`, and the target itself."""
-    while start < len(text) and text[start] in " \t\n":
-        start += 1
-    if text.startswith("<", start):
-        end = text.find(">", start)
-        return start, text[start + 1:end] if end != -1 else ""
+def label_end(text: str, start: int) -> int | None:
+    """Just past the `]` that closes the label opened at `start`.
+
+    Brackets nest to any depth; the label may span lines but not a blank
+    line.
+    """
     depth = 0
-    end = start
-    while end < len(text) and not text[end].isspace():
-        if text[end] == "\\":
-            end += 2
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
             continue
-        if text[end] == "(":
+        if char == "[":
             depth += 1
-        elif text[end] == ")":
-            if depth == 0:
-                break
+        elif char == "]":
             depth -= 1
-        end += 1
-    return start, text[start:end]
+            if depth == 0:
+                return index + 1
+        elif char == "\n" and BLANK_LINE.match(text, index):
+            return None
+        index += 1
+    return None
+
+
+def space_after(text: str, index: int) -> int:
+    while index < len(text) and text[index] in " \t\n":
+        index += 1
+    return index
+
+
+def inline_link(text: str, start: int) -> tuple[int, str] | None:
+    """Where the target of the link whose label opens at `start` starts,
+    and the target; None unless a complete inline link opens there."""
+    end = label_end(text, start)
+    if end is None or not text.startswith("(", end):
+        return None
+    begin = space_after(text, end + 1)
+    if text.startswith("<", begin):
+        close = text.find(">", begin)
+        if close == -1 or "\n" in text[begin:close]:
+            return None
+        target, after = text[begin + 1:close], close + 1
+    else:
+        after, depth = begin, 0
+        while after < len(text) and not text[after].isspace():
+            if text[after] == "\\":
+                after += 2
+                continue
+            if text[after] == "(":
+                depth += 1
+            elif text[after] == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            after += 1
+        target = text[begin:after]
+    rest = space_after(text, after)
+    if rest > after and rest < len(text) and text[rest] in "\"'(":
+        closer = ")" if text[rest] == "(" else text[rest]
+        rest += 1
+        while rest < len(text) and text[rest] != closer:
+            rest += 2 if text[rest] == "\\" else 1
+        rest = space_after(text, rest + 1)
+    if not text.startswith(")", rest):
+        return None
+    return begin, target
 
 
 def links(text: str) -> list[tuple[int, str]]:
@@ -109,21 +149,22 @@ def links(text: str) -> list[tuple[int, str]]:
     for opening in re.finditer(r"\[", prose):
         if opening.start() and prose[opening.start() - 1] == "\\":
             continue
-        matched = TEXT.match(prose, opening.start())
-        if matched is None or BLANK_LINE.search(matched.group()):
-            continue
-        start, target = destination(prose, matched.end())
-        found.append((prose.count("\n", 0, start) + 1, target))
+        link = inline_link(prose, opening.start())
+        if link is not None:
+            start, target = link
+            found.append((prose.count("\n", 0, start) + 1, target))
     return found
 
 
 def broken_links(
     root: Path, env: dict[str, str] | None = None,
 ) -> list[str] | None:
-    """`<file>:<line>: <target>` for each relative link that points nowhere.
+    """`<file>:<line>: <target>` for each relative link that points nowhere,
+    with a file or target that holds a character that is not printable
+    quoted with its escapes.
 
-    Only files that Git tracks are read. None when `root` is not in a Git
-    checkout.
+    Only regular files that Git tracks are read, and a tracked symbolic link
+    is not followed. None when `root` is not in a Git checkout.
     """
     listed = subprocess.run(
         ["git", "ls-files", "-z", "--", "*.md"], cwd=root, env=env,
@@ -132,15 +173,16 @@ def broken_links(
     if listed.returncode != 0:
         return None
     found = []
-    for name in sorted(filter(None, listed.stdout.decode().split("\0"))):
+    for name in sorted(filter(None, listed.stdout.decode(
+            "utf-8", "surrogateescape").split("\0"))):
         path = root / name
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         for line, target in links(path.read_text(encoding="utf-8")):
             if not target or target.startswith("#") or SCHEME.match(target):
                 continue
             if not (path.parent / target.split("#", 1)[0]).exists():
-                found.append(f"{name}:{line}: {target}")
+                found.append(f"{shown(name)}:{line}: {shown(target)}")
     return found
 
 
@@ -219,6 +261,52 @@ class MarkdownLinkTests(unittest.TestCase):
         with self.assertRaises(AssertionError) as raised:
             self.assert_links_resolve(self.root, self.env)
         self.assertIn("README.md:5: spanning.md", str(raised.exception))
+
+    def test_a_link_is_read_as_commonmark_reads_it(self) -> None:
+        self.write("README.md", "\n".join((
+            "A [label](",
+            "next-line-gone.md) here.",
+            "A [label [with [nested] brackets]](nested-gone.md) here.",
+            'A [titled](titled-gone.md "A title") here.',
+            "An [incomplete](incomplete-gone.md link, not a link.",
+            "A [spaced](spaced gone.md) target, not a link.",
+            "> ~~~",
+            "> A [quoted fence](quoted-gone.md) here.",
+            "> ~~~",
+            "- A list item:",
+            "",
+            "      ```",
+            "      A [fence in a list](listed-gone.md) here.",
+            "      ```",
+            "```code``` is a span, so [this](after-span-gone.md) is a link.",
+            "")))
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.assertEqual(broken_links(self.root, self.env), [
+            "README.md:2: next-line-gone.md",
+            "README.md:3: nested-gone.md",
+            "README.md:4: titled-gone.md",
+            "README.md:15: after-span-gone.md",
+        ])
+
+    def test_a_tracked_symbolic_link_is_not_followed(self) -> None:
+        self.write(".gitignore", "/.local/\n")
+        self.write(".local/draft.md", "A [draft link](draft-gone.md).\n")
+        (self.root / "notes.md").symlink_to(".local/draft.md")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.assertEqual(broken_links(self.root, self.env), [])
+
+    def test_characters_that_are_not_printable_are_escaped(self) -> None:
+        self.write("odd\x1bname.md", "A [link](gone\x1b.md) here.\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.assertEqual(broken_links(self.root, self.env), [
+            '"odd\\u001bname.md":1: "gone\\u001b.md"',
+        ])
+        with self.assertRaises(AssertionError) as raised:
+            self.assert_links_resolve(self.root, self.env)
+        self.assertNotIn("\x1b", str(raised.exception))
 
     def test_untracked_files_are_not_read(self) -> None:
         self.write("README.md", "A [link](guide.md) here.\n")
