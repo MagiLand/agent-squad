@@ -276,6 +276,7 @@ class MarkdownLinkTests(unittest.TestCase):
             "- A list item:",
             "",
             "      ```",
+            "",
             "      A [fence in a list](listed-gone.md) here.",
             "      ```",
             "```code``` is a span, so [this](after-span-gone.md) is a link.",
@@ -286,7 +287,7 @@ class MarkdownLinkTests(unittest.TestCase):
             "README.md:2: next-line-gone.md",
             "README.md:3: nested-gone.md",
             "README.md:4: titled-gone.md",
-            "README.md:15: after-span-gone.md",
+            "README.md:16: after-span-gone.md",
         ])
 
     def test_a_tracked_symbolic_link_is_not_followed(self) -> None:
