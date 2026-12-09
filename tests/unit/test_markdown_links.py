@@ -1,15 +1,18 @@
 """Every relative Markdown link in a tracked file points somewhere (#211).
 
 An inline link, `[text](target)` or `![text](target)`, whose target has no
-scheme and does not start with `#`, must name a file or a folder that exists,
-resolved against the folder of the file that holds it, with the part from `#`
-on removed. Anchors, reference-style links, and links inside fenced code
-blocks or inline code spans are not checked. Only regular files that Git
-tracks are read; a tracked symbolic link is not followed.
+scheme and does not start with `#`, must name a file or a folder that Git
+tracks, resolved against the folder of the file that holds it, with the part
+from `#` on removed. The target is decided from Git's index alone: a target
+that leaves the checkout, an absolute one, a file that Git does not track or
+ignores, and a tracked symbolic link point nowhere, whatever is on disk.
+Anchors, reference-style links, and links inside fenced code blocks or inline
+code spans are not checked. Only regular files that Git tracks are read.
 """
 
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import tempfile
@@ -23,6 +26,7 @@ QUOTE = re.compile(r"^(?:\s*>)+")
 BACKTICKS = re.compile(r"`+")
 BLANK_LINE = re.compile(r"\n[ \t]*\n")
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+REGULAR = ("100644", "100755")
 
 
 def blank(text: str) -> str:
@@ -33,14 +37,23 @@ def blank(text: str) -> str:
 def without_fences(text: str) -> str:
     """The text with each fenced code block blanked, its fences included.
 
-    A fence may be indented, as in a list item, or quoted.
+    A fence may be indented, as in a list item, or quoted; a fence opened in
+    a block quote ends with the quote.
     """
     lines = text.split("\n")
     fence = None
+    quoted_fence = False
     for number, line in enumerate(lines):
-        after = fence_marker(QUOTE.sub("", line).lstrip(), fence)
+        quoted = QUOTE.match(line) is not None
+        if fence is not None and quoted_fence and not quoted:
+            fence = None
+        inside = quoted and (fence is None or quoted_fence)
+        after = fence_marker(
+            (QUOTE.sub("", line) if inside else line).lstrip(), fence)
         if fence is not None or after is not None:
             lines[number] = ""
+        if fence is None and after is not None:
+            quoted_fence = quoted
         fence = after
     return "\n".join(lines)
 
@@ -156,6 +169,19 @@ def links(text: str) -> list[tuple[int, str]]:
     return found
 
 
+def destination_path(source: str, target: str) -> str | None:
+    """The path in the checkout that a relative link of `source` names,
+    without its anchor; None when it is absolute or leaves the checkout."""
+    path = target.split("#", 1)[0]
+    if path.startswith("/"):
+        return None
+    joined = posixpath.normpath(
+        posixpath.join(posixpath.dirname(source), path))
+    if joined == ".." or joined.startswith("../"):
+        return None
+    return joined
+
+
 def broken_links(
     root: Path, env: dict[str, str] | None = None,
 ) -> list[str] | None:
@@ -163,25 +189,34 @@ def broken_links(
     with a file or target that holds a character that is not printable
     quoted with its escapes.
 
-    Only regular files that Git tracks are read, and a tracked symbolic link
-    is not followed. None when `root` is not in a Git checkout.
+    Only regular files that Git tracks are read, and a target passes only
+    when it names one of them or a folder above one. None when `root` is not
+    in a Git checkout.
     """
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.md"], cwd=root, env=env,
+        ["git", "ls-files", "-s", "-z"], cwd=root, env=env,
         capture_output=True, shell=False,
     )
     if listed.returncode != 0:
         return None
+    files = set()
+    for entry in listed.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if entry and entry.split(" ", 1)[0] in REGULAR:
+            files.add(entry.split("\t", 1)[1])
+    folders = {"."}
+    for name in files:
+        while (name := posixpath.dirname(name)):
+            folders.add(name)
     found = []
-    for name in sorted(filter(None, listed.stdout.decode(
-            "utf-8", "surrogateescape").split("\0"))):
+    for name in sorted(n for n in files if n.endswith(".md")):
         path = root / name
         if path.is_symlink() or not path.is_file():
             continue
         for line, target in links(path.read_text(encoding="utf-8")):
             if not target or target.startswith("#") or SCHEME.match(target):
                 continue
-            if not (path.parent / target.split("#", 1)[0]).exists():
+            named = destination_path(name, target)
+            if named not in files and named not in folders:
                 found.append(f"{shown(name)}:{line}: {shown(target)}")
     return found
 
@@ -216,8 +251,8 @@ class MarkdownLinkTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def git(self, *args: str) -> None:
-        subprocess.run(["git", *args], cwd=self.root, env=self.env,
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env,
                        check=True, capture_output=True, shell=False)
 
     def test_links_that_point_nowhere_are_named_with_file_and_line(
@@ -273,12 +308,22 @@ class MarkdownLinkTests(unittest.TestCase):
             "> ~~~",
             "> A [quoted fence](quoted-gone.md) here.",
             "> ~~~",
+            "> ~~~",
+            "> A [fence the quote ends](quote-end-gone.md) here.",
+            "After the quote, [this](after-quote-gone.md) is a link.",
+            "",
+            "```",
+            "> ```",
+            "A [fenced](fenced-quote-gone.md) line after a quote marker.",
+            "```",
             "- A list item:",
+            "  - A nested item:",
             "",
-            "      ```",
+            "    ```",
             "",
-            "      A [fence in a list](listed-gone.md) here.",
-            "      ```",
+            "    A [fence in a list](listed-gone.md) here.",
+            "    ```",
+            "",
             "```code``` is a span, so [this](after-span-gone.md) is a link.",
             "")))
         self.git("init", "-q")
@@ -287,7 +332,8 @@ class MarkdownLinkTests(unittest.TestCase):
             "README.md:2: next-line-gone.md",
             "README.md:3: nested-gone.md",
             "README.md:4: titled-gone.md",
-            "README.md:16: after-span-gone.md",
+            "README.md:12: after-quote-gone.md",
+            "README.md:26: after-span-gone.md",
         ])
 
     def test_a_tracked_symbolic_link_is_not_followed(self) -> None:
@@ -297,6 +343,47 @@ class MarkdownLinkTests(unittest.TestCase):
         self.git("init", "-q")
         self.git("add", ".")
         self.assertEqual(broken_links(self.root, self.env), [])
+
+    def test_a_target_is_decided_by_the_index_alone(self) -> None:
+        repo = self.root / "repo"
+        outside = self.root / "outside.md"
+        self.write("outside.md", "Outside the checkout.\n")
+        self.write("repo/.gitignore", "/.local/\n")
+        self.write("repo/.local/draft.md", "Ignored.\n")
+        self.write("repo/untracked.md", "Not added.\n")
+        self.write("repo/docs/guide.md", "Present.\n")
+        self.write("repo/docs/sub/kept.txt", "Present.\n")
+        self.write("repo/docs/page.md", "\n".join((
+            "A [parent link](../README.md) here.",
+            "A [link to the top](..) here.",
+            "")))
+        (repo / "link-out.md").symlink_to("../outside.md")
+        (repo / "out").symlink_to("..")
+        self.write("repo/README.md", "\n".join((
+            "A [link out](../outside.md) here.",
+            f"An [absolute link]({outside}) here.",
+            "An [ignored file](.local/draft.md) here.",
+            "An [untracked file](untracked.md) here.",
+            "A [tracked symbolic link](link-out.md) here.",
+            "A [path through one](out/outside.md) here.",
+            "A [tracked file](docs/guide.md#part) here.",
+            "A [folder](docs/sub) here.",
+            "")))
+        self.git("init", "-q", cwd=repo)
+        self.git("add", ".gitignore", "README.md", "docs", "link-out.md",
+                 "out", cwd=repo)
+        for target in ("../outside.md", str(outside), ".local/draft.md",
+                       "untracked.md", "link-out.md", "out/outside.md"):
+            with self.subTest(target=target):
+                self.assertTrue((repo / target).is_file())
+        self.assertEqual(broken_links(repo, self.env), [
+            "README.md:1: ../outside.md",
+            f"README.md:2: {outside}",
+            "README.md:3: .local/draft.md",
+            "README.md:4: untracked.md",
+            "README.md:5: link-out.md",
+            "README.md:6: out/outside.md",
+        ])
 
     def test_characters_that_are_not_printable_are_escaped(self) -> None:
         self.write("odd\x1bname.md", "A [link](gone\x1b.md) here.\n")
@@ -309,15 +396,16 @@ class MarkdownLinkTests(unittest.TestCase):
             self.assert_links_resolve(self.root, self.env)
         self.assertNotIn("\x1b", str(raised.exception))
 
-    def test_untracked_files_are_not_read(self) -> None:
+    def test_untracked_files_are_neither_read_nor_targets(self) -> None:
         self.write("README.md", "A [link](guide.md) here.\n")
         self.git("init", "-q")
         self.git("add", ".")
         self.write("draft.md", "A [link](gone.md) here.\n")
+        self.write("guide.md", "Present.\n")
         self.assertEqual(broken_links(self.root, self.env), [
             "README.md:1: guide.md",
         ])
-        self.write("guide.md", "Present.\n")
+        self.git("add", "guide.md")
         self.assertEqual(broken_links(self.root, self.env), [])
 
     def test_outside_a_git_checkout_the_test_is_skipped(self) -> None:
