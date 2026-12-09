@@ -169,17 +169,14 @@ def links(text: str) -> list[tuple[int, str]]:
     return found
 
 
-def destination_path(source: str, target: str) -> str | None:
-    """The path in the checkout that a relative link of `source` names,
-    without its anchor; None when it is absolute or leaves the checkout."""
-    path = target.split("#", 1)[0]
-    if path.startswith("/"):
-        return None
-    joined = posixpath.normpath(
-        posixpath.join(posixpath.dirname(source), path))
-    if joined == ".." or joined.startswith("../"):
-        return None
-    return joined
+def destination_path(source: str, target: str) -> str:
+    """The path that a relative link of `source` names, without its anchor.
+
+    An absolute target stays absolute and one that leaves the checkout
+    starts with `..`, so neither is ever a name in Git's index.
+    """
+    return posixpath.normpath(posixpath.join(
+        posixpath.dirname(source), target.split("#", 1)[0]))
 
 
 def broken_links(
@@ -340,8 +337,13 @@ class MarkdownLinkTests(unittest.TestCase):
         self.write(".gitignore", "/.local/\n")
         self.write(".local/draft.md", "A [draft link](draft-gone.md).\n")
         (self.root / "notes.md").symlink_to(".local/draft.md")
+        self.write("plain.md", "Present.\n")
         self.git("init", "-q")
         self.git("add", ".")
+        self.assertEqual(broken_links(self.root, self.env), [])
+        # A tracked regular file that a symbolic link has replaced on disk.
+        (self.root / "plain.md").unlink()
+        (self.root / "plain.md").symlink_to(".local/draft.md")
         self.assertEqual(broken_links(self.root, self.env), [])
 
     def test_a_target_is_decided_by_the_index_alone(self) -> None:
