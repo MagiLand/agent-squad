@@ -57,6 +57,9 @@ NETWORK_PROGRAMS = (
 # An absolute path as a word or after `=`, as in `--file=/a`; a match
 # may be a list such as `/a:/b`, whose parts are classified one by one.
 ABSOLUTE_PATH = re.compile(r"(?<![\w.:~/$@%+-])/[^\s'\"`;|&<>(){}]*")
+# A URL scheme where the text before a `:` ends, which continues neither a
+# path nor a longer word; `//` after that `:` starts the rest of a URL.
+URL_SCHEME = re.compile(r"(?<![\w/.+-])[A-Za-z][A-Za-z0-9+.-]*\Z")
 
 WORD = re.compile(r"[^\s'\"`;|&<>(){}]+")
 STOP_GRACE_SECONDS = 5.0
@@ -686,6 +689,39 @@ def quoted_paths(command: str) -> list[tuple[int, str]]:
     return found
 
 
+def path_parts(literal: str) -> list[str]:
+    """The `:` parts of a literal that are read as absolute paths, each
+    with one leading slash. A `//` that stands alone is none: a part
+    whose text before its first space is two or more slashes."""
+    parts = literal.split(":")
+    found = []
+    for index, part in enumerate(parts):
+        if not part.startswith("/"):
+            continue
+        if part.startswith("//") and (
+                not re.match(r"\S*", part)[0].strip("/")
+                or index and URL_SCHEME.search(parts[index - 1])):
+            continue
+        found.append(re.sub(r"^/+", "/", part))
+    return found
+
+
+def existing_head(raw: str) -> str:
+    """The longest leading part of a path that exists on disk, in whole
+    components with any spaces they hold, and the text that follows it
+    up to the first space. A symbolic link exists even when its target
+    does not. A path without a space is that text whole."""
+    if not re.search(r"\s", raw):
+        return raw
+    parts = raw.split("/")
+    count = 1
+    while count < len(parts) and os.path.lexists(
+            "/".join(parts[:count + 1])):
+        count += 1
+    known = "/".join(parts[:count])
+    return known + re.match(r"\S*", raw[len(known):])[0]
+
+
 def flag(command: str, case: Path) -> list[str]:
     """Why a command's text is flagged: kinds of Part 3, in order."""
     forms = {str(case.absolute()), str(resolved(case))}
@@ -699,15 +735,19 @@ def flag(command: str, case: Path) -> list[str]:
     literals = [text for _, text in quoted]
     literals += [match[0] for match in ABSOLUTE_PATH.finditer(command)
                  if match.start() not in starts]
-    # A part starting with `//` is the rest of a URL such as https://x.
-    written = [part for literal in literals for part in literal.split(":")
-               if part.startswith("/") and not part.startswith("//")]
+    # A part starting with `//` is the rest of a URL such as https://x
+    # only after a URL scheme, and no path when its `//` stands alone, as
+    # Python's `//` operator does. Any other is an absolute path written
+    # with repeated leading slashes, and is read with one.
+    written = [part for literal in literals for part in path_parts(literal)]
     root = str(resolved(case))
     for raw in written:
-        # Only the part before the first space is a directory to normalise
-        # or resolve; after a space a quoted literal may hold the arguments
+        # Only the leading part that exists on disk, with the text after it
+        # up to the first space, is a path to normalise or resolve, so a
+        # link or a `..` after a space in an existing name is followed;
+        # after that first space a quoted literal may hold the arguments
         # of a command, whose `..` must not move the path it starts with.
-        head = re.match(r"\S*", raw)[0]
+        head = existing_head(raw)
         rest = raw[len(head):]
         path = os.path.normpath(head) + rest
         if any(path == f or path.startswith(f + "/") for f in forms):
