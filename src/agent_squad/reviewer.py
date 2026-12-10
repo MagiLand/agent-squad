@@ -899,6 +899,31 @@ def pr_review_worktrees(
     ]
 
 
+def recorded_head(pr: int, path: Path) -> str | None:
+    """The commit that a review worktree's ownership record names.
+
+    Only for naming a Reviewer that launch leaves: nothing is closed on
+    the word of this read. The answer is a full SHA that stands for the
+    folder's name, or None, so that a close by hand with it can act on
+    this worktree and on no other (#216).
+    """
+    try:
+        record = Path(
+            git_output(path, "rev-parse", "--absolute-git-dir")
+        ) / OWNER_FILE
+        if record.is_symlink():
+            return None
+        owner = decode_json(record.read_text(encoding="utf-8"))
+        if not isinstance(owner, dict) or owner.get("name") != path.name:
+            return None
+        head = owner.get("head")
+        if isinstance(head, str) and reviewer_name(pr, head) == path.name:
+            return head
+    except (AgentSquadError, OSError, ValueError):
+        pass
+    return None
+
+
 def close_other_reviewers(
     current: ReviewWorktree,
     pr: int,
@@ -929,6 +954,13 @@ def close_other_reviewers(
             review = ReviewWorktree.for_pr(repository, pr, found.head)
             if review.path != found.root:
                 # Another commit is checked out than the name stands for.
+                # The entry never gives that commit as its head: a close
+                # by hand with it would act on another Reviewer (#216).
+                entry = {
+                    **entry,
+                    "head": recorded_head(pr, found.root),
+                    "checked_out": found.head,
+                }
                 raise RetainedError(
                     f"review path/HEAD mismatch: {found.root}"
                 )

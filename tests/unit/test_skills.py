@@ -2788,12 +2788,17 @@ class OtherHeadsSkillTests(unittest.TestCase):
             "then `reviewer close` refuses or fails for it as well.",
             "Run `agent-squad reviewer close --pr <PR> --head <head>` for "
             "such a Reviewer only when the Developer says so, with the "
-            "`head` of its entry under `retained`.",
+            "`head` of its entry under `retained`, and never with the "
+            "entry's `checked_out` or with another commit.",
             "When the reason names a `review path/HEAD mismatch`, another "
             "commit is checked out in that worktree than the one in its "
-            "name: the `head` of the entry is then not the commit of the "
-            "name, and `reviewer close` refuses until a person has checked "
-            "out the commit of the name in that worktree again.",
+            "name: the entry gives that commit as `checked_out`, and "
+            "`reviewer close` refuses with the entry's `head` until a "
+            "person has checked out the commit of the name in that worktree "
+            "again.",
+            "When the `head` of an entry is `null`, run no `reviewer close` "
+            "for it: tell the Developer its name, its path, and the "
+            "checked-out commit.",
             # 4. A launch that fails.
             "When a launch fails and its error line names Reviewers of other "
             "heads, name them in the report that this section already asks "
@@ -2874,11 +2879,15 @@ class OtherHeadsSkillTests(unittest.TestCase):
             "until then `reviewer close` refuses or fails for it as well;",
             "the Implementer runs `reviewer close --pr <N> --head <head>` "
             "for such a Reviewer only when the Developer says so, with the "
-            "`head` of its entry under `retained`;",
-            "when the reason names a `review path/HEAD mismatch`, that "
-            "`head` is not the commit of the name, and `reviewer close` "
-            "refuses until a person has checked out the commit of the name "
-            "in that worktree again.",
+            "`head` of its entry under `retained`, and never with the "
+            "entry's `checked_out` or with another commit;",
+            "when the reason names a `review path/HEAD mismatch`, the entry "
+            "gives the checked-out commit as `checked_out`, and `reviewer "
+            "close` refuses with the entry's `head` until a person has "
+            "checked out the commit of the name in that worktree again;",
+            "for an entry whose `head` is `null`, the Implementer runs no "
+            "`reviewer close` and tells the Developer the name, the path, "
+            "and the checked-out commit.",
             "(4) When a launch fails and its error line names Reviewers of "
             "other heads, the Implementer names them in the report that this "
             "rule already asks for at that failure: on exit 3 together with "
@@ -2936,8 +2945,27 @@ class OtherHeadsSkillTests(unittest.TestCase):
                 "launch leaves it as that command leaves it, goes on to the "
                 "next one and then to step 4, and does not change its exit "
                 "status (§10.1).",
+                "`reviewer close` refuses such a worktree when it is given "
+                "the commit that the name stands for; given the checked-out "
+                "commit, it does not act on this worktree at all, but on "
+                "the Reviewer of that commit, when there is one.",
                 "The result gains two keys. Both are always present, and "
                 "each is a list in the order of the Reviewer names.",
+                "`head` is the full SHA of the commit that the name stands "
+                "for, or `null`, and never another commit:",
+                "Without the mismatch, `head` is the commit that the "
+                "worktree has checked out, and the entry has no key "
+                "`checked_out`.",
+                "In the mismatch, the entry gains a fifth key, "
+                "`checked_out`, with the full SHA that the worktree has "
+                "checked out, and `head` is the commit in the worktree's "
+                "ownership record (§5.2) when that record can be read, is "
+                "not a symbolic link, gives the folder's name as its name, "
+                "and gives a full SHA that stands for that name; otherwise "
+                "`head` is `null`.",
+                "So `reviewer close --pr <N> --head <head>` with the `head` "
+                "of an entry acts on the worktree of that entry and on no "
+                "other:",
                 "A launch that finds no Reviewer of another head returns "
                 "both lists empty and makes the Herdr calls that it made "
                 "before this change.",
@@ -2994,7 +3022,14 @@ class OtherHeadsSkillTests(unittest.TestCase):
                 "standard error, where `reviewer launch --json` also returns "
                 "the two keys `closed` and `retained` of #216;",
                 "- the Reviewers of other heads (#216), on each fake through "
-                "the CLI with the fake Herdr:",)),
+                "the CLI with the fake Herdr:",
+                "with the commit of the name as `head`, read from its "
+                "ownership record, the checked-out commit as `checked_out`, "
+                "and a reason that names the mismatch;",
+                "`reviewer close` with the entry's `head` exits 3, removes "
+                "nothing, and leaves the new Reviewer, and once the commit "
+                "of the name is checked out again the same command closes "
+                "the Reviewer that was left and no other;",)),
             ("### 16.1 Unit tests", "### 16.2", (
                 "- the Reviewers of other heads (#216): section 3 of the "
                 "Implementer skill and §12.2 rule 3 each state the four "
@@ -3021,6 +3056,12 @@ class OtherHeadsSkillTests(unittest.TestCase):
                 "not report as working, were not chosen.",
                 "an exit 3 for such a launch, and a launch that stops when a "
                 "closing fails, were not chosen.",
+                "On 2026-12-10, at the first review of the change, the "
+                "Developer decided that the `head` of an entry under "
+                "`retained` is always the commit that the Reviewer's name "
+                "stands for, read from the worktree's ownership record when "
+                "another commit is checked out, or `null`, and that the "
+                "checked-out commit is given under `checked_out`.",
                 "What stays a step by hand is the close before a launch at a "
                 "head that already has a Reviewer, for a same-head review "
                 "and after a Task amendment that changed no code;",)),

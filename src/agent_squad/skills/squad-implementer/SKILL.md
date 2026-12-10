@@ -347,11 +347,14 @@ one that it left open under `retained`, with a `reason`.
   names is gone. Until then `reviewer close` refuses or fails for it as
   well. Run `agent-squad reviewer close --pr <PR> --head <head>` for such a
   Reviewer only when the Developer says so, with the `head` of its entry
-  under `retained`. When the reason names a `review path/HEAD mismatch`,
+  under `retained`, and never with the entry's `checked_out` or with
+  another commit. When the reason names a `review path/HEAD mismatch`,
   another commit is checked out in that worktree than the one in its name:
-  the `head` of the entry is then not the commit of the name, and
-  `reviewer close` refuses until a person has checked out the commit of the
-  name in that worktree again.
+  the entry gives that commit as `checked_out`, and `reviewer close` refuses
+  with the entry's `head` until a person has checked out the commit of the
+  name in that worktree again. When the `head` of an entry is `null`, run no
+  `reviewer close` for it: tell the Developer its name, its path, and the
+  checked-out commit.
 - **A launch that fails.** When a launch fails and its error line names
   Reviewers of other heads, name them in the report that this section
   already asks for at that failure: on exit 3 together with the exact pane

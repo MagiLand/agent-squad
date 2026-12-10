@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 import unittest
 
+from agent_squad.herdr import reviewer_name
+from agent_squad.reviewer import OWNER_FILE, recorded_head
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
 from tests.integration.test_base_copies import first_criterion_pr, wrap_git
 
@@ -37,8 +39,40 @@ class LaunchClosesContract:
         return self.f.repo / ".agent-squad/worktrees"
 
     def launch(self, expected: int = 0) -> dict:
-        return self.f.cli("reviewer", "launch", "--pr", "1",
-                          expected=expected)
+        result = self.f.cli("reviewer", "launch", "--pr", "1",
+                            expected=expected)
+        if expected == 0:
+            self.assert_heads(result)
+        return result
+
+    def assert_heads(self, result: dict) -> None:
+        """A ``head`` is a commit that its entry's name stands for, or
+        null, so that ``reviewer close --head`` with it can act on that
+        entry's worktree only. Only a mismatch adds ``checked_out``, and
+        that commit stands for another name."""
+        for entry in result["closed"] + result["retained"]:
+            if entry["head"] is not None:
+                self.assertEqual(reviewer_name(1, entry["head"]),
+                                 entry["name"])
+        for entry in result["closed"]:
+            self.assertIsNotNone(entry["head"])
+            self.assertNotIn("checked_out", entry)
+        for entry in result["retained"]:
+            mismatch = entry["reason"].startswith("review path/HEAD mismatch")
+            self.assertEqual("checked_out" in entry, mismatch)
+            self.assertEqual(
+                set(entry) - {"checked_out"},
+                {"name", "head", "path", "reason"})
+            if mismatch:
+                self.assertNotEqual(reviewer_name(1, entry["checked_out"]),
+                                    entry["name"])
+            else:
+                self.assertIsNotNone(entry["head"])
+
+    def record(self, worktree: Path) -> Path:
+        """The ownership record of a review worktree."""
+        return Path(self.f.git("rev-parse", "--absolute-git-dir",
+                               cwd=worktree).strip()) / OWNER_FILE
 
     def close(self, head: str | None = None, expected: int = 0) -> dict:
         return self.f.cli("reviewer", "close", "--pr", "1",
@@ -218,8 +252,11 @@ class LaunchClosesContract:
         before = self.mark()
         result = self.launch()
         self.assertEqual(result["closed"], [])
+        # The entry's head is the commit of the name, which the ownership
+        # record still holds, and never the commit that is checked out.
         self.assertEqual(result["retained"], [{
-            "name": first["name"], "head": second, "path": str(path),
+            "name": first["name"], "head": head, "checked_out": second,
+            "path": str(path),
             "reason": f"review path/HEAD mismatch: {path}",
         }])
         self.assertNotEqual(second, head)
@@ -233,6 +270,95 @@ class LaunchClosesContract:
         self.assertEqual(later["retained"], [])
         self.assertEqual([e["name"] for e in later["closed"]],
                          sorted((first["name"], result["name"])))
+
+    def test_the_head_of_a_left_reviewer_closes_no_other_reviewer(
+        self,
+    ) -> None:
+        # The first Reviewer's worktree has the head checked out that the
+        # launch is for. With the checked-out commit as the entry's head,
+        # the close by hand closed the new Reviewer.
+        head = self.start()
+        first = self.launch()
+        second = self.f.push(SECOND)
+        path = Path(first["worktree"])
+        self.f.git("checkout", "-q", "--detach", second, cwd=path)
+        result = self.launch()
+        self.assertEqual(result["target"]["head"], second)
+        self.assertEqual(result["closed"], [])
+        self.assertEqual(result["retained"], [{
+            "name": first["name"], "head": head, "checked_out": second,
+            "path": str(path),
+            "reason": f"review path/HEAD mismatch: {path}",
+        }])
+        self.assert_whole(first["name"], result["name"])
+        entry = result["retained"][0]
+        before = self.mark()
+        self.assertIn(f"cannot prove squad ownership of {path}",
+                      self.close(entry["head"], expected=3)["error"])
+        self.assertEqual(self.closing_calls(before), [])
+        self.assert_whole(first["name"], result["name"])
+        # With the commit of the name checked out again, the same command
+        # closes that Reviewer and no other.
+        self.f.git("checkout", "-q", "--detach", head, cwd=path)
+        closed = self.close(entry["head"])
+        self.assertEqual(closed["removed"], str(path))
+        self.assert_whole(result["name"])
+
+    def test_a_record_that_does_not_fit_the_name_gives_no_head(self) -> None:
+        head = self.start()
+        first = self.launch()
+        second = self.f.push(SECOND)
+        path = Path(first["worktree"])
+        self.f.git("checkout", "-q", "--detach", second, cwd=path)
+        record = self.record(path)
+        intact = record.read_text(encoding="utf-8")
+        owner = json.loads(intact)
+        self.assertEqual((owner["name"], owner["head"]),
+                         (first["name"], head))
+        self.assertEqual(recorded_head(1, path), head)
+        other = f"reviewer-pr1-{second[:7]}"
+        for case, content in {
+            "another name": json.dumps({**owner, "name": other}),
+            "no name": json.dumps({"head": head}),
+            "the checked-out commit": json.dumps({**owner, "head": second}),
+            "a short SHA": json.dumps({**owner, "head": head[:7]}),
+            "a SHA with more after it":
+                json.dumps({**owner, "head": head + " --force"}),
+            "capital letters": json.dumps({**owner, "head": head.upper()}),
+            "a number": json.dumps({**owner, "head": 7}),
+            "no head": json.dumps({"name": first["name"]}),
+            "a list": json.dumps([first["name"], head]),
+            "not JSON": "{",
+        }.items():
+            with self.subTest(case):
+                record.write_text(content, encoding="utf-8")
+                self.assertIsNone(recorded_head(1, path))
+        with self.subTest("not text"):
+            record.write_bytes(b"\xff\xfe")
+            self.assertIsNone(recorded_head(1, path))
+        with self.subTest("the record of another pull request"):
+            record.write_text(intact, encoding="utf-8")
+            self.assertIsNone(recorded_head(2, path))
+        with self.subTest("a symbolic link"):
+            copy = self.f.root / "owner-copy.json"
+            copy.write_text(intact, encoding="utf-8")
+            record.unlink()
+            record.symlink_to(copy)
+            self.assertIsNone(recorded_head(1, path))
+        with self.subTest("no record"):
+            record.unlink()
+            self.assertIsNone(recorded_head(1, path))
+        with self.subTest("no Git worktree"):
+            self.assertIsNone(recorded_head(1, self.f.root / first["name"]))
+        # Through the CLI: without a usable record the entry names no
+        # commit to close with, and keeps the checked-out one apart.
+        self.f.push(THIRD)
+        result = self.launch()
+        self.assertEqual(result["retained"], [{
+            "name": first["name"], "head": None, "checked_out": second,
+            "path": str(path),
+            "reason": f"review path/HEAD mismatch: {path}",
+        }])
 
     def test_other_pull_requests_and_other_folders_are_not_selected(
         self,
