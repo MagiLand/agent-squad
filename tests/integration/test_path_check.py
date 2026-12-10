@@ -605,6 +605,10 @@ class ReviewPostContract:
         result = matching_run(f, configured=True)
         self.assertEqual(self.paths(f), (True, True, True, True))
         expected = json.loads(BASE_RUNS.read_text())[forge_name(f)]
+        # #216 added two keys to the output of ``reviewer launch``. Both
+        # lists are empty here, and the forge and Herdr calls are still
+        # those of the recorded run.
+        expected["outputs"]["reviewer launch"].update(closed=[], retained=[])
         self.assertEqual(result, expected)
 
     def test_no_event_holds_a_path_a_pattern_or_the_hold_text(self) -> None:

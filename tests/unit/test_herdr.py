@@ -512,6 +512,61 @@ class LaunchGateTests(unittest.TestCase):
             with self.assertRaisesRegex(GateError, "budget_exhausted"):
                 launch(Mock(), Mock(), 1, client=Mock())
 
+    def test_other_heads_are_closed_in_the_order_of_their_names(self) -> None:
+        # #216: Git decides the order of its listing, and the two lists of
+        # the launch must not depend on it. A name selects only a worktree
+        # of this PR that lies directly in the worktree root.
+        from unittest.mock import Mock, patch
+        from agent_squad import reviewer
+        from agent_squad.initialization import (
+            Repository, RetainedError, Worktree,
+        )
+
+        primary = Path("/nonexistent/primary").resolve()
+        repository = Repository(
+            primary, primary, primary / ".git",
+            Mock(worktree_root="trees"),
+        )
+        root = primary / "trees"
+        listing = tuple(
+            Worktree(root / f"reviewer-pr1-{letter * 7}", letter * 40, None)
+            for letter in "caebdf"
+        ) + (
+            Worktree(root / "reviewer-pr11-aaaaaaa", "a" * 40, None),
+            Worktree(root / "below/reviewer-pr1-aaaaaaa", "a" * 40, None),
+            Worktree(primary / "reviewer-pr1-aaaaaaa", "a" * 40, None),
+            Worktree(root / "reviewer-pr1-aaaaaaaa", "a" * 40, None),
+            Worktree(root / "issue-1", "a" * 40, "refs/heads/issue-1"),
+        )
+        current = reviewer.ReviewWorktree.for_pr(repository, 1, "f" * 40)
+        client = Mock()
+
+        def close(worktree: object, given: object) -> dict:
+            self.assertIs(given, client)
+            if worktree.head[0] in "bd":
+                raise RetainedError(f"kept {worktree.name}")
+            return {"removed": str(worktree.path)}
+
+        closed: list[dict] = []
+        left: list[dict] = []
+        with (
+            patch.object(reviewer, "list_worktrees", return_value=listing),
+            patch.object(reviewer, "close_reviewer", side_effect=close),
+        ):
+            reviewer.close_other_reviewers(current, 1, client, closed, left)
+        self.assertEqual(closed, [
+            {"name": f"reviewer-pr1-{letter * 7}", "head": letter * 40,
+             "removed": str(root / f"reviewer-pr1-{letter * 7}")}
+            for letter in "ace"
+        ])
+        self.assertEqual(left, [
+            {"name": f"reviewer-pr1-{letter * 7}", "head": letter * 40,
+             "path": str(root / f"reviewer-pr1-{letter * 7}"),
+             "reason": f"kept reviewer-pr1-{letter * 7}"}
+            for letter in "bd"
+        ])
+        self.assertEqual(client.mock_calls, [])
+
     def test_busy_shell_retry_is_bounded(self) -> None:
         from unittest.mock import Mock, patch
         from agent_squad.herdr import HerdrCommandError

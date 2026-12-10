@@ -643,6 +643,9 @@ class LaunchContract:
         f = self.f
         expected = json.loads(BASE_SHAPES.read_text())[
             type(f).__name__]
+        # #216 added two keys to the output of ``reviewer launch``. Both
+        # lists are empty here: the PR has no Reviewer of another head.
+        expected["launch"].update(closed=[], retained=[])
         for name, args in (("launch", ("reviewer", "launch")),
                            ("status", ("status",))):
             result = f.run([sys.executable, "-m", "agent_squad", *args,

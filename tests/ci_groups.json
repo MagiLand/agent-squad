@@ -28,7 +28,8 @@
     "tests/integration/test_smoke_workflow.py",
     "tests/integration/test_events.py",
     "tests/integration/test_base_copies.py",
-    "tests/integration/test_events_report.py"
+    "tests/integration/test_events_report.py",
+    "tests/integration/test_launch_closes_reviewers.py"
   ],
   "rest": [
     "tests/unit/test_anchors.py",

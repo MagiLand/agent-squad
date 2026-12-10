@@ -6,10 +6,12 @@ on the forge; no delivery status or review result is stored here.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
@@ -42,6 +44,7 @@ from .initialization import (
     GateError,
     Repository,
     RetainedError,
+    Worktree,
     decode_json,
     git_output,
     list_worktrees,
@@ -879,6 +882,77 @@ def close_reviewer(worktree: ReviewWorktree, client: HerdrClient) -> dict:
         ) from None
 
 
+def pr_review_worktrees(
+    pr: int, root: Path, worktrees: Iterable[Worktree]
+) -> list[Worktree]:
+    """Select the registered worktrees that have a Reviewer name of the PR.
+
+    Only a worktree directly in the worktree root counts. The name selects
+    candidates and proves nothing: ReviewWorktree checks Git and Herdr
+    ownership before anything is removed.
+    """
+    return [
+        w for w in worktrees
+        if w.root.parent == root and re.fullmatch(
+            rf"reviewer-pr{pr}-[0-9a-f]{{7}}", w.root.name
+        )
+    ]
+
+
+def close_other_reviewers(
+    current: ReviewWorktree,
+    pr: int,
+    client: HerdrClient,
+    closed: list[dict],
+    retained: list[dict],
+) -> None:
+    """Close the Reviewers of the PR's other heads, as close_reviewer does.
+
+    Each one goes through every check of close_reviewer, working or not.
+    One that it refuses or fails for is left as it leaves it and recorded
+    with the reason, and the next one is tried (#216). Both lists are
+    filled one entry at a time and in the order of the names, so that a
+    launch that fails later can still name what happened here.
+    """
+    repository = current.repository
+    root = repository.resolve_root(repository.configuration.worktree_root)
+    for found in sorted(
+        pr_review_worktrees(
+            pr, root, list_worktrees(repository.primary)
+        ),
+        key=lambda w: w.root.name,
+    ):
+        if found.root.name == current.name:
+            continue
+        entry = {"name": found.root.name, "head": found.head}
+        try:
+            review = ReviewWorktree.for_pr(repository, pr, found.head)
+            if review.path != found.root:
+                # Another commit is checked out than the name stands for.
+                raise RetainedError(
+                    f"review path/HEAD mismatch: {found.root}"
+                )
+            closed.append({**entry, **close_reviewer(review, client)})
+        except (AgentSquadError, OSError, ValueError) as error:
+            retained.append(
+                {**entry, "path": str(found.root), "reason": str(error)}
+            )
+
+
+def other_heads_detail(closed: list[dict], retained: list[dict]) -> str:
+    """What a failed launch adds to its error line about other heads."""
+    detail = ""
+    if closed:
+        detail += "; closed Reviewers of other heads: " + ", ".join(
+            entry["name"] for entry in closed
+        )
+    if retained:
+        detail += "; left Reviewers of other heads: " + "; ".join(
+            f"{entry['name']} ({entry['reason']})" for entry in retained
+        )
+    return detail
+
+
 def start_reviewer(
     worktree: ReviewWorktree,
     client: HerdrClient,
@@ -973,12 +1047,18 @@ def launch(
     created = worktree.create(copies)
     config = repository.configuration
     resource = {}
+    closed: list[dict] = []
+    left: list[dict] = []
     try:
         prepare(worktree.path, target["base"], copies)
         scratch = repository.resolve_root(config.scratch_root) / f"pr{pr}"
         if scratch.is_symlink():
             raise AgentSquadError(f"scratch directory is a symlink: {scratch}")
         scratch.mkdir(parents=True, exist_ok=True)
+        # The current head's worktree is ready and Herdr has not opened it
+        # yet: a launch refused or failed before this point closes nothing
+        # (spec §8.3).
+        close_other_reviewers(worktree, pr, client, closed, left)
         client.discover(config.reviewer.kind, role="Reviewer")
         resource = open_reviewer(worktree, client)
         line = request_line(
@@ -1031,6 +1111,8 @@ def launch(
             "observed_state": observed,
             "reused": created["reused"],
             "scratch": str(scratch),
+            "closed": closed,
+            "retained": left,
         }
     except (AgentSquadError, OSError, ValueError) as error:
         retained = isinstance(error, RetainedError) or (
@@ -1041,6 +1123,7 @@ def launch(
         raise cls(
             f"{error}; resources retained:"
             f" {resource_detail(worktree, resource)}"
+            f"{other_heads_detail(closed, left)}"
         ) from None
 
 

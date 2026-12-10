@@ -28,7 +28,7 @@ from .initialization import (
     list_worktrees,
     run_git,
 )
-from .reviewer import ReviewWorktree, close_reviewer
+from .reviewer import ReviewWorktree, close_reviewer, pr_review_worktrees
 
 IMPLEMENTATION_OWNER = "agent-squad-implementation.json"
 # A file in the proved implementation Git directory that names one
@@ -780,12 +780,9 @@ def cleanup_merge(
         return steps
 
     def review_worktrees() -> list:
-        return [
-            w for w in list_worktrees(repository.primary)
-            if w.root.parent == root and re.fullmatch(
-                rf"reviewer-pr{pr}-[0-9a-f]{{7}}", w.root.name
-            )
-        ]
+        return pr_review_worktrees(
+            pr, root, list_worktrees(repository.primary)
+        )
 
     # Resolve the Implementer's session while the implementation worktree is
     # still registered: the Implementer may be working in it (§8.2). A refusal
