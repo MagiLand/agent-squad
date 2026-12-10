@@ -104,6 +104,11 @@ class LaunchClosesContract:
                          (first["name"], head))
         self.assertEqual(entry["removed"], first["worktree"])
         self.assertEqual(len(self.closing_calls(before)), 1)
+        # The closing comes before Herdr opens the new worktree.
+        calls = [call[:2] for call in self.f.herdr_model()["calls"][before:]
+                 if "--help" not in call]
+        self.assertLess(calls.index(["worktree", "remove"]),
+                        calls.index(["worktree", "open"]))
         # Beside the name and the head, an entry has the keys that
         # ``reviewer close`` returns for a Reviewer with a workspace.
         by_hand = self.close()
