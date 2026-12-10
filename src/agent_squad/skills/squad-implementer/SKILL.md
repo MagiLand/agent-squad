@@ -326,6 +326,39 @@ permission prompt. On other failures re-read the PR before considering a retry;
 after a forge failure (section 12), a successful read allows one more run.
 Report retained resources and do not loop blindly.
 
+`reviewer launch` closes the Reviewers that the PR still has for its other
+heads before it opens the new one, so run no `reviewer close` between two
+heads. Its result names each Reviewer that it closed under `closed`, and each
+one that it left open under `retained`, with a `reason`.
+
+- **A head that already has a Reviewer.** Two sections send you to a launch
+  at such a head: section 5 for a same-head review, and section 7 after a
+  Task amendment that changed no code. In both, first run
+  `agent-squad reviewer close --pr <PR>`. This paragraph adds no rule for
+  any other launch at a head that already has a Reviewer: there launch
+  refuses with `reviewer_live`, and you report the gate.
+- **A Reviewer that launch left.** After a launch that exits 0 with entries
+  under `retained`, tell the Developer the name and the reason of each one,
+  in your last message before you become idle under section 4. Do not wait
+  for an answer, and do nothing else first: the handoff rule still applies
+  immediately. Remove nothing in another way: run no `herdr` command and no
+  `git worktree remove`, and delete no folder. The next `reviewer launch`
+  and `pr merge` try again, and they close it once the cause that the reason
+  names is gone. Until then `reviewer close` refuses or fails for it as
+  well. Run `agent-squad reviewer close --pr <PR> --head <head>` for such a
+  Reviewer only when the Developer says so, with the `head` of its entry
+  under `retained`. When the reason names a `review path/HEAD mismatch`,
+  another commit is checked out in that worktree than the one in its name:
+  the `head` of the entry is then not the commit of the name, and
+  `reviewer close` refuses until a person has checked out the commit of the
+  name in that worktree again.
+- **A launch that fails.** When a launch fails and its error line names
+  Reviewers of other heads, name them in the report that this section
+  already asks for at that failure: on exit 3 together with the exact pane
+  that needs a human answer, and on other failures with the retained
+  resources. The `reviewer adopt` that follows an exit 3 does not name them
+  again.
+
 ## 4. Asynchronous handoff
 
 Here `reviewer` means the freshly launched `reviewer-pr<N>-<sha7>`.
@@ -422,11 +455,13 @@ fixed` and `needs-human` apply to every thread.
 
 After `NOT FIXED`, supply a new disposition. After fixes, run relevant tests,
 commit, push, and update `pr report`. Reapply the hold rule to the whole PR
-and withdraw the standing instruction if a hold now applies. Use
-`reviewer close --pr <PR> --head <finished-review-head>` and then `reviewer launch --pr <PR>`
-after section 3's wait for checks. A same-head review
+and withdraw the standing instruction if a hold now applies. Then run
+`reviewer launch --pr <PR>` after section 3's wait for checks; at a new head
+the launch closes the finished Reviewer itself (section 3). A same-head review
 is allowed when every unsettled blocking disposition is rejected, or after a
 Task amendment; it is not a substitute for committing and pushing fixes.
+Before the launch of a same-head review, close the finished Reviewer with
+`reviewer close --pr <PR>` (section 3).
 
 ## 6. Non-blocking and optional findings
 
@@ -581,10 +616,11 @@ section and run `agent-squad decision post --as implementer --pr <PR>
 --finding none --kind task-amendment --recommendation <value> --task
 <task-file> --body <decision-file>`. This posts the
 amendment before mirroring it to the PR body. If status reports
-`task_body_stale`, re-run the same command. Close the finished Reviewer with
-`reviewer close --pr <PR> --head <finished-review-head>` before launching a
-fresh Reviewer for the current head, even if no code changed; an earlier
-approval no longer covers the Task. After recording the amendment, record
+`task_body_stale`, re-run the same command. Launch a fresh Reviewer for the
+current head, even if no code changed; an earlier approval no longer covers
+the Task. When the head is still the one that the finished Reviewer reviewed,
+first close that Reviewer with `reviewer close --pr <PR>`; at a new head the
+launch closes it (section 3). After recording the amendment, record
 the standing instruction again unless the Developer said otherwise or a hold
 applies. If that Reviewer was already closed, use the CLI's reported resource state rather than attempting to remove it twice.
 
@@ -640,7 +676,7 @@ If the approved SHA is no longer the head, the newer head must be reviewed.
 If `pr merge` refuses because the base moved, under either a standing or an
 explicit merge instruction, merge the fetched base branch into the PR branch
 in the issue worktree (do not rebase), resolve conflicts within the Task,
-validate, push, update the report, close the finished Reviewer,
+validate, push, update the report,
 and request review of the new head. Reapply the hold rule after the push.
 Report and wait if the review budget is exhausted or a conflict needs a choice
 outside the Task. A same-head review still carries the old merge-base and does

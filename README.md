@@ -441,7 +441,7 @@ shipped command path.
 | `forge get` | Read one path below the configured repository's API root as forge evidence, as the named role, printing JSON or text with control characters made visible or writing the answer's bytes to a file inside `scratch_root`. |
 | `pr merge`, `pr cleanup` | Merge an approved revision and verify integration and owned cleanup; finish a merge that `pr merge` started but could not complete, or one the forge made without `pr merge`. |
 | `review-worktree create`, `review-worktree remove` | Manage the detached checkout for one exact revision. |
-| `reviewer launch`, `reviewer adopt`, `reviewer close` | Start a fresh Reviewer, adopt after a human startup answer, or close owned resources. |
+| `reviewer launch`, `reviewer adopt`, `reviewer close` | Start a fresh Reviewer, adopt after a human startup answer, or close owned resources. The launch closes the Reviewers that the PR still has for its other heads, and lists those that it closed and those that it left. |
 | `review post` | Publish or resume the formal review and findings. |
 | `thread open`, `thread reply`, `thread resolve` | Recover an anchor, post a disposition or verification, resolve a supported forge thread. |
 | `decision post`, `stop post` | Record Developer authority or stop the review loop. |
