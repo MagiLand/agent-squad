@@ -18,7 +18,7 @@ from tests.forge_support import (
 )
 from agent_squad import commands
 from agent_squad.anchors import (
-    changed_line_count, changed_lines, commentable_lines,
+    changed_line_count, changed_lines, commentable_lines, parse_diff,
 )
 from agent_squad.cli import parser
 from agent_squad.initialization import AgentSquadError
@@ -718,6 +718,10 @@ class OutcomeTests:
                 third = outcomes(f, "review", "post")[-1]
                 self.assertEqual(list(third),
                                  list(OUTCOME_FIELDS["review", "post"]))
+                keys = list(third)
+                self.assertEqual(
+                    keys[keys.index("findings_on_changed_lines") + 1],
+                    "findings_unchanged_since_first_pass")
                 self.assertEqual(
                     (third["pass"], third["blocking"] + third["optional"],
                      third["diff_lines_since_previous"],
@@ -955,8 +959,13 @@ class OutcomeTests:
                            ("diff.indentHeuristic", "false"),
                            ("diff.submodule", "diff")):
             f.git("config", key, value)
-        # Under these settings Git itself would move the first two findings
-        # off the lines it calls added since pass 1.
+        # Under these settings Git itself moves the first two findings off
+        # the lines it calls added since pass 1.
+        drawn = parse_diff(f.git(
+            "diff", "--no-color", "--unified=0", first, head, "--",
+            "moves.txt", "blocks.c"), measure=True)
+        self.assertNotIn(3, drawn["moves.txt"])
+        self.assertNotIn(10, drawn["blocks.c"])
         self.assertEqual(changed_lines(f.repo, first, head), {
             "moves.txt": {3, 6}, "blocks.c": set(range(10, 17)), "sub": {1},
             "example.py": {2},

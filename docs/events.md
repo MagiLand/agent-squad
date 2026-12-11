@@ -310,8 +310,8 @@ outcome.
   as opposed to a "not an ancestor" answer, makes the whole outcome
   `null`. A Git error in the ancestry check or diff of the pass-1 head,
   such as for objects of the pass-1 head that the local repository lacks,
-  makes only `findings_unchanged_since_first_pass` `null`, and the other
-  keys keep their values. A failure of the path check does not make the
+  as in a partial clone, makes only `findings_unchanged_since_first_pass`
+  `null`, and the other keys keep their values. A failure of the path check does not make the
   outcome `null` either
   ([Path check](#path-check)).
 
