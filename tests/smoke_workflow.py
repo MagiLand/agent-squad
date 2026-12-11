@@ -155,8 +155,10 @@ def run_scenario(fixture: type[ForgeFixture]) -> dict:
             "--report",
             f.report,
         )
-        f.cli("reviewer", "close", "--pr", "1", "--head", previous)
-        f.cli("reviewer", "launch", "--pr", "1")
+        # The launch closes the Reviewer of the earlier head (#216).
+        launched = f.cli("reviewer", "launch", "--pr", "1")
+        assert [entry["head"] for entry in launched["closed"]] == [previous]
+        assert launched["retained"] == []
         f.reply("REV-1", "Scripted execution evidence.",
                 verification="fixed")
         f.reply("REV-2", "Scripted execution evidence.",
@@ -183,13 +185,15 @@ def run_scenario(fixture: type[ForgeFixture]) -> dict:
         assert all(t["settled"] for t in approved["findings"]
                    if t["severity"] == "blocking")
         steps.append({"step": 5, "result": "verified and approved"})
-        f.cli("reviewer", "close", "--pr", "1")
+        previous = head
         head = f.push("value = 1\nsecond = 20\nthird = 30\n")
         invalidated = f.status()
         assert invalidated["next_action"] == "launch_review"
         assert not invalidated["approval"]["approved"]
         steps.append({"step": 6, "result": "later push invalidated approval"})
-        f.cli("reviewer", "launch", "--pr", "1")
+        launched = f.cli("reviewer", "launch", "--pr", "1")
+        assert [entry["head"] for entry in launched["closed"]] == [previous]
+        assert launched["retained"] == []
         f.review("changes_requested", [finding(title="Budget finding")])
         f.cli(
             "stop",

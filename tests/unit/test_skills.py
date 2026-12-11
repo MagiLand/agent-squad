@@ -706,6 +706,11 @@ class CiResultSkillTests(unittest.TestCase):
                         else "") + (
                         ", [#211](https://github.com/MagiLand/agent-squad/"
                         "issues/211)" if destination in ("§16.1", "§20")
+                        else "") + (
+                        ", [#216](https://github.com/MagiLand/agent-squad/"
+                        "issues/216)" if destination in (
+                            "§4.2", "§7.10", "§10.1", "§12.2", "§14",
+                            "§16.1", "§16.2", "§20")
                         else "") + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
@@ -2517,12 +2522,12 @@ class FollowUpTitleSkillTests(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             return re.sub(r"\]\([^)]*\)", "]", lines[0].split(" | ")[-1])
         for destination, tail in (
-                ("§4.2", "[#144], [#207], [#203] |"),
+                ("§4.2", "[#144], [#207], [#203], [#216] |"),
                 ("§7.5", "[#197], [#205] |"),
-                ("§12.2", "[#197], [#205], [#207], [#203], [#214] |"),
+                ("§12.2", "[#197], [#205], [#207], [#203], [#214], [#216] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
-                 " [#198], [#214], [#211] |")):
+                 " [#198], [#214], [#211], [#216] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -2730,3 +2735,366 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             "the answer asks for a fix, and the Implementer asks for that "
             "choice with the recommendation that this rule requires.",
         ), self.rule)
+
+
+class OtherHeadsSkillTests(unittest.TestCase):
+    """#216: ``reviewer launch`` closes the Reviewers of other heads."""
+
+    def setUp(self) -> None:
+        self.implementer = flat(packaged_skill("squad-implementer").decode())
+        self.spec_raw = (
+            PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        self.spec = flat(self.spec_raw)
+
+    def assert_in_order(self, rules: tuple[str, ...], text: str) -> None:
+        positions = []
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+                positions.append(text.index(rule))
+        self.assertEqual(positions, sorted(positions))
+
+    def test_section_3_states_the_four_points(self) -> None:
+        launch = section(self.implementer, "## 3. Request review", "## 4.")
+        self.assert_in_order((
+            # The paragraph follows the one on the launch, which stays.
+            "Run `agent-squad reviewer launch --pr <PR>` from the issue "
+            "worktree. On exit 0 follow the asynchronous handoff rule "
+            "immediately.",
+            "Report retained resources and do not loop blindly.",
+            # 1. No close between two heads.
+            "`reviewer launch` closes the Reviewers that the PR still has "
+            "for its other heads before it opens the new one, so run no "
+            "`reviewer close` between two heads. Its result names each "
+            "Reviewer that it closed under `closed`, and each one that it "
+            "left open under `retained`, with a `reason`.",
+            # 2. A launch at a head that already has a Reviewer.
+            "Two sections send you to a launch at such a head: section 5 for "
+            "a same-head review, and section 7 after a Task amendment that "
+            "changed no code. In both, first run `agent-squad reviewer close "
+            "--pr <PR>`. This paragraph adds no rule for any other launch at "
+            "a head that already has a Reviewer: there launch refuses with "
+            "`reviewer_live`, and you report the gate.",
+            # 3. A Reviewer that launch left.
+            "After a launch that exits 0 with entries under `retained`, tell "
+            "the Developer the name and the reason of each one, in your last "
+            "message before you become idle under section 4. Do not wait for "
+            "an answer, and do nothing else first: the handoff rule still "
+            "applies immediately.",
+            "Remove nothing in another way: run no `herdr` command and no "
+            "`git worktree remove`, and delete no folder.",
+            "The next `reviewer launch` and `pr merge` try again, and they "
+            "close it once the cause that the reason names is gone. Until "
+            "then `reviewer close` refuses or fails for it as well.",
+            "Run `agent-squad reviewer close --pr <PR> --head <head>` for "
+            "such a Reviewer only when the Developer says so, with the "
+            "`head` of its entry under `retained`, and never with the "
+            "entry's `checked_out` or with another commit.",
+            "When the reason names a `review path/HEAD mismatch`, another "
+            "commit is checked out in that worktree than the one in its "
+            "name: the entry gives that commit as `checked_out`, and "
+            "`reviewer close` refuses with the entry's `head` until a "
+            "person has checked out the commit of the name in that worktree "
+            "again.",
+            "When the `head` of an entry is `null`, run no `reviewer close` "
+            "for it: tell the Developer its name, its path, and the "
+            "checked-out commit.",
+            # 4. A launch that fails.
+            "When a launch fails and its error line names Reviewers of other "
+            "heads, name them in the report that this section already asks "
+            "for at that failure: on exit 3 together with the exact pane "
+            "that needs a human answer, and on other failures with the "
+            "retained resources. The `reviewer adopt` that follows an exit 3 "
+            "does not name them again.",
+        ), launch)
+
+    def test_the_other_sections_keep_the_close_for_the_same_head_only(
+        self,
+    ) -> None:
+        feedback = section(self.implementer, "## 5. Consume", "## 6.")
+        self.assert_in_order((
+            "Then run `reviewer launch --pr <PR>` after section 3's wait for "
+            "checks; at a new head the launch closes the finished Reviewer "
+            "itself (section 3).",
+            "A same-head review is allowed when every unsettled blocking "
+            "disposition is rejected, or after a Task amendment; it is not a "
+            "substitute for committing and pushing fixes. Before the launch "
+            "of a same-head review, close the finished Reviewer with "
+            "`reviewer close --pr <PR>` (section 3).",
+        ), feedback)
+        decisions = section(self.implementer, "## 7. Human decisions",
+                            "## 8.")
+        self.assert_in_order((
+            "Launch a fresh Reviewer for the current head, even if no code "
+            "changed; an earlier approval no longer covers the Task. When "
+            "the head is still the one that the finished Reviewer reviewed, "
+            "first close that Reviewer with `reviewer close --pr <PR>`; at a "
+            "new head the launch closes it (section 3).",
+            "If that Reviewer was already closed, use the CLI's reported "
+            "resource state rather than attempting to remove it twice.",
+        ), decisions)
+        finishing = section(self.implementer, "## 8. Approval", "## 9.")
+        self.assertIn(
+            "validate, push, update the report, and request review of the "
+            "new head.", finishing)
+        # Outside section 3, the skill names the command only for the same
+        # head: never with a head to close, and never the finished
+        # Reviewer of an earlier head.
+        launch = section(self.implementer, "## 3. Request review", "## 4.")
+        rest = self.implementer.replace(launch, "")
+        self.assertEqual(
+            re.findall(r"`[^`]*reviewer close[^`]*`", rest),
+            ["`reviewer close --pr <PR>`", "`reviewer close --pr <PR>`"])
+        self.assertNotIn("finished-review-head", self.implementer)
+        self.assertNotIn("close the finished Reviewer,", finishing)
+        # Section 9 names no close at a stop, as before.
+        stop = section(self.implementer, "## 9. Manual intervention",
+                       "## 10.")
+        self.assertNotIn("reviewer close", stop)
+
+    def test_rule_3_and_rule_5_state_the_same(self) -> None:
+        rule = section(self.spec, "3. **Request a review [adapted].**",
+                       "4. **Asynchronous handoff")
+        self.assert_in_order((
+            "never send keys. The skill states four points on the Reviewers "
+            "of other heads in this section (#216).",
+            "(1) `reviewer launch` closes the Reviewers that the PR still "
+            "has for its other heads (§8.3), so the Implementer runs no "
+            "`reviewer close` between two heads.",
+            "(2) Rule 5, for a same-head review, and rule 7, after a Task "
+            "amendment that changed no code, send the Implementer to a "
+            "launch at a head that already has a Reviewer; in both it first "
+            "runs `reviewer close --pr <N>`. No rule is added for any other "
+            "launch at such a head: there launch refuses with "
+            "`reviewer_live`, and the Implementer reports the gate.",
+            "(3) After a launch that exits 0 with entries under `retained`, "
+            "the Implementer tells the Developer the name and the reason of "
+            "each one, in its last message before it becomes idle under "
+            "rule 4, without waiting for an answer and without doing "
+            "anything else first;",
+            "it removes nothing in another way: it runs no `herdr` command "
+            "and no `git worktree remove`, and it deletes no folder;",
+            "the next `reviewer launch` and `pr merge` try again, and they "
+            "close it once the cause that the reason names is gone, and "
+            "until then `reviewer close` refuses or fails for it as well;",
+            "the Implementer runs `reviewer close --pr <N> --head <head>` "
+            "for such a Reviewer only when the Developer says so, with the "
+            "`head` of its entry under `retained`, and never with the "
+            "entry's `checked_out` or with another commit;",
+            "when the reason names a `review path/HEAD mismatch`, the entry "
+            "gives the checked-out commit as `checked_out`, and `reviewer "
+            "close` refuses with the entry's `head` until a person has "
+            "checked out the commit of the name in that worktree again;",
+            "for an entry whose `head` is `null`, the Implementer runs no "
+            "`reviewer close` and tells the Developer the name, the path, "
+            "and the checked-out commit.",
+            "(4) When a launch fails and its error line names Reviewers of "
+            "other heads, the Implementer names them in the report that this "
+            "rule already asks for at that failure: on exit 3 together with "
+            "the pane that needs an answer, and on other failures with the "
+            "retained resources; the `reviewer adopt` that follows an exit 3 "
+            "does not name them again.",
+        ), rule)
+        feedback = section(self.spec, "5. **Handling review feedback",
+                           "6. **Non-blocking")
+        self.assertTrue(feedback.rstrip().endswith(
+            "then `reviewer launch` for the new head, which closes the "
+            "finished Reviewer (rule 3, #216); before the launch of a "
+            "same-head review, the Implementer first closes the finished "
+            "Reviewer with `reviewer close`."))
+
+    def test_the_documents_say_what_closes_a_reviewer(self) -> None:
+        spec = self.spec
+        for start, end, parts in (
+            ("### 4.2 Implementer", "### 4.3", (
+                "launches one fresh Reviewer per review pass; the launch "
+                "closes the Reviewers that the PR still has for its other "
+                "heads (§8.3), and the Implementer closes a Reviewer itself, "
+                "with `reviewer close`, before a launch at a head that "
+                "already has one (§8.9);",)),
+            ("### 4.3 Reviewer", "### 4.4", (
+                "is closed by the next `reviewer launch` at another head of "
+                "the PR (§8.3), by `pr merge` or `pr cleanup` (§7.10), or by "
+                "the Implementer with `reviewer close` (§8.9).",)),
+            ("**Moved base.**", "**Stale approval", (
+                "updates the report, reapplies the hold rule, and has the "
+                "new head reviewed.",)),
+            ("### 8.3 Request", "### 8.4", (
+                "refuses when a live agent already carries the Reviewer name "
+                "(use `reviewer adopt` or `reviewer close`);",
+                "creates the scratch directory; and last closes the "
+                "Reviewers that the PR still has for its other heads, as the "
+                "paragraph “Reviewers of other heads” below these steps says "
+                "(#216);",
+                "and observed state, and the two lists `closed` and "
+                "`retained` of the Reviewers of other heads that step 3 "
+                "closed and left.",
+                "**Reviewers of other heads (#216).** At the end of step 3, "
+                "when the review worktree for the current head is ready and "
+                "before step 4 opens it in Herdr, `reviewer launch` closes "
+                "the Reviewers that the PR still has for its other heads, in "
+                "the session that step 1 resolved.",
+                "A Reviewer of another head is a registered Git worktree "
+                "that lies directly in the configured worktree root and "
+                "whose folder name is a Reviewer name of this PR, "
+                "`reviewer-pr<N>-<sha7>` (§8.1), other than the name of the "
+                "Reviewer that is being launched.",
+                "Launch closes each of them as `reviewer close --pr <N> "
+                "--head <its head>` closes it, through every step and check "
+                "of §8.9. It does not read whether the Reviewer is working,",
+                "launch leaves it as that command leaves it, goes on to the "
+                "next one and then to step 4, and does not change its exit "
+                "status (§10.1).",
+                "`reviewer close` refuses such a worktree when it is given "
+                "the commit that the name stands for; given the checked-out "
+                "commit, it does not act on this worktree at all, but on "
+                "the Reviewer of that commit, when there is one.",
+                "The result gains two keys. Both are always present, and "
+                "each is a list in the order of the Reviewer names.",
+                "`head` is the full SHA of the commit that the name stands "
+                "for, or `null`, and never another commit:",
+                "Without the mismatch, `head` is the commit that the "
+                "worktree has checked out, and the entry has no key "
+                "`checked_out`.",
+                "In the mismatch, the entry gains a fifth key, "
+                "`checked_out`, with the full SHA that the worktree has "
+                "checked out, and `head` is the commit in the worktree's "
+                "ownership record (§5.2) when that record can be read, is "
+                "not a symbolic link, gives the folder's name as its name, "
+                "and gives a full SHA that stands for that name; otherwise "
+                "`head` is `null`.",
+                "So `reviewer close --pr <N> --head <head>` with the `head` "
+                "of an entry acts on the worktree of that entry and on no "
+                "other:",
+                "A launch that finds no Reviewer of another head returns "
+                "both lists empty and makes the Herdr calls that it made "
+                "before this change.",
+                "A launch that is refused or that fails before the end of "
+                "step 3 closes no Reviewer and makes no Herdr call that "
+                "closes a workspace or removes a worktree:",
+                "The error line keeps its text and then names each Reviewer "
+                "that this launch closed, as `; closed Reviewers of other "
+                "heads: <name>, …`, and each one that it left, as `; left "
+                "Reviewers of other heads: <name> (<reason>); …`.",
+                "`reviewer adopt` closes nothing:",
+                )),
+            ("### 8.9 Close", "### 8.10", (
+                "The Implementer runs `agent-squad reviewer close --pr <N> "
+                "[--head <full-sha>]` before a launch at a head that already "
+                "has a Reviewer, and, on the Developer's word, for a "
+                "Reviewer that a launch left (§8.3, §12.2 rule 3). `reviewer "
+                "launch` closes the Reviewers of the PR's other heads "
+                "through the same steps (#216). The command: 1. locates",
+                "it MUST refuse a workspace or worktree that the tool did "
+                "not create.",)),
+            ("- **Exit status.**", "The skills branch on these codes.", (
+                "a cleanup step that was skipped), with one exception: a "
+                "Reviewer of another head that `reviewer launch` cannot "
+                "close does not change the exit status of that launch, which "
+                "names it under `retained` (§8.3, #216); `4` a protocol "
+                "gate",)),
+            ("## 14. Failure and Recovery", "## 15.", (
+                "| PR head moved after launch | The Reviewer detects the "
+                "mismatch (§12.3 rule 1) and posts nothing; the Implementer "
+                "launches for the new head, and that launch closes it (§8.3) "
+                "|",
+                "| Reviewer of another head that `reviewer launch` cannot "
+                "close | The launch goes on and names it under `retained` "
+                "with the reason (§8.3); the Implementer reports it to the "
+                "Developer and removes nothing in another way (§12.2 rule "
+                "3); the next `reviewer launch` and `pr merge` try again |",
+                )),
+            ("## 15. Cleanup Policy", "## 16.", (
+                "- `reviewer launch` closes the Reviewers of the PR's other "
+                "heads (§8.3); `pr merge` and `pr cleanup` close those that "
+                "remain after a merge (§7.10); and the Implementer runs "
+                "`reviewer close` before a launch at a head that already has "
+                "a Reviewer (§8.9).",
+                "The tool never runs `git clean`, never removes a worktree "
+                "it did not create, and never closes a Herdr workspace that "
+                "holds anything besides the Reviewer it started.",)),
+            ("### 16.2 Integration tests", "### 16.3", (
+                "recorded in `tests/fixtures/path_check_base_runs.json`, "
+                "except for the two keys `closed` and `retained` that #216 "
+                "adds to the output of `reviewer launch`, with nothing on "
+                "standard error,",
+                "return the keys they returned before #202, with nothing on "
+                "standard error, where `reviewer launch --json` also returns "
+                "the two keys `closed` and `retained` of #216;",
+                "- the Reviewers of other heads (#216), on each fake through "
+                "the CLI with the fake Herdr:",
+                "with the commit of the name as `head`, read from its "
+                "ownership record, the checked-out commit as `checked_out`, "
+                "and a reason that names the mismatch;",
+                "`reviewer close` with the entry's `head` exits 3, removes "
+                "nothing, and leaves the new Reviewer, and once the commit "
+                "of the name is checked out again the same command closes "
+                "the Reviewer that was left and no other;",)),
+            ("### 16.1 Unit tests", "### 16.2", (
+                "- the Reviewers of other heads (#216): section 3 of the "
+                "Implementer skill and §12.2 rule 3 each state the four "
+                "points, part by part and in order:",)),
+            ("### 16.3 Smoke scenario", "### 16.4", (
+                "5. Commit, push, `pr report`; `reviewer launch`, which "
+                "closes the Reviewer of the earlier head and lists it under "
+                "`closed` (#216), as the launch of step 7 does; the scripted "
+                "Reviewer verifies both dispositions,",)),
+            ("# Appendix A", "# Appendix B", (
+                "then launches the new head, and that launch closes the "
+                "finished Reviewer. The fresh Reviewer verifies",)),
+            ("## 20. Decision History", "# Appendix A", (
+                "**Reviewers of other heads closed by `reviewer launch` in "
+                "v0.10.0.**",
+                "the Implementer skipped the step three times in a row, and "
+                "three finished Reviewers stayed open beside the working "
+                "one,",
+                "keeping the step by hand and having `status` and `reviewer "
+                "launch` report the open Reviewers of other heads; changing "
+                "only the wording of the skill; and deferring the issue.",
+                "closing only a Reviewer whose head has a review or a "
+                "`STOPPED` on the PR, and closing only one that Herdr does "
+                "not report as working, were not chosen.",
+                "an exit 3 for such a launch, and a launch that stops when a "
+                "closing fails, were not chosen.",
+                "On 2026-12-10, at the first review of the change, the "
+                "Developer decided that the `head` of an entry under "
+                "`retained` is always the commit that the Reviewer's name "
+                "stands for, read from the worktree's ownership record when "
+                "another commit is checked out, or `null`, and that the "
+                "checked-out commit is given under `checked_out`.",
+                "What stays a step by hand is the close before a launch at a "
+                "head that already has a Reviewer, for a same-head review "
+                "and after a Task amendment that changed no code;",)),
+        ):
+            with self.subTest(start=start):
+                self.assert_in_order(parts, section(spec, start, end))
+        # Neither §8.9 nor §15 names a close at a stop any longer.
+        for start, end in (("### 8.9 Close", "### 8.10"),
+                           ("## 15. Cleanup Policy", "## 16.")):
+            self.assertNotIn("or a stop", section(spec, start, end))
+        appendix = self.spec_raw.split("# Appendix A", 1)[1]
+        self.assertNotIn("agent-squad reviewer close --pr 102 --head",
+                         appendix)
+        readme = flat((PROJECT_ROOT / "README.md").read_text())
+        self.assertIn(
+            "| `reviewer launch`, `reviewer adopt`, `reviewer close` | Start "
+            "a fresh Reviewer, adopt after a human startup answer, or close "
+            "owned resources. The launch closes the Reviewers that the PR "
+            "still has for its other heads, and lists those that it closed "
+            "and those that it left. |", readme)
+
+    def test_the_provenance_map_records_it(self) -> None:
+        for destination in ("§4.2", "§4.3", "§7.10", "§8.3", "§8.9",
+                            "§10.1", "§12.2", "§14", "§15", "§16.1",
+                            "§16.2", "§16.3", "§20"):
+            with self.subTest(destination=destination):
+                rows = [line for line in self.spec_raw.splitlines()
+                        if line.startswith(f"| [{destination}](")]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0].endswith(
+                    ", [#216](https://github.com/MagiLand/agent-squad/"
+                    "issues/216) |"))
+        # No other row names this change.
+        self.assertEqual(sum(
+            "issues/216)" in line for line in self.spec_raw.splitlines()
+            if line.startswith("| [§")), 13)

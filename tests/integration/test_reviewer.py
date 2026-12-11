@@ -983,10 +983,25 @@ class ReviewerTests(unittest.TestCase):
     def test_old_head_close_does_not_touch_new_head_reviewer(self) -> None:
         self.lifecycle("launch")
         original = self.head
+        # A second pane keeps the launch at the new head from closing the
+        # first head's Reviewer (#216), so that it is still there to be
+        # closed by hand.
+        model = self.f.herdr_model()
+        model["workspaces"][0]["pane_count"] = 2
+        self.f.save_herdr(model)
         self.f.push("value = 1\nsecond = 20\nthird = 30\n")
         newer = self.lifecycle("launch")
+        self.assertEqual(
+            [entry["head"] for entry in newer["retained"]], [original])
+        model = self.f.herdr_model()
+        model["workspaces"][0]["pane_count"] = 1
+        self.f.save_herdr(model)
         self.f.cli("reviewer", "close", "--pr", "1", "--head", original)
+        self.assertFalse(self.path.exists())
         self.assertTrue(Path(newer["worktree"]).exists())
+        self.assertEqual(
+            [w["label"] for w in self.f.herdr_model()["workspaces"]],
+            [newer["name"]])
         self.lifecycle("close")
 
     def test_existing_unowned_workspace_is_not_started_or_closed(self) -> None:
