@@ -309,10 +309,10 @@ outcome.
   or diff runs. A Git error in the outcome's own ancestry check or diffs,
   as opposed to a "not an ancestor" answer, makes the whole outcome
   `null`. A Git error in the ancestry check or diff of the pass-1 head,
-  such as for a pass-1 head that is no longer in the local repository
-  after a force-push, makes only `findings_unchanged_since_first_pass`
-  `null`, and the other keys keep their values. A failure of the path
-  check does not make the outcome `null` either
+  such as for objects of the pass-1 head that the local repository lacks,
+  makes only `findings_unchanged_since_first_pass` `null`, and the other
+  keys keep their values. A failure of the path check does not make the
+  outcome `null` either
   ([Path check](#path-check)).
 
 ### Path check

@@ -711,6 +711,10 @@ class CiResultSkillTests(unittest.TestCase):
                         "issues/216)" if destination in (
                             "§4.2", "§7.10", "§10.1", "§12.2", "§14",
                             "§16.1", "§16.2", "§20")
+                        else "") + (
+                        ", [#228](https://github.com/MagiLand/agent-squad/"
+                        "issues/228)" if destination in (
+                            "§16.1", "§16.2", "§20")
                         else "") + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
@@ -2527,7 +2531,7 @@ class FollowUpTitleSkillTests(unittest.TestCase):
                 ("§12.2", "[#197], [#205], [#207], [#203], [#214], [#216] |"),
                 ("§12.3", "[#197], [#205], [#202] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
-                 " [#198], [#214], [#211], [#216] |")):
+                 " [#198], [#214], [#211], [#216], [#228] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -3093,7 +3097,11 @@ class OtherHeadsSkillTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertTrue(rows[0].endswith(
                     ", [#216](https://github.com/MagiLand/agent-squad/"
-                    "issues/216) |"))
+                    "issues/216)" + (
+                        ", [#228](https://github.com/MagiLand/agent-squad/"
+                        "issues/228)" if destination in (
+                            "§16.1", "§16.2", "§20")
+                        else "") + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/216)" in line for line in self.spec_raw.splitlines()
