@@ -45,15 +45,16 @@ The scoring rules were written before any reader ran. The results for the 77 gap
   - No review round was shown saved.
   - The readings took 7 and 11 minutes. The rounds, from push to review, took about 19 and 24 minutes.
 
-**A reading before the first push would repeat the Reviewer's first pass.** [#195](https://github.com/MagiLand/agent-squad/issues/195), planned for v0.10.0 when this record was written, gives the Reviewer's first pass a failure-kinds reader beside the two readers of the `code-review` skill. The 2026-12-03 trial of a reading before the first push showed no saved review round. Its readers took 9 to 27 minutes. The first review of each of those pull requests was posted 18 minutes after the pull request was opened.
+**The reading before the first push is closed with it, though no trial measured it well.** The trials of 2026-12-11 read only fix pushes. The 2026-12-03 trial of a reading before the first push, on two pull requests of this repository, neither supported nor refuted it. It showed no saved review round, and its readers took 9 to 27 minutes, while the first review of each of those pull requests was posted 18 minutes after the pull request was opened. [#195](https://github.com/MagiLand/agent-squad/issues/195), planned for v0.10.0 when this record was written, gives the Reviewer's first pass a failure-kinds reader beside the two readers of the `code-review` skill, so the Reviewer's first pass already has fresh readers of its own. The Developer closed both forms together.
 
 ## Limits of the evidence
 
 These are the cases the trials did not cover. Look at them first if this question comes back.
 
-- **The readers had less to work with than the Reviewer.** They were given no Task and none of the Developer's decisions. On some of the frontend code of the other projects, they could not run the tests, because those copies had no installed dependencies.
+- **The readers had less to work with than the Reviewer.** In the trials of 2026-12-11 they were given no Task and none of the Developer's decisions. On some of the frontend code of the other projects, they could not run the tests, because those copies had no installed dependencies.
 - **One reading per push.** Each push was read once, by readers on one harness. Every grade was given by a sub-agent scorer, and only the 8 possibly saved pushes were checked by hand.
-- **Untried designs.** No trial tried a reader with the Task, with installed dependencies, or with an instruction to probe edge cases. Readers that did run tests caught no more than readers that did not.
+- **Untried designs.** A fix-push reader was given the Task only on the two pushes read on 2026-12-03. No trial tried a reader with installed dependencies, or one told to probe edge cases. Readers that did run tests caught no more than readers that did not.
+- **The first push.** A reading before the first push was tried only on two pull requests of this repository, on 2026-12-03, and most of those readers were not blind.
 
 A request for one of those designs is a new issue. It should start from these limits.
 
