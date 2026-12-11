@@ -1396,7 +1396,9 @@ def compose_review(
 def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
     """Like ``is_ancestor``, for an outcome: it never fetches a missing
     object, and only exit 1 means "not an ancestor", so a Git error gives
-    ``outcome: null`` rather than a wrong count (REV-3)."""
+    ``outcome: null`` rather than a wrong count (REV-3), or, in the
+    separate check of the pass-1 head, a null
+    ``findings_unchanged_since_first_pass`` (#228)."""
     code = run_git(
         root, "merge-base", "--is-ancestor", earlier, later, local=True
     ).returncode
@@ -1434,11 +1436,13 @@ def review_outcome(
     ``basis`` holds the review's ``id`` and ``state``, the state derived
     from the command's latest read after publishing, or ``None`` when that
     read failed (#184 decision 7). That state decides the verdict, the
-    findings by severity, the pass, the previous reviewed head, the merge
-    hold, and the anchor of each root it lists (REV-2, REV-15, REV-18). A
-    root it does not list counts at the anchor the run requested.
-    ``patterns`` is the configuration's ``review_before_merge_paths``. A
-    failure of the path check leaves only its four keys None (#200).
+    findings by severity, the pass, the previous reviewed head, the pass-1
+    head (#228), the merge hold, and the anchor of each root it lists
+    (REV-2, REV-15, REV-18). A root it does not list counts at the anchor
+    the run requested. ``patterns`` is the configuration's
+    ``review_before_merge_paths``. A failure of the path check leaves only
+    its four keys None (#200), and a Git error in the pass-1 measure only
+    ``findings_unchanged_since_first_pass`` (#228).
     """
     def compute() -> dict[str, object]:
         state = basis["state"]
@@ -1466,21 +1470,44 @@ def review_outcome(
             for fid, item in zip(ids, inputs)
         ]
         previous = reviews[at - 1]["head"] if at else None
-        since = on_changed = None
+        first = reviews[0]["head"]
+
+        def touched(anchor: Anchor, changed: dict[str, set[int]]) -> bool:
+            return any(
+                number in changed.get(anchor.path, ())
+                for number in range(
+                    anchor.start_line or anchor.line, anchor.line + 1,
+                )
+            )
+
+        since = on_changed = unchanged = None
+        changed: dict[str, set[int]] = {}
         if previous == head:
             since = on_changed = 0
         elif previous is not None and strictly_ancestor(root, previous, head):
             since = changed_line_count(root, previous, head)
             changed = changed_lines(root, previous, head)
-            on_changed = sum(
-                any(
-                    number in changed.get(anchor.path, ())
-                    for number in range(
-                        anchor.start_line or anchor.line, anchor.line + 1,
+            on_changed = sum(touched(anchor, changed) for anchor in anchors)
+        if on_changed is not None:
+            # A diff between a head and itself has no changed line, so a
+            # pass-1 head equal to either runs no second check (#228).
+            since_first: dict[str, set[int]] | None = {}
+            if first not in (previous, head):
+                try:
+                    since_first = (
+                        changed_lines(root, first, head)
+                        if strictly_ancestor(root, first, head) else None
                     )
+                except Exception:
+                    # Only this key is lost, as for the path check. A
+                    # Ctrl-C still ends the whole computation.
+                    since_first = None
+            if since_first is not None:
+                unchanged = sum(
+                    not touched(anchor, changed)
+                    and not touched(anchor, since_first)
+                    for anchor in anchors
                 )
-                for anchor in anchors
-            )
         listed = reviews[at]["findings"]
         hold = merge_hold_text(reviews[at]["body"])
         try:
@@ -1501,6 +1528,7 @@ def review_outcome(
             "diff_lines": changed_line_count(root, base, head),
             "diff_lines_since_previous": since,
             "findings_on_changed_lines": on_changed,
+            "findings_unchanged_since_first_pass": unchanged,
             # The same read decides both (#197).
             "closing_pass": state["closing_pass"] is not None,
             "deferred": sum(

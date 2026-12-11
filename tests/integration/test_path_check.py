@@ -439,7 +439,7 @@ class ReviewPostContract:
                 Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events")
             if (event["group"], event["command"]) == ("review", "post")
         ][-1]
-        self.assertEqual(event["schema_version"], 4)
+        self.assertEqual(event["schema_version"], 5)
         self.assertEqual(event["exit_code"], exit_code)
         self.assertEqual(list(event["outcome"]),
                          list(OUTCOME_FIELDS["review", "post"]))

@@ -22,7 +22,7 @@ account name, finding ID, or commit ID is stored, no path or branch of the
 repository, and no pattern of its configuration. No content of a client
 repository leaves that repository through this file.
 
-This is schema version 4. Version 1, introduced by
+This is schema version 5. Version 1, introduced by
 [#148](https://github.com/MagiLand/agent-squad/issues/148), recorded CLI runs
 only; version 2 adds `outcome`
 ([#184](https://github.com/MagiLand/agent-squad/issues/184)); version 3 adds
@@ -31,7 +31,9 @@ only; version 2 adds `outcome`
 ([#197](https://github.com/MagiLand/agent-squad/issues/197)); version 4 adds
 `merge_hold`, `hold_item`, `paths_fixed`, `paths_instructions`, `paths_ci`,
 and `paths_configured` to the outcome of `review post`
-([#200](https://github.com/MagiLand/agent-squad/issues/200)). An outcome
+([#200](https://github.com/MagiLand/agent-squad/issues/200)); version 5 adds
+`findings_unchanged_since_first_pass` to the outcome of `review post`
+([#228](https://github.com/MagiLand/agent-squad/issues/228)). An outcome
 describes a write but is not the record of it: reviews, decisions, and stops
 stay on the forge, which remains their record.
 
@@ -74,7 +76,7 @@ Each event has exactly these keys, in this order:
 
 | Field | Value |
 | --- | --- |
-| `schema_version` | `4` |
+| `schema_version` | `5` |
 | `id` | a random version 4 UUID in its lowercase hyphenated form |
 | `time` | UTC time at the end of the run, `YYYY-MM-DDTHH:MM:SS.mmmZ` |
 | `tool_version` | the package version, such as `0.7.0` |
@@ -154,6 +156,7 @@ Each outcome has exactly these keys, in this order:
 | `review post` | `diff_lines` | added plus deleted lines of `git diff <base> <head>` |
 | `review post` | `diff_lines_since_previous` | added plus deleted lines of `git diff <previous> <head>`; `null` without a previous reviewed head or when it is not an ancestor of `head` |
 | `review post` | `findings_on_changed_lines` | how many of this review's findings have an anchored line added or changed since the previous reviewed head; `null` when `diff_lines_since_previous` is |
+| `review post` | `findings_unchanged_since_first_pass` | how many of this review's findings have no anchored line added or changed since the previous reviewed head or since the pass-1 head; `null` when `findings_on_changed_lines` is, when the pass-1 head is not an ancestor of `head`, and after a Git error in its own ancestry check or diff |
 | `review post` | `closing_pass` | `true` when the read that decides reports a closing pass in force (`closing_pass` in `status`), otherwise `false`; also `true` for a pass that reviewed the whole PR because the previous reviewed head is not an ancestor of `head`, whose `diff_lines_since_previous` is `null` |
 | `review post` | `deferred` | the number of this review's findings that the same read reports as deferred |
 | `review post` | `merge_hold` | `true` when the review carries a merge hold as `status` reads one, a `## Merge hold` section with text; otherwise `false` |
@@ -211,6 +214,9 @@ outcome.
   the latest one before the resumed review. `verdict`, `blocking`,
   `optional`, and `pass` describe the review as the read that decides shows
   it, also for `--resume`.
+- **Pass-1 head.** The `head` of the first tagged review among the reviews
+  of the same read that decides, also for `--resume` (#228). In pass 2 it is
+  the previous reviewed head.
 - **A review that does not count.** When the read that decides does not
   accept the review as a tagged review, as `status` would not, it has no
   pass and the outcome is `null`. `review post` refuses before any write a
@@ -221,17 +227,20 @@ outcome.
   that anchor validation uses. A binary file counts `0`.
 - **Git settings.** The same two commits give the same measures whatever
   the repository or the user configures for how Git draws a difference.
-  Both diffs use the `myers` algorithm with the indent heuristic, and show a
+  The diffs use the `myers` algorithm with the indent heuristic, and show a
   changed submodule as its commit line, whatever `diff.algorithm`,
   `diff.indentHeuristic` and `diff.submodule` say. Settings that change
   what Git compares still apply, as they do to anchor validation:
   attributes and thresholds that make a file binary, rename limits, and
   ignored submodules.
-- **Local objects only.** The diffs and the ancestry check never fetch.
+- **Local objects only.** The diffs and the ancestry checks never fetch.
   They run with `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`,
   which allows no transport. In a partial clone that lacks the file
   contents of the previous reviewed head, the diff therefore fails instead
-  of fetching them, and the outcome is `null`. A Git older than 2.45
+  of fetching them, and the outcome is `null`. When the pass-1 head differs
+  from the previous reviewed head and only its file contents are missing,
+  the diff since the pass-1 head fails instead, and only
+  `findings_unchanged_since_first_pass` is `null`. A Git older than 2.45
   ignores the first setting and starts its fetch, which the second stops
   before it reaches the remote.
 - **Findings on changed lines.** A finding counts when at least one of its
@@ -257,6 +266,19 @@ outcome.
   for the diff algorithm, the indent heuristic, and the submodule format.
   This separates findings in fix code from findings in code an earlier
   pass could have reviewed.
+- **Findings unchanged since the first pass.** A finding counts in
+  `findings_unchanged_since_first_pass` when none of its anchored lines is
+  added or changed on the head side of `git diff <previous> <head>` or of
+  `git diff <pass-1 head> <head>` (#228). Its anchored lines, and the
+  anchor it is counted at, are those of `findings_on_changed_lines`, so a
+  finding with `start_line` whose `start_line` alone changed is not
+  counted. The diff since the pass-1 head is drawn as the other one is,
+  under the same Git settings and from local objects only. A finding on a
+  file whose name is not valid UTF-8, which `findings_on_changed_lines`
+  never counts, counts as unchanged. Of a later pass's findings, those on
+  changed lines were found in code a fix wrote, these were in code that the
+  first pass reviewed, and the rest were in code that an earlier fix wrote
+  and an earlier pass could have reviewed.
 - **Closing pass and deferred findings.** `closing_pass` is `true` when the
   read that decides reports a closing pass in force, that is, a
   `closing-pass` decision with no newer `STOPPED` or Task amendment
@@ -276,10 +298,26 @@ outcome.
 - **Edge cases.** With no earlier tagged review, or a previous reviewed head
   that is not an ancestor of `head`, `diff_lines_since_previous` and
   `findings_on_changed_lines` are `null`. When the previous reviewed head
-  equals `head`, both are `0`. A Git error in the outcome's own ancestry
-  check or diffs, as opposed to a "not an ancestor" answer, makes the whole
-  outcome `null`. A failure of the path check does not
-  ([Path check](#path-check)).
+  equals `head`, both are `0`. `findings_unchanged_since_first_pass` is
+  `null` when `findings_on_changed_lines` is, and when the pass-1 head is
+  not an ancestor of `head`; otherwise it is a number. A diff between a
+  head and itself has no changed line. So in pass 2, whose previous
+  reviewed head is the pass-1 head, it is the number of findings less
+  `findings_on_changed_lines`; when the previous reviewed head equals
+  `head`, it counts the findings on lines unchanged since the pass-1 head;
+  and when both heads equal `head`, it is the number of findings. When the
+  pass-1 head equals the previous reviewed head or `head`, no second
+  ancestry check or diff runs. A Git error in the outcome's own ancestry
+  check or diffs, as opposed to a "not an ancestor" answer, makes the
+  whole outcome `null`. When the pass-1 head equals the previous reviewed
+  head, only those run, so an error in them makes the whole outcome
+  `null` there too. A Git error in the separate ancestry check or diff of a
+  pass-1 head that differs from both, such as for objects of the pass-1 head
+  that the local repository lacks, as in a partial clone, makes only
+  `findings_unchanged_since_first_pass` `null`, and the other keys keep
+  their values. A failure of the path check does not make the outcome
+  `null` either ([Path check](#path-check)). A Ctrl-C makes the whole
+  outcome `null` in every case.
 
 ### Path check
 
@@ -428,8 +466,9 @@ attach a pass to its Reviewer launch ([Report](#report)).
 
 - **Versions.** A version 1 event has no `outcome` key, a version 2
   `review post` outcome has no `closing_pass` or `deferred` key, and a
-  version 3 one has none of the six keys that version 4 adds. One month's
-  file can hold events of every version up to 4, because the version
+  version 3 one has none of the six keys that version 4 adds, and a
+  version 4 one has no `findings_unchanged_since_first_pass`. One month's
+  file can hold events of every version up to 5, because the version
   changes with the installed CLI. Older events are not rewritten.
 - **Closing passes.** To see what a closing pass changes, take the passes to
   approval after a `stop post` event whose `reason` is `budget`, split by the
@@ -444,8 +483,8 @@ attach a pass to its Reviewer launch ([Report](#report)).
   agree, compare `merge_hold` and `hold_item` with the `paths_*` keys of
   the same reviews, one group at a time, and leave out a group that fits a
   repository badly. Read the figures with these limits:
-  - They exist only for reviews posted with a CLI of schema version 4 on
-    that machine. A PR merged outside the loop has no review event.
+  - They exist only for reviews posted with a CLI of schema version 4 or
+    later on that machine. A PR merged outside the loop has no review event.
   - The built-in groups follow from the event's `tool_version`. A change of
     `review_before_merge_paths` is not recorded, so `paths_configured`
     values before and after it are not comparable, and the store cannot say
@@ -575,7 +614,10 @@ the loop reads them.
   `reviewer launch`, and that has an `outcome` other than `null`. No other
   event is counted, including every version 1 event, which has no `outcome`
   key. An outcome is read by the keys documented above, whatever the event's
-  `schema_version`.
+  `schema_version`, except that a `review post` outcome without
+  `findings_unchanged_since_first_pass`, as every outcome recorded before
+  version 5 is, counts as not measured for that key ([The
+  object](#the-object)).
 - **Reviews.** A review is counted once per `project`, `pr`, and
   `outcome.pass`: the earliest counted `review post` event with those three
   values is the review, and later ones, such as a `--resume` run, are
@@ -656,7 +698,20 @@ otherwise.
     `findings_on_changed_lines`. A review is measured when its
     `findings_on_changed_lines` is not `null`. The three keys give the
     number of measured reviews, the sum of their `blocking` and `optional`,
-    and the sum of their `findings_on_changed_lines`.
+    and the sum of their `findings_on_changed_lines`. Then come
+    `first_pass_measured_reviews`, `first_pass_measured_findings`,
+    `first_pass_measured_on_changed_lines`, and
+    `findings_unchanged_since_first_pass` (#228): the number of these
+    reviews whose `findings_unchanged_since_first_pass` is a number, the sum
+    of their `blocking` and `optional`, the sum of their
+    `findings_on_changed_lines`, and the sum of their
+    `findings_unchanged_since_first_pass`. A review whose outcome lacks the
+    key, as every outcome recorded before version 5 does, is not measured
+    for these four and may still be measured for the three before them. Over
+    the reviews measured for the new key, the findings on lines changed
+    since the pass-1 head and not since the previous reviewed head are
+    `first_pass_measured_findings` less the other two sums. No event is
+    filled in afterwards.
 - `replies`, `decisions`, and `stops`: the same keys as in a row, each the
   sum over the rows.
 
@@ -673,7 +728,7 @@ prints these four lines and then the same object indented by two spaces:
 Pull requests: <recorded> recorded, <complete> complete, <approved> approved.
 Approved by pass 1: <a> of <approved>. By pass 2: <b> of <approved>.
 Five or more passes: <c> of <approved>. Mean: <mean> passes.
-Later passes: reviews <reviews>, findings <findings>; on lines changed since the previous reviewed head: <changed> of <measured> measured.
+Later passes: reviews <reviews>, findings <findings>; on lines changed since the previous reviewed head: <changed> of <measured> measured; unchanged since the first pass: <unchanged> of <first-measured> measured.
 ```
 
 `<a>`, `<b>`, and `<c>` are the numbers of approved rows of
@@ -681,8 +736,10 @@ Later passes: reviews <reviews>, findings <findings>; on lines changed since the
 `<mean>` is `mean_passes` with two decimal places, such as `3.00`; when it is
 `null`, the third line ends `Mean: none.` instead. `<reviews>` is the
 `reviews` of `later_passes`, `<findings>` the sum of its `blocking` and
-`optional`, `<changed>` its `findings_on_changed_lines`, and `<measured>` its
-`measured_findings`. The words do not change with the numbers.
+`optional`, `<changed>` its `findings_on_changed_lines`, `<measured>` its
+`measured_findings`, `<unchanged>` its `findings_unchanged_since_first_pass`,
+and `<first-measured>` its `first_pass_measured_findings`. The words do not
+change with the numbers.
 
 ### Publishing figures
 
@@ -716,9 +773,12 @@ statistics, and nothing reads them as authority.
   read-only `git` commands (`diff` and `merge-base`) on local objects. Any
   error while computing it, such as a failing `git diff`, records
   `outcome: null` and leaves the exit code, standard output, and standard
-  error unchanged. A failed path check is the one exception: it makes only
-  the four `paths_*` keys `null` ([Path check](#path-check)). A Ctrl-C
-  while the outcome is computed, the path check included, makes the whole
+  error unchanged. There are two exceptions: a failed path check makes only
+  the four `paths_*` keys `null` ([Path check](#path-check)), and a Git
+  error in the separate ancestry check or diff of the pass-1 head makes
+  only `findings_unchanged_since_first_pass` `null`
+  ([Review measures](#review-measures)). A Ctrl-C while the outcome is
+  computed, the path check and the pass-1 measure included, makes the whole
   outcome `null` and leaves the command unchanged in the same way, and a
   Ctrl-C while the event is written can lose the event instead: either way
   the command has already finished. Recording never writes to or flushes

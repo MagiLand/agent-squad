@@ -18,7 +18,7 @@ from tests.forge_support import (
 )
 from agent_squad import commands
 from agent_squad.anchors import (
-    changed_line_count, changed_lines, commentable_lines,
+    changed_line_count, changed_lines, commentable_lines, parse_diff,
 )
 from agent_squad.cli import parser
 from agent_squad.initialization import AgentSquadError
@@ -350,7 +350,10 @@ def wrap_git(f: ForgeFixture) -> Path:
     after the first n the log holds, so a test empties the log before the
     run it measures.
     A line ends with `` [local]`` when the process ran
-    with ``GIT_NO_LAZY_FETCH`` and an empty ``GIT_ALLOW_PROTOCOL``.
+    with ``GIT_NO_LAZY_FETCH=1`` and an empty ``GIT_ALLOW_PROTOCOL``.
+    ``OUTCOME_FAIL_COMMIT`` and ``OUTCOME_FAIL_WORD`` fail with exit 128,
+    as Git fails on a missing object, each such process whose arguments
+    hold the word and then the commit (#228).
     """
     log = f.root / "git.log"
     log.write_text("")
@@ -366,12 +369,18 @@ def wrap_git(f: ForgeFixture) -> Path:
         "  exit 1\n"
         "fi\n"
         "mark=\n"
-        'if [ -n "$GIT_NO_LAZY_FETCH" ] \\\n'
+        'if [ "$GIT_NO_LAZY_FETCH" = 1 ] \\\n'
         '    && [ "${GIT_ALLOW_PROTOCOL+set}$GIT_ALLOW_PROTOCOL" = set ]\n'
         "then\n"
         '  mark=" [local]"\n'
         "fi\n"
         'printf "%s%s\\n" "$*" "$mark" >> "$OUTCOME_GIT_LOG"\n'
+        'if [ -n "$mark" ] && [ -n "$OUTCOME_FAIL_COMMIT" ]; then\n'
+        '  case " $* " in\n'
+        '    *" $OUTCOME_FAIL_WORD "*" $OUTCOME_FAIL_COMMIT "*)\n'
+        '      echo "injected git failure" >&2; exit 128;;\n'
+        '  esac\n'
+        'fi\n'
         'case " $* " in *" --numstat "*)\n'
         '  [ -n "$OUTCOME_GIT_FAIL" ] && exit 1;;\n'
         "esac\n"
@@ -427,6 +436,21 @@ NO_HOLD_OR_PATHS = {
     "paths_instructions": False, "paths_ci": False,
     "paths_configured": None,
 }
+
+
+# The pass-1 head of the tests of #228, and the lines that the heads of
+# passes 2 and 3 change: line 2 and 5 since pass 1, line 3 since pass 2.
+SEVEN = ("value = 1", "second = 2", "third = 3", "fourth = 4", "fifth = 5",
+         "sixth = 6", "seventh = 7")
+PASS_2 = {2: "second = 20", 5: "fifth = 50"}
+PASS_3 = {**PASS_2, 3: "third = 30"}
+
+
+def seven(f: ForgeFixture, changes: dict[int, str]) -> str:
+    """Push the seven lines with ``changes``; return the head."""
+    return f.push("".join(
+        changes.get(number, line) + "\n"
+        for number, line in enumerate(SEVEN, 1)))
 
 
 def without_commits(value: object) -> str:
@@ -496,7 +520,7 @@ class OutcomeTests:
         """The latest event's outcome, checking its command and exit."""
         event = read_events(self.store)[-1]
         self.assertEqual(list(event), list(FIELDS))
-        self.assertEqual(event["schema_version"], 4)
+        self.assertEqual(event["schema_version"], 5)
         self.assertEqual(
             (event["group"], event["command"], event["exit_code"]),
             (group, command, exit_code),
@@ -541,6 +565,7 @@ class OutcomeTests:
             "pass": 1, "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
+            "findings_unchanged_since_first_pass": None,
             "closing_pass": False, "deferred": 0,
             **NO_HOLD_OR_PATHS,
         })
@@ -621,6 +646,7 @@ class OutcomeTests:
             "pass": 2, "resumed": False, "diff_lines": 4,
             "diff_lines_since_previous": 4,
             "findings_on_changed_lines": 2,
+            "findings_unchanged_since_first_pass": 2,
             "closing_pass": False, "deferred": 0,
             **NO_HOLD_OR_PATHS,
         })
@@ -633,6 +659,7 @@ class OutcomeTests:
             "verdict": "approved", "blocking": 0, "optional": 0, "pass": 2,
             "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 0, "findings_on_changed_lines": 0,
+            "findings_unchanged_since_first_pass": 0,
             "closing_pass": False, "deferred": 0,
             **NO_HOLD_OR_PATHS,
         })
@@ -647,9 +674,345 @@ class OutcomeTests:
             "pass": 3, "resumed": False, "diff_lines": 1,
             "diff_lines_since_previous": None,
             "findings_on_changed_lines": None,
+            "findings_unchanged_since_first_pass": None,
             "closing_pass": False, "deferred": 0,
             **NO_HOLD_OR_PATHS,
         })
+
+    def test_a_third_pass_counts_findings_unchanged_since_the_first(
+        self,
+    ) -> None:
+        # #228: at pass 3, line 3 is changed since pass 2, line 2 since
+        # pass 1 only, and line 7 since neither.
+        for ranged in (False, True):
+            with self.subTest(ranged=ranged):
+                f, _ = self.fresh()
+                seven(f, {})
+                f.review("changes_requested", [finding()])
+                self.assertIsNone(outcomes(f, "review", "post")[-1][
+                    "findings_unchanged_since_first_pass"])
+                seven(f, PASS_2)
+                f.review("changes_requested", [
+                    finding(title="Changed", line=5),
+                    finding("optional", "Unchanged", line=1),
+                    finding(title="Also changed", line=2),
+                ])
+                second = outcomes(f, "review", "post")[-1]
+                self.assertEqual(
+                    (second["pass"], second["findings_on_changed_lines"],
+                     second["findings_unchanged_since_first_pass"]),
+                    (2, 2, 1))
+                seven(f, PASS_3)
+                threads = [
+                    finding(title="Since pass 2", line=3),
+                    finding("optional", "Since pass 1", line=2),
+                    finding(title="Unchanged", line=7),
+                ]
+                if ranged:
+                    # Its start_line alone changed since pass 1, and not
+                    # since pass 2.
+                    threads.append(
+                        {**finding("optional", "Range", line=6),
+                         "start_line": 5})
+                f.review("changes_requested", threads)
+                third = outcomes(f, "review", "post")[-1]
+                self.assertEqual(list(third),
+                                 list(OUTCOME_FIELDS["review", "post"]))
+                keys = list(third)
+                self.assertEqual(
+                    keys[keys.index("findings_on_changed_lines") + 1],
+                    "findings_unchanged_since_first_pass")
+                self.assertEqual(
+                    (third["pass"], third["blocking"] + third["optional"],
+                     third["diff_lines_since_previous"],
+                     third["findings_on_changed_lines"],
+                     third["findings_unchanged_since_first_pass"]),
+                    (3, len(threads), 2, 1, 1))
+
+    def test_a_pass_at_the_previous_head_counts_since_the_first(
+        self,
+    ) -> None:
+        # #228: a diff between a head and itself has no changed line.
+        f = self.f
+        seven(f, {})
+        f.review("changes_requested", [finding()])
+        # The pass-1 head is the previous reviewed head and head.
+        f.review("changes_requested", [
+            finding(title="One", line=1), finding("optional", "Two", line=3)])
+        self.assertEqual(
+            [self.last("review", "post")[key] for key in (
+                "pass", "diff_lines_since_previous",
+                "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [2, 0, 0, 2])
+        seven(f, {2: "second = 20"})
+        f.review("changes_requested", [finding(title="Three", line=4)])
+        # Only the previous reviewed head is head; line 2 is changed since
+        # pass 1.
+        f.review("changes_requested", [
+            finding(title="Changed", line=2),
+            finding("optional", "Unchanged", line=1)])
+        self.assertEqual(
+            [self.last("review", "post")[key] for key in (
+                "pass", "diff_lines_since_previous",
+                "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [4, 0, 0, 1])
+
+    def rerun(self, f: ForgeFixture, log: Path, **env: str) -> tuple:
+        """Run ``f``'s last command again with ``env`` added: its exit
+        code, output, forge calls, and fetches."""
+        arguments = f.history[-1]["command"][1:]
+        saved = dict(f.env)
+        f.env.update(env)
+        log.write_text("")
+        start = len(f.read_model()["calls"])
+        try:
+            result = f.run(
+                [sys.executable, "-m", "agent_squad", *arguments, "--json"],
+                cwd=f.worktree)
+        finally:
+            f.env = saved
+        return (result.returncode, result.stdout, result.stderr,
+                forge_calls(f, start), remote_reads(log))
+
+    def test_a_branch_rewritten_after_the_first_pass(self) -> None:
+        # #228: the pass-1 head is no ancestor of a later head.
+        f = self.f
+        first = seven(f, {})
+        f.review("changes_requested", [finding()])
+        f.git("reset", "--hard", f.base, cwd=f.worktree)
+        (f.worktree / "example.py").write_text(
+            "".join(line + "\n" for line in SEVEN[:4]))
+        f.git("commit", "-am", "test: rewrite", cwd=f.worktree)
+        f.git("push", "--force", "origin", "HEAD", cwd=f.worktree)
+        f.review("changes_requested", [finding(line=3)])
+        self.assertEqual(
+            [self.last("review", "post")[key] for key in (
+                "pass", "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [2, None, None])
+        head = f.push("value = 1\nsecond = 2\nthird = 30\nfourth = 4\n")
+        f.review("changes_requested", [
+            finding(title="Changed", line=3),
+            finding("optional", "Unchanged", line=1)])
+        third = self.last("review", "post")
+        self.assertEqual(
+            [third[key] for key in (
+                "pass", "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [3, 1, None])
+        self.assertEqual(
+            f.run(["git", "merge-base", "--is-ancestor", first, head])
+            .returncode, 1)
+
+    def test_a_missing_first_pass_head_loses_only_its_key(self) -> None:
+        # #228: review post fetches every reviewed head before it publishes
+        # and fails when it cannot, so a missing pass-1 head reaches the
+        # outcome only when it goes after that fetch. The outcome of a pass
+        # 3 is computed here from that pass's read, as review post does,
+        # and with a pass-1 head that the repository does not hold.
+        f = self.f
+        seven(f, {})
+        f.review("changes_requested", [finding()])
+        seven(f, PASS_2)
+        f.review("changes_requested", [finding(title="Second", line=5)])
+        head = seven(f, PASS_3)
+        threads = [
+            finding(title="Since pass 2", line=3),
+            finding("optional", "Since pass 1", line=2),
+            finding(title="Unchanged", line=7),
+        ]
+        f.review("changes_requested", threads)
+        recorded = outcomes(f, "review", "post")[-1]
+        state = f.status()
+        missing = "0123456789abcdef" * 2 + "01234567"
+        self.assertEqual(
+            f.run(["git", "merge-base", "--is-ancestor", missing, head])
+            .returncode, 128)
+
+        def compute(first: str) -> dict:
+            reviews = [{**state["reviews"][0], "head": first},
+                       *state["reviews"][1:]]
+            return commands.review_outcome(
+                f.worktree, f.base, head, commands.load_threads(threads),
+                ["REV-3", "REV-4", "REV-5"], False,
+                {"id": state["reviews"][2]["id"],
+                 "state": {**state, "reviews": reviews}},
+            )()
+
+        found = compute(state["reviews"][0]["head"])
+        self.assertEqual(found, recorded)
+        self.assertEqual(found["findings_unchanged_since_first_pass"], 1)
+        self.assertEqual(compute(missing), {
+            **found, "findings_unchanged_since_first_pass": None})
+
+    def test_a_git_error_in_the_first_pass_measure_loses_only_its_key(
+        self,
+    ) -> None:
+        # #228: a pass 3 whose pass-1 head differs from its previous
+        # reviewed head.
+        f = self.f
+        first = seven(f, {})
+        f.review("changes_requested", [finding()])
+        seven(f, PASS_2)
+        f.review("changes_requested", [finding(title="Second", line=5)])
+        head = seven(f, PASS_3)
+        threads = [
+            finding(title="Since pass 2", line=3),
+            finding("optional", "Since pass 1", line=2),
+            finding(title="Unchanged", line=7),
+        ]
+        f.review("changes_requested", threads)
+        ident = f.status()["reviews"][2]["id"]
+        f.review("changes_requested", threads, resume=ident)
+        expected = self.last("review", "post")
+        self.assertEqual(
+            [expected[key] for key in (
+                "pass", "resumed", "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [3, True, 1, 1])
+        log = wrap_git(f)
+
+        def measure(lines: list[str]) -> list[str]:
+            """The logged ancestry checks and diffs of the pass-1 head."""
+            return [line for line in lines if f" {first} " in line
+                    and line.endswith(" [local]") and (
+                        "merge-base" in line or "--unified=0" in line)]
+
+        disabled = self.rerun(f, log, AGENT_SQUAD_EVENTS="off")
+        lines = log.read_text().splitlines()
+        self.assertEqual(disabled[0], 0)
+        self.assertEqual(measure(lines), [])
+        self.assertEqual([line for line in lines
+                          if line.endswith(" [local]")], [])
+        # Recorded: the same run, and every outcome Git process on local
+        # objects only: two ancestry checks, and three measures, the diff
+        # since the pass-1 head, and the path check's five diffs.
+        self.assertEqual(self.rerun(f, log), disabled)
+        self.assertEqual(self.last("review", "post"), expected)
+        lines = log.read_text().splitlines()
+        work = [line for line in lines if line.endswith(" [local]")]
+        self.assertEqual(
+            sorted(line for line in lines if any(
+                option in line for option in (
+                    "--numstat", "--unified=0", "--no-renames"))),
+            sorted(line for line in work if "diff" in line))
+        self.assertEqual(
+            [line.split()[0] for line in work if "diff" not in line],
+            ["merge-base", "merge-base"])
+        self.assertEqual(len([line for line in work if "diff" in line]),
+                         3 + 1 + 4)
+        self.assertEqual(measure(lines), [
+            f"merge-base --is-ancestor {first} {head} [local]",
+            *[line for line in lines if "--unified=0" in line
+              and f" {first} {head} " in line]])
+        self.assertEqual(len(measure(lines)), 2)
+        for word, reached in (("merge-base", 1), ("--unified=0", 2)):
+            with self.subTest(failing=word):
+                self.assertEqual(self.rerun(
+                    f, log, OUTCOME_FAIL_COMMIT=first,
+                    OUTCOME_FAIL_WORD=word), disabled)
+                # The failure was injected where the test means it.
+                self.assertEqual(
+                    len(measure(log.read_text().splitlines())), reached)
+                self.assertEqual(
+                    self.last("review", "post"),
+                    {**expected, "findings_unchanged_since_first_pass": None})
+
+    def test_git_settings_do_not_change_the_first_pass_measure(
+        self,
+    ) -> None:
+        # #228: lines that diff algorithms align differently, and a block
+        # that the indent heuristic slides, changed between pass 1 and
+        # pass 2 only.
+        f = self.f
+        blocks = [
+            "#include <stdio.h>", "",
+            "/**", " * Print the first value.", " */",
+            "void first(void) {", '    puts("first");', "}", "",
+            "/**", " * Print the last value.", " */",
+            "void last(void) {", '    puts("last");', "}",
+        ]
+        middle = [
+            "/**", " * Print the middle value.", " */",
+            "void middle(void) {", '    puts("middle");', "}", "",
+        ]
+
+        def push(moves: str, lines: list[str]) -> str:
+            (f.worktree / "moves.txt").write_text(moves)
+            (f.worktree / "blocks.c").write_text(
+                "".join(line + "\n" for line in lines))
+            f.git("add", "moves.txt", "blocks.c", cwd=f.worktree)
+            f.git("commit", "-m", "test: alignment cases", cwd=f.worktree)
+            f.git("push", "origin", "HEAD", cwd=f.worktree)
+            return f.git("rev-parse", "HEAD", cwd=f.worktree)
+
+        first = push("a\nb\nc\na\nb\nb\na\n", blocks)
+        f.review("changes_requested", [finding()])
+        f.git("update-index", "--add", "--cacheinfo", f"160000,{first},sub",
+              cwd=f.worktree)
+        push("c\nb\na\nb\na\nc\n", blocks[:9] + middle + blocks[9:])
+        f.review("changes_requested", [finding(title="Second")])
+        head = self.push_lines("value = 1", "second = 20", "third = 3")
+        for key, value in (("diff.algorithm", "histogram"),
+                           ("diff.indentHeuristic", "false"),
+                           ("diff.submodule", "diff")):
+            f.git("config", key, value)
+        # Under these settings Git itself moves the first two findings off
+        # the lines it calls added since pass 1.
+        drawn = parse_diff(f.git(
+            "diff", "--no-color", "--unified=0", first, head, "--",
+            "moves.txt", "blocks.c"), measure=True)
+        self.assertNotIn(3, drawn["moves.txt"])
+        self.assertNotIn(10, drawn["blocks.c"])
+        self.assertEqual(changed_lines(f.repo, first, head), {
+            "moves.txt": {3, 6}, "blocks.c": set(range(10, 17)), "sub": {1},
+            "example.py": {2},
+        })
+        f.review("changes_requested", [
+            {**finding(title="Moved", line=3), "path": "moves.txt"},
+            {**finding(title="Block", line=10), "path": "blocks.c"},
+            {**finding("optional", "Include", line=1), "path": "blocks.c"},
+        ])
+        outcome = self.last("review", "post")
+        self.assertEqual(
+            (outcome["pass"], outcome["findings_on_changed_lines"],
+             outcome["findings_unchanged_since_first_pass"]), (3, 0, 1))
+
+    def test_a_resumed_third_pass_counts_its_published_anchors(
+        self,
+    ) -> None:
+        # #228: the published roots decide, as for findings_on_changed_lines.
+        f = self.f
+        seven(f, {})
+        f.review("changes_requested", [finding()])
+        seven(f, PASS_2)
+        f.review("changes_requested", [finding(title="Second", line=5)])
+        seven(f, PASS_3)
+        f.review("changes_requested", [
+            finding(title="Kept", line=7),
+            {**finding("optional", "Span", line=2), "start_line": 1},
+        ])
+        self.assertEqual(
+            [self.last("review", "post")[key] for key in (
+                "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")], [0, 1])
+        ident = f.status()["reviews"][2]["id"]
+        # Counted where requested, these would give 1 and 0.
+        f.review("changes_requested", [
+            finding(title="Kept", line=3),
+            {**finding("optional", "Span", line=5), "start_line": 4},
+        ], resume=ident)
+        outcome = self.last("review", "post")
+        anchors = [f["anchor"] for f in f.status()["findings"][2:]]
+        self.assertEqual(
+            [(a["start_line"], a["line"]) for a in anchors],
+            [(None, 7), (1, 2)])
+        self.assertEqual(
+            [outcome[key] for key in (
+                "resumed", "pass", "findings_on_changed_lines",
+                "findings_unchanged_since_first_pass")], [True, 3, 0, 1])
 
     def test_a_binary_file_counts_zero(self) -> None:
         f = self.f
@@ -680,6 +1043,7 @@ class OutcomeTests:
             "verdict": "changes_requested", "blocking": 1, "optional": 0,
             "pass": 2, "resumed": False, "diff_lines": 2,
             "diff_lines_since_previous": 2, "findings_on_changed_lines": 1,
+            "findings_unchanged_since_first_pass": 0,
             "closing_pass": False, "deferred": 0,
             **NO_HOLD_OR_PATHS,
         }
@@ -1097,6 +1461,7 @@ class OutcomeTests:
             "verdict": "changes_requested", "blocking": 1, "optional": 0,
             "pass": 2, "resumed": True, "diff_lines": 2,
             "diff_lines_since_previous": 2, "findings_on_changed_lines": 0,
+            "findings_unchanged_since_first_pass": 1,
             "closing_pass": False, "deferred": 0,
             **NO_HOLD_OR_PATHS,
         }
@@ -1307,8 +1672,32 @@ class GitHubOutcomeTests(OutcomeTests, unittest.TestCase):
             posts[name] = outcomes(f, "review", "post")[-1]
         self.assertEqual(posts["requested"]["findings_on_changed_lines"], 1)
         self.assertEqual(posts["moved"]["findings_on_changed_lines"], 0)
-        self.assertEqual({**posts["moved"], "findings_on_changed_lines": 1},
+        self.assertEqual({**posts["moved"], "findings_on_changed_lines": 1,
+                          "findings_unchanged_since_first_pass": 0},
                          posts["requested"])
+
+    def test_a_root_kept_elsewhere_in_a_third_pass(self) -> None:
+        # #228: requested on line 2, changed since pass 1 only, and kept at
+        # line 7, unchanged since pass 1: the final read's anchor counts.
+        posts = {}
+        for name, moved in (("requested", None), ("moved", {"line": 7})):
+            f, _ = self.fresh()
+            seven(f, {})
+            f.review("changes_requested", [finding()])
+            seven(f, PASS_2)
+            f.review("changes_requested", [finding(title="Second", line=5)])
+            seven(f, PASS_3)
+            f.settings(reject_batch=True, move_roots=moved)
+            f.review("changes_requested", [finding(title="Third", line=2)])
+            self.assertEqual(f.status()["findings"][-1]["anchor"]["line"],
+                             2 if moved is None else 7)
+            posts[name] = outcomes(f, "review", "post")[-1]
+        self.assertEqual(
+            [posts[name]["findings_unchanged_since_first_pass"]
+             for name in ("requested", "moved")], [0, 1])
+        self.assertEqual(
+            {**posts["moved"], "findings_unchanged_since_first_pass": 0},
+            posts["requested"])
 
     def test_a_resumed_root_on_a_file_whose_name_holds_a_space(self) -> None:
         # Git ends a diff header with a tab when the name holds a space,

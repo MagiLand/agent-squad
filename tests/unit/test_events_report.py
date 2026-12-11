@@ -46,6 +46,19 @@ def review(verdict: str = "approved", number: int = 1, blocking: int = 0,
     }
 
 
+def review5(verdict: str, number: int, blocking: int, optional: int,
+            changed: int | None, unchanged: int | None) -> dict:
+    """A `review post` outcome as schema version 5 writes it (#228)."""
+    outcome = review(verdict, number, blocking, optional, changed)
+    return {
+        key: value for name, item in outcome.items()
+        for key, value in (
+            ((name, item), ("findings_unchanged_since_first_pass", unchanged))
+            if name == "findings_on_changed_lines" else ((name, item),)
+        )
+    }
+
+
 def reply(disposition: str | None = None, verification: str | None = None,
           rejection: str | None = None) -> dict:
     return {"disposition": disposition, "verification": verification,
@@ -344,6 +357,10 @@ class ReportTests(unittest.TestCase):
                     "reviews": 3, "blocking": 2, "optional": 2,
                     "measured_reviews": 2, "measured_findings": 3,
                     "findings_on_changed_lines": 3,
+                    "first_pass_measured_reviews": 0,
+                    "first_pass_measured_findings": 0,
+                    "first_pass_measured_on_changed_lines": 0,
+                    "findings_unchanged_since_first_pass": 0,
                 },
             },
             "replies": {"count": 3,
@@ -375,8 +392,124 @@ class ReportTests(unittest.TestCase):
             "Approved by pass 1: 1 of 2. By pass 2: 2 of 2.",
             "Five or more passes: 0 of 2. Mean: 1.50 passes.",
             "Later passes: reviews 3, findings 4; on lines changed since the"
-            " previous reviewed head: 3 of 3 measured.",
+            " previous reviewed head: 3 of 3 measured; unchanged since the"
+            " first pass: 0 of 0 measured.",
         ])
+
+    def test_the_first_pass_measure_over_versions_4_and_5(self) -> None:
+        # #228: a version 4 outcome has no findings_unchanged_since_first_pass
+        # and is measured only for the three keys before it; a version 5 one
+        # whose key is null is not measured for the four new keys either.
+        store = self.store
+        v5 = {"schema_version": 5}
+        stored = [
+            store.add("review", "post",
+                      review5("changes_requested", 1, 2, 0, None, None),
+                      **v5),
+            # Three findings: one on a changed line, one unchanged since
+            # the first pass, and one between the two.
+            store.add("review", "post",
+                      review5("changes_requested", 2, 1, 2, 1, 1), **v5),
+            # The branch was rewritten after the first pass.
+            store.add("review", "post",
+                      review5("approved", 3, 0, 1, 0, None), **v5),
+        ]
+        store.add("review", "post", review("changes_requested", 1, 1),
+                  pr=8)
+        old = store.add("review", "post", review("approved", 2, 1, 0, 1),
+                        pr=8)
+        store.add("review", "post",
+                  review5("changes_requested", 1, 1, 0, None, None),
+                  project=P2, pr=9, **v5)
+        # A previous reviewed head that is not an ancestor of head.
+        store.add("review", "post",
+                  review5("changes_requested", 2, 1, 0, None, None),
+                  project=P2, pr=9, **v5)
+        store.add("review", "post",
+                  review5("changes_requested", 3, 2, 1, 2, 0),
+                  project=P2, pr=9, **v5)
+        store.save()
+        result = store.report()
+        expected = {
+            "pull_requests": {
+                "recorded": 3, "complete": 3, "approved": 2,
+                "passes": {"2": 1, "3": 1}, "mean_passes": 2.5,
+                "approved_before_last_pass": 0,
+            },
+            "reviews": {
+                "first_pass": {"reviews": 3, "blocking": 4, "optional": 0},
+                "later_passes": {
+                    "reviews": 5, "blocking": 5, "optional": 4,
+                    "measured_reviews": 4, "measured_findings": 8,
+                    "findings_on_changed_lines": 4,
+                    "first_pass_measured_reviews": 2,
+                    "first_pass_measured_findings": 6,
+                    "first_pass_measured_on_changed_lines": 3,
+                    "findings_unchanged_since_first_pass": 1,
+                },
+            },
+            **EMPTY_WORDS,
+        }
+        # json.dumps keeps the order of the keys, which assertEqual ignores.
+        self.assertEqual(json.dumps(result["totals"]), json.dumps(expected))
+        # A row keeps each stored outcome, with the key or without it, less
+        # the four paths_* keys.
+        self.assertEqual(
+            [r["outcome"] for r in self.row(result, 7)["reviews"]],
+            [{k: v for k, v in event["outcome"].items() if k not in PATHS}
+             for event in stored])
+        self.assertEqual(list(self.row(result, 7)["reviews"][1]["outcome"]), [
+            "verdict", "blocking", "optional", "pass", "resumed",
+            "diff_lines", "diff_lines_since_previous",
+            "findings_on_changed_lines",
+            "findings_unchanged_since_first_pass", "closing_pass",
+            "deferred", "merge_hold", "hold_item"])
+        self.assertEqual(
+            self.row(result, 8)["reviews"][1]["outcome"],
+            {k: v for k, v in old["outcome"].items() if k not in PATHS})
+        self.assertNotIn("findings_unchanged_since_first_pass",
+                         self.row(result, 8)["reviews"][1]["outcome"])
+        line = ("Later passes: reviews 5, findings 9; on lines changed since"
+                " the previous reviewed head: 4 of 8 measured; unchanged"
+                " since the first pass: 1 of 6 measured.")
+        code, out, err = store.run("--all-projects")
+        self.assertEqual((code, err), (0, ""))
+        lines = out.split("\n", 4)
+        self.assertEqual(lines[3], line)
+        self.assertEqual(json.loads(lines[4]), result)
+        code, out, err = store.run("--all-projects", "--json")
+        self.assertEqual((code, err, json.loads(out)), (0, "", result))
+
+    def test_a_first_pass_count_that_is_no_number_is_not_measured(
+        self,
+    ) -> None:
+        # #228 part 6: only a number measures the review. An event that the
+        # recorder did not write keeps its stored value in its row.
+        store = self.store
+        stored = []
+        for pr, value in ((7, "1"), (8, True), (9, 2)):
+            store.add("review", "post", review5("approved", 1, 0, 0, None,
+                                                None), pr=pr,
+                      schema_version=5)
+            stored.append(store.add(
+                "review", "post", review5("approved", 2, 1, 2, 1, value),
+                pr=pr, schema_version=5))
+        store.save()
+        result = store.report()
+        later = result["totals"]["reviews"]["later_passes"]
+        self.assertEqual(
+            [later[key] for key in (
+                "measured_reviews", "measured_findings",
+                "findings_on_changed_lines", "first_pass_measured_reviews",
+                "first_pass_measured_findings",
+                "first_pass_measured_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [3, 9, 3, 1, 3, 1, 2])
+        self.assertEqual(
+            [self.row(result, pr)["reviews"][1]["outcome"]
+             for pr in (7, 8, 9)],
+            [{k: v for k, v in event["outcome"].items() if k not in PATHS}
+             for event in stored])
 
     def test_the_mean_is_rounded_half_to_even(self) -> None:
         for shape, mean, lines in (
@@ -488,6 +621,10 @@ class ReportTests(unittest.TestCase):
                         "reviews": 0, "blocking": 0, "optional": 0,
                         "measured_reviews": 0, "measured_findings": 0,
                         "findings_on_changed_lines": 0,
+                        "first_pass_measured_reviews": 0,
+                        "first_pass_measured_findings": 0,
+                        "first_pass_measured_on_changed_lines": 0,
+                        "findings_unchanged_since_first_pass": 0,
                     },
                 },
                 **EMPTY_WORDS,
@@ -567,7 +704,8 @@ class ReportTests(unittest.TestCase):
             "Approved by pass 1: 0 of 1. By pass 2: 1 of 1.",
             "Five or more passes: 0 of 1. Mean: 2.00 passes.",
             "Later passes: reviews 1, findings 0; on lines changed since the"
-            " previous reviewed head: 0 of 0 measured.",
+            " previous reviewed head: 0 of 0 measured; unchanged since the"
+            " first pass: 0 of 0 measured.",
         ])
         self.assertEqual(lines[4], json.dumps(result, indent=2) + "\n")
 
