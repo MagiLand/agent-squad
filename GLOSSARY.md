@@ -42,3 +42,7 @@ _Avoid_: path rule, path hold, policy
 **Base copy**:
 The base's version of an instruction file, placed in the review worktree where the pull request changes that file. The Reviewer's session starts with it, and the pull request's version is what the Reviewer reviews.
 _Avoid_: neutral profile, clean worktree
+
+**Reader**:
+A sub-agent that the Reviewer starts inside its own session, without that session's conversation, to read a change for one concern and report what it finds. It is part of the Reviewer and not a role: it has no forge identity, posts nothing, and decides nothing.
+_Avoid_: sub-reviewer, specialist reviewer, second reviewer
