@@ -166,7 +166,10 @@ def outcome(compute: Outcome) -> None:
     recording disabled computes nothing, and an error in it records
     ``outcome: null`` without changing the command. A ``compute`` may
     instead absorb an error of its own: a failed path check leaves only
-    its four keys null in a ``review post`` outcome (#200).
+    its four keys null in a ``review post`` outcome (#200), and a Git error
+    in the separate pass-1 measure only
+    ``findings_unchanged_since_first_pass`` (#228). A Ctrl-C still
+    records ``outcome: null``.
     """
     global _outcome
     _outcome = compute
@@ -721,7 +724,7 @@ def totals(rows: list[dict]) -> dict[str, object]:
     # An outcome recorded before version 5 has no such key (#228).
     first_measured = [
         o for o in later
-        if o.get("findings_unchanged_since_first_pass") is not None
+        if type(o.get("findings_unchanged_since_first_pass")) is int
     ]
     summed: dict[str, object] = {}
     for name, keys in WORDS.items():

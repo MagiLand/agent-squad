@@ -480,6 +480,37 @@ class ReportTests(unittest.TestCase):
         code, out, err = store.run("--all-projects", "--json")
         self.assertEqual((code, err, json.loads(out)), (0, "", result))
 
+    def test_a_first_pass_count_that_is_no_number_is_not_measured(
+        self,
+    ) -> None:
+        # #228 part 6: only a number measures the review. An event that the
+        # recorder did not write keeps its stored value in its row.
+        store = self.store
+        stored = []
+        for pr, value in ((7, "1"), (8, True), (9, 2)):
+            store.add("review", "post", review5("approved", 1, 0, 0, None,
+                                                None), pr=pr,
+                      schema_version=5)
+            stored.append(store.add(
+                "review", "post", review5("approved", 2, 1, 2, 1, value),
+                pr=pr, schema_version=5))
+        store.save()
+        result = store.report()
+        later = result["totals"]["reviews"]["later_passes"]
+        self.assertEqual(
+            [later[key] for key in (
+                "measured_reviews", "measured_findings",
+                "findings_on_changed_lines", "first_pass_measured_reviews",
+                "first_pass_measured_findings",
+                "first_pass_measured_on_changed_lines",
+                "findings_unchanged_since_first_pass")],
+            [3, 9, 3, 1, 3, 1, 2])
+        self.assertEqual(
+            [self.row(result, pr)["reviews"][1]["outcome"]
+             for pr in (7, 8, 9)],
+            [{k: v for k, v in event["outcome"].items() if k not in PATHS}
+             for event in stored])
+
     def test_the_mean_is_rounded_half_to_even(self) -> None:
         for shape, mean, lines in (
             ({2: 5, 1: 3}, 1.62, [

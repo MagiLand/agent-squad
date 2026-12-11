@@ -350,7 +350,7 @@ def wrap_git(f: ForgeFixture) -> Path:
     after the first n the log holds, so a test empties the log before the
     run it measures.
     A line ends with `` [local]`` when the process ran
-    with ``GIT_NO_LAZY_FETCH`` and an empty ``GIT_ALLOW_PROTOCOL``.
+    with ``GIT_NO_LAZY_FETCH=1`` and an empty ``GIT_ALLOW_PROTOCOL``.
     ``OUTCOME_FAIL_COMMIT`` and ``OUTCOME_FAIL_WORD`` fail with exit 128,
     as Git fails on a missing object, each such process whose arguments
     hold the word and then the commit (#228).
@@ -369,7 +369,7 @@ def wrap_git(f: ForgeFixture) -> Path:
         "  exit 1\n"
         "fi\n"
         "mark=\n"
-        'if [ -n "$GIT_NO_LAZY_FETCH" ] \\\n'
+        'if [ "$GIT_NO_LAZY_FETCH" = 1 ] \\\n'
         '    && [ "${GIT_ALLOW_PROTOCOL+set}$GIT_ALLOW_PROTOCOL" = set ]\n'
         "then\n"
         '  mark=" [local]"\n'

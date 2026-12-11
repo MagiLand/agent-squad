@@ -237,9 +237,10 @@ outcome.
   They run with `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`,
   which allows no transport. In a partial clone that lacks the file
   contents of the previous reviewed head, the diff therefore fails instead
-  of fetching them, and the outcome is `null`; when it lacks those of the
-  pass-1 head, only `findings_unchanged_since_first_pass` is `null`. A Git
-  older than 2.45
+  of fetching them, and the outcome is `null`. When the pass-1 head differs
+  from the previous reviewed head and only its file contents are missing,
+  the diff since the pass-1 head fails instead, and only
+  `findings_unchanged_since_first_pass` is `null`. A Git older than 2.45
   ignores the first setting and starts its fetch, which the second stops
   before it reaches the remote.
 - **Findings on changed lines.** A finding counts when at least one of its
@@ -305,15 +306,18 @@ outcome.
   `findings_on_changed_lines`; when the previous reviewed head equals
   `head`, it counts the findings on lines unchanged since the pass-1 head;
   and when both heads equal `head`, it is the number of findings. When the
-  pass-1 head equals the previous reviewed head, no second ancestry check
-  or diff runs. A Git error in the outcome's own ancestry check or diffs,
-  as opposed to a "not an ancestor" answer, makes the whole outcome
-  `null`. A Git error in the ancestry check or diff of the pass-1 head,
-  such as for objects of the pass-1 head that the local repository lacks,
-  as in a partial clone, makes only `findings_unchanged_since_first_pass`
-  `null`, and the other keys keep their values. A failure of the path check does not make the
-  outcome `null` either
-  ([Path check](#path-check)).
+  pass-1 head equals the previous reviewed head or `head`, no second
+  ancestry check or diff runs. A Git error in the outcome's own ancestry
+  check or diffs, as opposed to a "not an ancestor" answer, makes the
+  whole outcome `null`. When the pass-1 head equals the previous reviewed
+  head, only those run, so an error in them makes the whole outcome
+  `null` there too. A Git error in the separate ancestry check or diff of a
+  pass-1 head that differs from both, such as for objects of the pass-1 head
+  that the local repository lacks, as in a partial clone, makes only
+  `findings_unchanged_since_first_pass` `null`, and the other keys keep
+  their values. A failure of the path check does not make the outcome
+  `null` either ([Path check](#path-check)). A Ctrl-C makes the whole
+  outcome `null` in every case.
 
 ### Path check
 
@@ -769,9 +773,12 @@ statistics, and nothing reads them as authority.
   read-only `git` commands (`diff` and `merge-base`) on local objects. Any
   error while computing it, such as a failing `git diff`, records
   `outcome: null` and leaves the exit code, standard output, and standard
-  error unchanged. A failed path check is the one exception: it makes only
-  the four `paths_*` keys `null` ([Path check](#path-check)). A Ctrl-C
-  while the outcome is computed, the path check included, makes the whole
+  error unchanged. There are two exceptions: a failed path check makes only
+  the four `paths_*` keys `null` ([Path check](#path-check)), and a Git
+  error in the separate ancestry check or diff of the pass-1 head makes
+  only `findings_unchanged_since_first_pass` `null`
+  ([Review measures](#review-measures)). A Ctrl-C while the outcome is
+  computed, the path check and the pass-1 measure included, makes the whole
   outcome `null` and leaves the command unchanged in the same way, and a
   Ctrl-C while the event is written can lose the event instead: either way
   the command has already finished. Recording never writes to or flushes

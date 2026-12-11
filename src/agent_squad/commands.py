@@ -1396,7 +1396,9 @@ def compose_review(
 def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
     """Like ``is_ancestor``, for an outcome: it never fetches a missing
     object, and only exit 1 means "not an ancestor", so a Git error gives
-    ``outcome: null`` rather than a wrong count (REV-3)."""
+    ``outcome: null`` rather than a wrong count (REV-3), or, in the
+    separate check of the pass-1 head, a null
+    ``findings_unchanged_since_first_pass`` (#228)."""
     code = run_git(
         root, "merge-base", "--is-ancestor", earlier, later, local=True
     ).returncode
