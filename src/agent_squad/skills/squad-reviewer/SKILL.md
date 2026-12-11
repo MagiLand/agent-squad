@@ -163,6 +163,12 @@ pinned review worktree. Where the PR changes an instruction file, that
 worktree holds the base's copy of it (section 14). Its three-dot diff must equal `git diff <base>
 <head>`, or in a closing pass `git diff <previous reviewed head> <head>`. Where it uses agents for the two axes, supply them the
 pinned revision, effective Task, decisions, and no-tracked-writes constraint.
+As readers (below), they work under the same limits as the failure-kinds
+reader: beside their own briefs, which stay unchanged, tell them that they do
+not call the forge and run no `agent-squad`, `gh`, or `fj` command, start no
+agent, post nothing, may run single test modules and commands that only read
+but no whole test suite, and write no probe or test of their own and make no
+copy of the code to try a change.
 
 **Readers.** A reader is a sub-agent that you start inside your own session,
 without your conversation, to read the change for one concern and report what
@@ -324,9 +330,9 @@ Every item that a reader reported ends in exactly one of two ways:
 - **In a finding:** a finding raised in this pass states it, or a thread from
   an earlier pass that is not settled states it. An item that repeats a
   settled thread and brings new evidence is proved like any other candidate;
-  it is in a finding when your reply on that thread in this pass states it, as
-  the rule against a second finding ID for one defect asks (section 6), and
-  otherwise it is dropped.
+  when it is proved, raise it as a new finding that cites the settled thread
+  and the new evidence, as section 3 says, so that it is in a finding raised in
+  this pass, and otherwise it is dropped.
 - **Dropped,** for one of these reasons:
   - `disproved`: a probe or command shows that the item is wrong;
   - `not shown`: you could neither show the defect nor disprove it;

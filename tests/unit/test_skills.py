@@ -3244,7 +3244,17 @@ class ReaderSkillTests(unittest.TestCase):
             "its item 8 requires for every agent that you start.",
             "Do not give it the implementation report, an earlier review, a "
             "thread, or your own candidates.",
+            # PR #231 REV-2: the axis readers get the same limits.
+            "As readers (below), they work under the same limits as the "
+            "failure-kinds reader: beside their own briefs, which stay "
+            "unchanged, tell them that they do not call the forge and run no "
+            "`agent-squad`, `gh`, or `fj` command, start no agent, post "
+            "nothing, may run single test modules and commands that only "
+            "read but no whole test suite, and write no probe or test of "
+            "their own and make no copy of the code to try a change.",
         ), self.skill_review)
+        self.assertNotIn("reply on that thread in this pass states it",
+                         self.skill_review)
         self.assert_each((
             "**Readers (#195).** A reader is a sub-agent that the Reviewer "
             "starts inside its own session, without that session's "
@@ -3267,7 +3277,17 @@ class ReaderSkillTests(unittest.TestCase):
             "requires for every agent the Reviewer starts.",
             "It does not give the reader the implementation report, an "
             "earlier review, a thread, or its own candidates.",
+            "Beside the briefs of the installed skill, which stay unchanged, "
+            "the Reviewer tells the axis readers that they work under the "
+            "same limits as the failure-kinds reader: they do not call the "
+            "forge and run no `agent-squad`, `gh`, or `fj` command, start no "
+            "agent, post nothing, may run single test modules and commands "
+            "that only read but no whole test suite, and write no probe or "
+            "test of their own and make no copy of the code to try a change "
+            "(pull request #231, REV-2).",
         ), self.spec_review)
+        self.assertNotIn("reply on that thread in this pass states it",
+                         self.spec_review)
 
     def test_when_the_failure_kinds_reader_runs(self) -> None:
         self.assert_each((
@@ -3329,11 +3349,12 @@ class ReaderSkillTests(unittest.TestCase):
             "ways: - **In a finding:** a finding raised in this pass states "
             "it, or a thread from an earlier pass that is not settled states "
             "it.",
+            # PR #231 REV-1: proved new evidence is a new finding.
             "An item that repeats a settled thread and brings new evidence is "
-            "proved like any other candidate; it is in a finding when your "
-            "reply on that thread in this pass states it, as the rule "
-            "against a second finding ID for one defect asks (section 6), "
-            "and otherwise it is dropped.",
+            "proved like any other candidate; when it is proved, raise it as "
+            "a new finding that cites the settled thread and the new "
+            "evidence, as section 3 says, so that it is in a finding raised "
+            "in this pass, and otherwise it is dropped.",
             "- **Dropped,** for one of these reasons: - `disproved`: a probe "
             "or command shows that the item is wrong; - `not shown`: you "
             "could neither show the defect nor disprove it; - `settled`: the "
@@ -3378,10 +3399,10 @@ class ReaderSkillTests(unittest.TestCase):
             "ways. It is in a finding when a finding raised in this pass "
             "states it, or a thread from an earlier pass that is not settled "
             "states it; an item that repeats a settled thread and brings new "
-            "evidence is proved like any other candidate, and it is in a "
-            "finding when the Reviewer's reply on that thread in this pass "
-            "states it, as the skill's rule against a second finding ID for "
-            "one defect asks, and otherwise it is dropped.",
+            "evidence is proved like any other candidate, and when it is "
+            "proved it is raised as a new finding that cites the settled "
+            "thread and the new evidence, as §7.5 says, so that it is in a "
+            "finding raised in this pass, and otherwise it is dropped.",
             "Otherwise it is dropped, for one of these reasons: `disproved`, "
             "a probe or command shows that the item is wrong; `not shown`, "
             "the Reviewer could neither show the defect nor disprove it; "
@@ -3703,12 +3724,20 @@ class ReaderSkillTests(unittest.TestCase):
             "telling the reader to report fewer items was not chosen,",
             "(16) the rest of the design of 2026-12-03 is kept:",
             "passing such repository rules to the reader, and keeping the "
-            "sentence that was tried, were not chosen.",
+            "sentence that was tried, were not chosen;",
             "in a standalone Codex session on the Reviewer's model;",
+            "(18) on 2026-12-11, during the implementation, the Developer "
+            "amended the Task on finding REV-1 of pull request #231:",
+            "counting a reply on the settled thread as the finding was not "
+            "chosen,",
+            "a `NOT FIXED` verification on the settled thread was not chosen,",
+            "On the same review the axis readers were given the limits of the "
+            "failure-kinds reader, which decision 7 sets for every reader "
+            "(REV-2).",
             "it is measured afterwards from the `review post` outcomes in the "
             "event store, split by the `reviewer_skill` value of each pass's "
             "`reviewer launch`:",
         ), entry)
-        for number in range(1, 18):
+        for number in range(1, 19):
             with self.subTest(decision=number):
                 self.assertEqual(entry.count(f"({number}) "), 1)
