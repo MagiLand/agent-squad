@@ -125,13 +125,17 @@ class LocalCIContract:
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
         self.addCleanup((self.out / "go").touch)
-        self.wait_for(self.out / "started")
+        self.wait_for(self.out / "started", process)
         return process
 
-    def wait_for(self, path: Path) -> None:
+    def wait_for(
+        self, path: Path, process: subprocess.Popen | None = None,
+    ) -> None:
         end = time.monotonic() + 60
         while not path.exists():
             self.assertLess(time.monotonic(), end, f"no {path.name}")
+            if process is not None and process.poll() is not None:
+                self.fail(f"the run ended without {path.name}")
             time.sleep(0.05)
 
     def writes(self) -> list[dict]:
