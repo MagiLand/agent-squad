@@ -4189,7 +4189,11 @@ class EarlyStartSkillTests(unittest.TestCase):
             "repository that runs no checks on pull requests, send “approved "
             "at `<full-sha>`, ready to merge”, listing every optional "
             "finding",
-            "With any other `ci.summary`, do not call the approved PR ready "
+            "When a local pass already counts under “Using a local CI run” "
+            "in section 3, send “approved at `<full-sha>`, ready to merge” "
+            "as well, with the same lists, and name the local result. "
+            "Otherwise, with any other `ci.summary`, do not call the "
+            "approved PR ready "
             "to merge, and give the same lists in the report: - `pending`: "
             "send “approved at `<full-sha>`, checks still pending” at once. "
             "Then wait with `agent-squad pr checks --pr <PR> --wait 300 "
@@ -4218,7 +4222,8 @@ class EarlyStartSkillTests(unittest.TestCase):
             "Before that report, after every approval, the Implementer reads "
             "`ci.summary` for the approved head (#235): on `passed`, or "
             "`none` in a repository that runs no PR checks, it reports "
-            "“approved at `<full-sha>`, ready to merge”; on `pending` it "
+            "“approved at `<full-sha>`, ready to merge”; on `pending`, "
+            "unless a local pass already counts under rule 3 (#236), it "
             "reports “approved at `<full-sha>`, checks still pending” at "
             "once, with the same lists, waits with `pr checks --wait 300`, "
             "repeated while `summary` is `pending`, and acts on the new "
@@ -4617,7 +4622,8 @@ class LocalCISkillTests(unittest.TestCase):
             "the one exception being a local pass that counts under rule 3, "
             "for which the Implementer reads `ci` again directly before `pr "
             "merge` and merges when the pass still counts (#236),",
-            "once a local pass counts there, it reports “approved at "
+            "when a local pass counts there, at the approval or later, it "
+            "reports “approved at "
             "`<full-sha>`, ready to merge”, with the same lists, and names "
             "the local result (#236).",
             "It says when a local result was used before the merge, for "
@@ -4642,7 +4648,9 @@ class LocalCISkillTests(unittest.TestCase):
             "full log in the PR's scratch directory (`paths.scratch`) has "
             "the SHA-256 that the comment gives.",
             "In every other case write `not accepted`. A disagreement about "
-            "this line is never a finding.",
+            "this line is never a finding. Whenever `local_ci` is not "
+            "`null`, whichever of the two lines you write, the CI rules "
+            "above change in these points, and otherwise stay as they are:",
             "When a local pass exists at `head`, treat a pending check as in "
             "an early start, also when this review is not one: do not wait "
             "the 540 seconds, the check is no finding, and the `Required "

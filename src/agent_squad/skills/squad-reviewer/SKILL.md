@@ -473,8 +473,10 @@ hold:
   issues/comments/<id>`.
 
 In every other case write `not accepted`. A disagreement about this line is
-never a finding. The rules above then change in these points, and otherwise
-stay as they are:
+never a finding.
+
+Whenever `local_ci` is not `null`, whichever of the two lines you write, the CI
+rules above change in these points, and otherwise stay as they are:
 
 - **Pending checks.** When a local pass exists at `head`, treat a pending check
   as in an early start, also when this review is not one: do not wait the 540

@@ -835,8 +835,10 @@ Developer's release. `pr merge --accept-merge-hold` refuses unless such a
 decision is newer than the latest tagged review, so a later review that
 carries a hold needs a new release.
 
-With any other `ci.summary`, do not call the approved PR ready to merge, and
-give the same lists in the report:
+When a local pass already counts under “Using a local CI run” in section 3,
+send “approved at `<full-sha>`, ready to merge” as well, with the same lists,
+and name the local result. Otherwise, with any other `ci.summary`, do not call
+the approved PR ready to merge, and give the same lists in the report:
 
 - `pending`: send “approved at `<full-sha>`, checks still pending” at once.
   Then wait with `agent-squad pr checks --pr <PR> --wait 300 --json`, giving
