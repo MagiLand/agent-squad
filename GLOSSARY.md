@@ -24,8 +24,12 @@ A request that makes the forge run failed jobs again at the same commit, without
 _Avoid_: retry, re-trigger
 
 **Early start**:
-A review that may begin while the head's checks are still pending, by the repository's setting or by the Developer's recorded permission for that head. The merge still waits for the checks.
+A review that may begin while the head's checks are still pending, by the repository's setting or by the Developer's recorded permission for that head. The merge still waits for the checks or for an accepted local CI run.
 _Avoid_: parallel review, optimistic review
+
+**Local CI run**:
+A run of the repository's own check script on the Developer's machine, at the exact head of a pull request, which may stand in for checks that no runner has taken.
+_Avoid_: local tests, CI bypass
 
 **Disposition**:
 The Implementer's recorded answer to a finding: fixed by a commit, rejected as wrong or already satisfied, answered with evidence supplied afterwards, settled by a Developer decision, or sent to the Developer.
