@@ -23,6 +23,10 @@ _Avoid_: forge data, forge state
 A request that makes the forge run failed jobs again at the same commit, without a new push. The Implementer sends one only when the evidence shows that the change did not cause the failure.
 _Avoid_: retry, re-trigger
 
+**Disposition**:
+The Implementer's recorded answer to a finding: fixed by a commit, rejected as wrong or already satisfied, answered with evidence supplied afterwards, settled by a Developer decision, or sent to the Developer.
+_Avoid_: response, resolution
+
 **Closing pass**:
 A review pass that verifies the fixes and reviews only the changes since the previous reviewed head, by the Developer's recorded choice at a budget stop.
 _Avoid_: narrow pass, fix-only review, final pass

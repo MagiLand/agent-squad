@@ -721,6 +721,10 @@ class CiResultSkillTests(unittest.TestCase):
                         else "") + (
                         ", [#195](https://github.com/MagiLand/agent-squad/"
                         "issues/195)" if destination in ("§19", "§20")
+                        else "") + (
+                        ", [#225](https://github.com/MagiLand/agent-squad/"
+                        "issues/225)" if destination in (
+                            "§10.2", "§12.2", "§16.1", "§16.2", "§20")
                         else "") + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
@@ -2151,29 +2155,32 @@ class SeverityRuleSkillTests(unittest.TestCase):
         self,
     ) -> None:
         self.assertIn(
-            "Without a Developer decision on the finding, accept a rejection "
-            "of a blocking finding only when its evidence shows that the "
-            "finding is wrong or already satisfied. A reply that grants the "
-            "defect is verified as `not-fixed`, whatever it says about how "
-            "seldom the defect is reached or how little it matters: a "
-            "disagreement about severity is the Developer's to decide. When "
-            "a Developer decision on the finding says that it is not fixed "
-            "in this PR, verify a rejection that cites the decision as "
-            "`rejection-accepted`; the latest decision that names a finding "
-            "is authoritative for it.",
+            "accept a rejection of a blocking finding only when its evidence "
+            "shows that the finding is wrong or already satisfied. A reply "
+            "that grants the defect is verified as `not-fixed`, whatever it "
+            "says about how seldom the defect is reached or how little it "
+            "matters: a disagreement about severity is the Developer's to "
+            "decide.",
             section(self.reviewer, "## 4. Verify dispositions", "## 5."))
         self.assertIn(
-            "without a Developer decision on the finding, the Reviewer "
-            "accepts a rejection of a blocking finding only when its "
-            "evidence shows that the finding is wrong or already satisfied, "
+            "when a Developer decision on the finding says that it is not "
+            "fixed in this PR, the Implementer answers with `decided`, which "
+            "you verify as `decision-applied`.",
+            section(self.reviewer, "## 4. Verify dispositions", "## 5."))
+        self.assertIn(
+            "the Reviewer accepts a rejection of a blocking finding only "
+            "when its evidence shows that the finding is wrong or already "
+            "satisfied, "
             "and a reply that grants the defect is verified as `not-fixed`, "
             "whatever it says about how seldom the defect is reached or how "
             "little it matters, because a disagreement about severity is "
-            "the Developer's to decide; when a Developer decision on the "
-            "finding says that it is not fixed in this PR, the Reviewer "
-            "verifies a rejection that cites the decision as "
-            "`rejection-accepted` (§7.6: the latest decision that names a "
-            "finding is authoritative for it, #205);",
+            "the Developer's to decide;",
+            section(self.spec_reviewer, "4. **Verify dispositions",
+                    "5. **Two-axis review"))
+        self.assertIn(
+            "when a Developer decision on the finding says that it is not "
+            "fixed in this PR, the Implementer answers with `decided`, which "
+            "the Reviewer verifies as `decision-applied`,",
             section(self.spec_reviewer, "4. **Verify dispositions",
                     "5. **Two-axis review"))
         self.assertIn(
@@ -2183,8 +2190,9 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "that decision; section 7 says how the question goes to the "
             "Developer and how the answer is recorded. When the Developer "
             "decides that the finding is not fixed in this PR, record the "
-            "decision on the finding and then reply `--disposition "
-            "rejected`, citing it. When the decision asks for a follow-up "
+            "decision on the finding and then reply `--disposition decided "
+            "--decision <id>`, citing it. When the decision asks for a "
+            "follow-up "
             "issue, the finding goes into the PR's follow-up issue as "
             "section 6 states, and the reply names that issue in its text.",
             section(self.implementer, "## 5. Consume feedback", "## 6."))
@@ -2196,26 +2204,26 @@ class SeverityRuleSkillTests(unittest.TestCase):
             "goes to the Developer and is recorded as rule 7 states; when "
             "the Developer decides that the finding is not fixed in this PR, "
             "the Implementer records the decision on the finding and then "
-            "replies `--disposition rejected`, citing it, and when the "
+            "replies `--disposition decided --decision <id>`, citing it, "
+            "and when the "
             "decision asks for a follow-up issue, the finding goes into the "
             "PR's follow-up issue as rule 6 states, and the reply names that "
             "issue in its text (#205);",
             section(self.spec_implementer, "5. **Handling review feedback",
                     "6. **Non-blocking"))
-        # The general rule for a rejection allows citing that decision
-        # (REV-2).
+        # The general rule for a rejection no longer covers that decision,
+        # which `decided` answers (#225).
         self.assertIn(
             "- `--disposition rejected`: for a blocking thread, cite concrete "
-            "existing code, tests, or evidence that demonstrates the finding "
-            "is wrong, or cite the Developer's decision on the finding that "
-            "it is not fixed in this PR (below).",
+            "evidence: the existing code or test that already satisfied the "
+            "finding when it was raised, or the reason the finding is wrong. "
+            "On an optional thread,",
             section(self.implementer, "## 5. Consume feedback", "## 6."))
         self.assertIn(
-            "- `rejected` is followed by concrete evidence: the existing code "
-            "or test that already satisfies the finding, or the reason the "
-            "finding is wrong; or, on a blocking finding for which a "
-            "Developer decision says that it is not fixed in this PR, a "
-            "citation of that decision (§7.6, §12.2 rule 5, #205).",
+            "- `rejected`, on a blocking thread, is followed by concrete "
+            "evidence: the existing code or test that already satisfied the "
+            "finding when it was raised, or the reason the finding is "
+            "wrong.",
             section(self.spec, "### 7.5 Dispositions", "### 7.6"))
 
     def test_the_follow_ups_of_one_pr_share_one_issue(self) -> None:
@@ -2541,11 +2549,13 @@ class FollowUpTitleSkillTests(unittest.TestCase):
             return re.sub(r"\]\([^)]*\)", "]", lines[0].split(" | ")[-1])
         for destination, tail in (
                 ("§4.2", "[#144], [#207], [#203], [#216] |"),
-                ("§7.5", "[#197], [#205] |"),
-                ("§12.2", "[#197], [#205], [#207], [#203], [#214], [#216] |"),
-                ("§12.3", "[#197], [#205], [#202], [#195] |"),
+                ("§7.5", "[#197], [#205], [#225] |"),
+                ("§12.2", "[#197], [#205], [#207], [#203], [#214], [#216],"
+                 " [#225] |"),
+                ("§12.3", "[#197], [#205], [#202], [#195], [#225] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
-                 " [#198], [#214], [#211], [#216], [#228], [#195] |")):
+                 " [#198], [#214], [#211], [#216], [#228], [#195],"
+                 " [#225] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -2711,7 +2721,7 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
         for destination, tail in (
                 ("§7.6", "[#147], [#197], [#214] |"),
                 ("§7.7", "[#147], [#197], [#214] |"),
-                ("§7.9", "[#180], [#197], [#214] |"),
+                ("§7.9", "[#180], [#197], [#214], [#225] |"),
                 ("§18.1", "[#114], [#202], [#214] |")):
             with self.subTest(destination=destination):
                 rows = [line for line in spec_raw.splitlines()
@@ -2835,7 +2845,8 @@ class OtherHeadsSkillTests(unittest.TestCase):
             "checks; at a new head the launch closes the finished Reviewer "
             "itself (section 3).",
             "A same-head review is allowed when every unsettled blocking "
-            "disposition is rejected, or after a Task amendment; it is not a "
+            "disposition is `rejected`, `evidence`, or `decided`, or after a "
+            "Task amendment; it is not a "
             "substitute for committing and pushing fixes. Before the launch "
             "of a same-head review, close the finished Reviewer with "
             "`reviewer close --pr <PR>` (section 3).",
@@ -3741,3 +3752,145 @@ class ReaderSkillTests(unittest.TestCase):
         for number in range(1, 19):
             with self.subTest(decision=number):
                 self.assertEqual(entry.count(f"({number}) "), 1)
+
+
+class EvidenceAndDecidedSkillTests(unittest.TestCase):
+    """#225: the dispositions `evidence` and `decided`."""
+
+    def setUp(self) -> None:
+        self.spec = flat(
+            (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text())
+        self.reviewer = flat(packaged_skill("squad-reviewer").decode())
+        self.implementer = flat(packaged_skill("squad-implementer").decode())
+
+    def assert_each(self, rules: tuple[str, ...], text: str) -> None:
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
+    def test_the_implementer_chooses_between_the_answers(self) -> None:
+        self.assert_each((
+            "- `--disposition evidence`: for a finding that you answer with "
+            "evidence supplied after it, without a commit. State what you "
+            "supplied and where it is,",
+            "`thread reply` refuses an empty body.",
+            "- `--disposition decided --decision <id>`: for a finding that a "
+            "Developer decision or a Task amendment settles without a fix in "
+            "this PR.",
+            "`<id>` is the `id` of that decision under `decisions` in "
+            "`status --json`.",
+            "`thread reply` accepts only a decision on this finding or a "
+            "Task amendment, newer than the review that raised the finding.",
+            "After a Task amendment that settles the finding, reply "
+            "`--disposition decided --decision <id>` with the amendment's "
+            "ID.",
+            "first record that ruling as a decision on the finding with "
+            "`decision post --finding REV-<n>`, quoting the Developer as "
+            "section 7 allows, and then reply `decided`, citing it.",
+            "When `thread reply` refuses `decided` with exit 1, post no "
+            "other disposition in its place on your own.",
+            "When the Developer has not ruled on it, reply `--disposition "
+            "needs-human`.",
+            "The existing rules for `--disposition fixed`, `evidence`, "
+            "`decided`, and `needs-human` apply to every thread.",
+        ), section(self.implementer, "## 5. Consume feedback", "## 6."))
+
+    def test_the_reviewer_pairs_and_checks_each_answer(self) -> None:
+        verify = section(self.reviewer, "## 4. Verify dispositions", "## 5.")
+        self.assert_each((
+            "--verification <fixed|rejection-accepted|evidence-accepted|"
+            "decision-applied|not-fixed> --body <file>`",
+            "The CLI does not check that a verification matches the "
+            "disposition it answers. Use `fixed` for `fixed`, "
+            "`rejection-accepted` for `rejected`, `evidence-accepted` for "
+            "`evidence`, `decision-applied` for `decided`, and `not-fixed` "
+            "for any of them when it does not hold:",
+            "A `rejected` reply on a blocking thread that rests only on a "
+            "Developer decision, or on evidence produced after the finding, "
+            "is answered `not-fixed`, and the body names the disposition to "
+            "use, `decided` or `evidence`.",
+            "- `evidence`: accept it only when the evidence exists where the "
+            "reply says, you have checked it by execution, and it meets what "
+            "the finding asked for.",
+            "Accept it only when the cited decision is the latest decision "
+            "that names the finding, or a Task amendment that removed or "
+            "changed the requirement the finding rests on, and the PR "
+            "complies with it.",
+            "when one is newer than the cited decision or Task amendment, "
+            "the newer one governs, and a reply that does not comply with "
+            "it is answered `not-fixed`.",
+        ), verify)
+        self.assertNotIn("verify a rejection that cites the decision", verify)
+        self.assertIn(
+            "- Request evidence the Implementer can supply, such as a test "
+            "list, a duration, or an earlier run, through a finding; it is "
+            "blocking when an acceptance criterion depends on it. The "
+            "Implementer answers such a finding with `evidence` "
+            "(section 4).",
+            section(self.reviewer, "## 5. Two-axis review", "## 6."))
+
+    def test_the_specification_states_both_answers(self) -> None:
+        self.assert_each((
+            "DISPOSITION rejected DISPOSITION evidence DISPOSITION decided "
+            "<N> DISPOSITION needs-human",
+            "VERIFIED rejection accepted VERIFIED evidence accepted "
+            "VERIFIED decision applied NOT FIXED",
+            "that is newer (§7.1) than the tagged review that raised the "
+            "finding, and that either names this finding "
+            "(`finding=REV-<n>`) or is a Task amendment (§7.6).",
+            "No other general decision qualifies, whatever its kind:",
+            "latest disposition is `rejected`, `evidence`, or `decided` and "
+            "no code changed,",
+            "On an optional thread, `evidence` and `decided` need neither "
+            "prefix, and a deferred finding accepts both (#225).",
+        ), section(self.spec, "### 7.5 ", "### 7.6 "))
+        self.assertIn(
+            "`same_head_requires_no_fix` (the latest tagged review is at the "
+            "PR's head,", section(self.spec, "### 7.9 ", "### 7.10 "))
+        self.assertIn(
+            "`same_head_requires_no_fix` (unless `task_amended`)",
+            section(self.spec, "### 8.3 ", "### 8.4 "))
+        self.assert_each((
+            "a finding answered with evidence supplied after it, without a "
+            "commit, gets `--disposition evidence`,",
+            "it posts no other disposition in its place on its own:",
+        ), section(self.spec, "### 12.2 ", "### 12.3 "))
+        self.assert_each((
+            "`evidence-accepted` answers `evidence`, `decision-applied` "
+            "answers `decided`, and `not-fixed` answers any of them that "
+            "does not hold, a match that the CLI does not check (#225);",
+            "the Reviewer accepts `evidence` only when the evidence exists "
+            "where the reply says, the Reviewer has checked it by "
+            "execution, and it meets what the finding asked for;",
+            "The Implementer answers such a finding with `evidence` "
+            "(rule 4).",
+        ), section(self.spec, "### 12.3 ", "## 13. "))
+
+    def test_the_other_documents_state_the_new_words(self) -> None:
+        rules = flat((PROJECT_ROOT / "AGENTS.md").read_text())
+        self.assert_each((
+            "and replies `evidence` on that finding, citing the record.",
+            "once every open blocking finding carries `rejected`, "
+            "`evidence` or `decided`.",
+            "the Reviewer verifies the reply as `evidence-accepted`.",
+        ), rules)
+        self.assertNotIn("replies `rejected` on that finding", rules)
+        self.assertIn(
+            "`--disposition decided --decision <id>`, or `--disposition "
+            "needs-human`;", flat((PROJECT_ROOT / "README.md").read_text()))
+        self.assertIn(
+            "**Disposition**: The Implementer's recorded answer to a "
+            "finding:", flat((PROJECT_ROOT / "GLOSSARY.md").read_text()))
+
+    def test_the_provenance_map_and_the_history_record_it(self) -> None:
+        raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        link = "[#225](https://github.com/MagiLand/agent-squad/issues/225) |"
+        for destination in ("§7.3", "§7.5", "§7.9", "§8.3", "§10.2",
+                            "§12.2", "§12.3", "§16.1", "§16.2", "§20"):
+            with self.subTest(destination=destination):
+                rows = [line for line in raw.splitlines()
+                        if line.startswith(f"| [{destination}](")]
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0].endswith(link))
+        self.assertEqual(raw.count(
+            "\n**Dispositions `evidence` and `decided` in v1.0.0.** "), 1)

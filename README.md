@@ -357,7 +357,8 @@ define the exact grammar. In summary:
   base SHAs, and use `approved`, `changes_requested`, or `needs_human`.
 - Findings have PR-wide `REV-<n>` identifiers and `blocking` or `optional`
   severity. The Implementer replies with `thread reply --disposition fixed
-  --sha <full-sha>`, `--disposition rejected`, or `--disposition needs-human`;
+  --sha <full-sha>`, `--disposition rejected`, `--disposition evidence`,
+  `--disposition decided --decision <id>`, or `--disposition needs-human`;
   the Reviewer records verification with `--verification`. The CLI writes the
   tagged first line and refuses a body file that begins with one. Resolving a
   GitHub thread alone does not settle its finding.
