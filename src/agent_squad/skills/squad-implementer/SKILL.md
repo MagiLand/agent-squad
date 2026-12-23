@@ -154,7 +154,9 @@ Write a report file beginning with `## Implementation report`, with these
 level-3 headings: `Summary`, `Scope`, `Files changed`, `Design decisions`,
 `Validation performed`, `Known limitations`, and `Areas worth extra review`.
 Include exact commands and observed results; list every changed agent
-instruction or control-plane file under `Areas worth extra review`.
+instruction or control-plane file under `Areas worth extra review`. When the
+configuration has `local_ci`, `Validation performed` also holds the
+`Local CI:` line that section 3 describes.
 
 Run `agent-squad pr create --as implementer --issue <N>
 --report <report-file>` from the issue worktree. Supply `--task <task-file>`
@@ -254,6 +256,9 @@ Then act on `summary`:
 
 If `head_changed` is true, re-read `status` and start again for the current
 head. The CLI does not enforce these results; following them is your duty.
+When the configuration has `local_ci`, “Using a local CI run” below says what
+the report states before every launch, and when a local run may stand in for
+checks that are still pending.
 
 ### Starting a review early
 
@@ -361,6 +366,99 @@ asking the Developer, under these rules.
    launch` or `pr merge`: the commit, the checks that failed, why a rerun was
    allowed, and the result. After a merge, name every rerun and its result
    in the final report.
+
+### Using a local CI run
+
+This part applies only when the configuration has the object `local_ci`: it is
+in `<paths.primary>/.agent-squad/config.json`, and `local_ci` in `status
+--json` is then not `null`. The command `agent-squad pr local-ci --as
+implementer --pr <PR> --json` runs the repository's own `script` on a clean
+checkout of the pull request's head on this machine, and posts the result as a
+comment on the pull request. Such a local pass may stand in for checks that no
+runner has taken. It never replaces a check that has finished, and never the
+run at the merge commit.
+
+**The statement.** Before every `reviewer launch`, the report holds one line
+under `Validation performed`: `Local CI: acceptable, <reason>` or `Local CI:
+not acceptable, <reason>`. It says whether a local run would be acceptable for
+this change. It is not acceptable when one of these holds:
+
+- the result depends on the environment of the forge's runner, such as its
+  operating system, its processor, its services, or its settings;
+- you are unsure;
+- `agent-squad pr local-ci --as implementer --pr <PR> --check --json`, which
+  runs nothing, names the kind `excluded_path` or `script_missing` under
+  `reasons`. It needs the pull request, so run it after `pr create` and after
+  every push, and correct the line with `pr report` when it names one of them.
+
+After a review that said `Local CI: not accepted`, it stays not acceptable
+unless the change no longer has what that review's reason names.
+
+**When to run it.** Wherever this skill has you wait for pending checks at the
+pull request's head, before a launch or after an approval, run `pr local-ci`
+when all of these hold:
+
+1. A check has waited for a runner for `wait_minutes` or longer: its
+   `waiting_since` in `ci` is that long ago.
+2. Your report says `Local CI: acceptable`, and the latest tagged review at
+   this head, when there is one, says `Local CI: accepted` in its Evidence.
+3. No unsettled finding names a failed check or asks for the result of a
+   check. While one does, wait for the forge.
+
+After a rerun at this head, a check must have waited for `wait_minutes` again.
+The command sees to that, because a rerun gives a check a new time. After an
+approval, run it without waiting for a merge instruction. Do not ask the
+Developer before a run. Give the shell command a time limit that fits the
+script, or run it in the background: the command itself sets none.
+
+**When a local pass counts.** It counts as passed checks when all of these hold
+at that moment:
+
+- `local_ci.result` in `status --json`, which is about the current head, has
+  the `result` `passed`;
+- `ci.summary` is `pending`, and no check in `ci` has `running` `true`. Leave a
+  job that a runner has taken to finish;
+- conditions 2 and 3 above still hold;
+- the local run began after the last rerun at this head, when there was one. A
+  rerun therefore ends the use of an earlier local pass. The comment gives the
+  time at which the run started: read it with `agent-squad forge get --as
+  implementer issues/comments/<id>`, where `<id>` is the `id` in
+  `local_ci.result`. So that you can compare the two, also give the time of
+  each rerun in the line that rule 8 above asks for;
+- before a merge, and before a report that the head is ready to merge: the
+  approving review says `Local CI: accepted`.
+
+**What it allows.** Before a launch, launch the Reviewer as after `passed`.
+This also ends the wait that an early start keeps after a rerun. After an
+approval, section 8 says what to do. A failed check is handled as section 3 and
+section 8 say, whatever the local result.
+
+**A local run that failed.** It is not a failed check. When the change caused
+the failure, fix it; the new head starts again. Otherwise go on waiting for the
+forge's checks, and tell the Developer why the local run failed. Do not run the
+script again at the same head unless that cause is gone.
+
+**When the command gives no result, or leaves its checkout.**
+
+- `error: not yet:`: go on waiting.
+- Any other exit 4: do what the reason calls for. When the head moved, start
+  this section again for the current head. Handle a failed check as a failed
+  check. For every other reason, wait for the forge's checks.
+- Exit 1 after the script ran: read `local_ci` in `status --json` first. When
+  the result is there, use it. When it is not, you may run the command once
+  more.
+- Exit 1 because the script could not be started, or because its checkout could
+  not be made: treat it as a local run that failed for a reason outside the
+  change, unless the change caused it.
+- Exit 3: the result counts. Report the path that was left, under
+  `checkout_left`, to the Developer.
+
+**Reports.** The ready-to-merge report and the final report say that a local
+result was used, for which checks, and on which operating system. When the
+forge refuses the merge because required checks have not passed, report that,
+and never look for a way around it.
+
+### Launching the Reviewer
 
 Run `agent-squad reviewer launch --pr <PR>` from the issue worktree.
 On exit 0 follow the asynchronous handoff rule immediately. On exit 4 report
@@ -747,7 +845,10 @@ give the same lists in the report:
   `approved`. After each run, when `head_changed` is true or the returned
   `head` is not the approved head, re-read `status` and act on its
   `next_action` instead. Carry out a Developer instruction to merge that arrives in
-  between under the next paragraph.
+  between under the next paragraph. When the configuration has `local_ci`,
+  apply “Using a local CI run” (section 3) during this wait. Once a local pass
+  counts there, send “approved at `<full-sha>`, ready to merge” with the same
+  lists, and name the local result.
 - `failed`: rerun the failed checks when the rules of section 3 allow it, and
   then go on as for `pending`. A fix within the Task is a new commit, whose
   head is reviewed. When neither is possible, report the approval together
@@ -759,7 +860,10 @@ give the same lists in the report:
 When `next_action` is `merge`, proceed without another confirmation. Before
 `pr merge`, confirm in `status` or `pr checks` that `ci.summary` for the
 approved head is `passed`, or `none` in a repository that runs no checks on
-pull requests. Wait for pending checks with `pr checks --wait`. A failed check
+pull requests. The one exception is a local pass that counts under “Using a
+local CI run” in section 3: read `ci` again directly before `pr merge`, and
+merge when the pass still counts. Wait for pending checks with `pr checks
+--wait`. A failed check
 is a defect: fix it and have the new head reviewed, or report it if the fix is
 outside the Task. When the change did not cause the failure, rerun the failed
 checks when the rules of section 3 allow it, and otherwise report it. Report
@@ -825,7 +929,9 @@ merge commit, method, integration check, whether the merge closed the issue or
 left it open as a partial delivery (`closes_issue` in the `pr merge` or
 `pr cleanup` result), each issue whose labels the issue-closing rule changed
 and what changed, or that the repository documents no such rule, CI at the
-approved head, the push run's result from that read (the merge commit, the
+approved head, a local result that was used, for which checks, and on which
+operating system (section 3), the push run's result from that read (the merge
+commit, the
 summary, and each check with its result), every rerun and its result (section
 3), every cleanup step, fast-forward
 result, every optional finding with ID, title, and disposition, each deferred
