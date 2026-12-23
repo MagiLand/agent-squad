@@ -388,7 +388,8 @@ def section(text: str, start: str, end: str) -> str:
 
 # #236: the rows of the specification's section 2.1 that end with its link.
 LOCAL_CI_ROWS = (
-    "§4.2", "§4.4", "§5.3", "§6.5", "§6.6", "§7.1", "§7.3", "§7.9", "§7.10",
+    "§4.2", "§4.4", "§5.1", "§5.3", "§5.6", "§6.5", "§6.6", "§7.1", "§7.3",
+    "§7.9", "§7.10",
     "§9", "§10.1", "§10.2", "§10.4", "§11.0", "§11.1", "§11.3", "§11.4",
     "§12.2", "§12.3", "§14", "§15", "§16.1", "§16.2", "§18.2", "§19", "§20",
 )
@@ -4525,8 +4526,12 @@ class LocalCISkillTests(unittest.TestCase):
             "of a check. While one does, wait for the forge.",
             "After a rerun at this head, a check must have waited for "
             "`wait_minutes` again.",
+            "The command sees to that, because a rerun gives a check a new "
+            "time.",
             "After an approval, run it without waiting for a merge "
-            "instruction. Do not ask the Developer before a run.",
+            "instruction. Do not ask the Developer before a run. Give the "
+            "shell command a time limit that fits the script, or run it in "
+            "the background: the command itself sets none.",
         ), self.local_part())
 
     def test_a_local_pass_counts_only_under_five_conditions(self) -> None:
@@ -4539,6 +4544,11 @@ class LocalCISkillTests(unittest.TestCase):
             "above still hold; - the local run began after the last rerun at "
             "this head, when there was one. A rerun therefore ends the use "
             "of an earlier local pass.",
+            "The comment gives the time at which the run started: read it "
+            "with `agent-squad forge get --as implementer "
+            "issues/comments/<id>`, where `<id>` is the `id` in "
+            "`local_ci.result`. So that you can compare the two, also give "
+            "the time of each rerun in the line that rule 8 above asks for;",
             "- before a merge, and before a report that the head is ready to "
             "merge: the approving review says `Local CI: accepted`.",
             "Before a launch, launch the Reviewer as after `passed`. This "
@@ -4602,7 +4612,11 @@ class LocalCISkillTests(unittest.TestCase):
             "acceptable`, and the latest tagged review at this head, when "
             "there is one, says `Local CI: accepted`; (3) no unsettled "
             "finding names a failed check or asks for the result of a "
-            "check,",
+            "check, and while one does, it waits for the forge.",
+            "After an approval it runs the command without waiting for a "
+            "merge instruction; it does not ask the Developer before a run, "
+            "and it gives the shell command a time limit that fits the "
+            "script or runs it in the background.",
             "It counts as passed checks when all of these hold at that "
             "moment: the result for the current head in `local_ci` of "
             "`status --json` is `passed`; `ci.summary` is `pending` and no "
@@ -4610,7 +4624,9 @@ class LocalCISkillTests(unittest.TestCase):
             "taken is left to finish; conditions (2) and (3) still hold; the "
             "local run began after the last rerun at this head, when there "
             "was one, so that a rerun ends the use of an earlier local "
-            "pass,",
+            "pass, for which the Implementer reads the start in the comment "
+            "(`forge get issues/comments/<id>`) and gives the time of each "
+            "rerun in the line of rerun rule 8;",
             "and, before a merge and before a report that the head is ready "
             "to merge, the approving review says `Local CI: accepted`.",
             "a failed check is handled as before, whatever the local "
@@ -4655,9 +4671,9 @@ class LocalCISkillTests(unittest.TestCase):
             "an early start, also when this review is not one: do not wait "
             "the 540 seconds, the check is no finding, and the `Required "
             "before merge:` line of Evidence names it (section 7).",
-            "may rest on an accepted local pass when the script runs that "
-            "test. Evidence then names the comment, the script, and the "
-            "operating system.",
+            "**A test you cannot run** may rest on an accepted local pass "
+            "when the script runs that test. Evidence then names the "
+            "comment, the script, and the operating system.",
             "is not a failed check and prevents nothing by itself.",
             "A failed check of the forge keeps its rule. A finding that asks "
             "for the result of a forge check is not satisfied by a local "
@@ -4690,7 +4706,14 @@ class LocalCISkillTests(unittest.TestCase):
             "never a finding.",
             "*Pending checks:* when a local pass exists at `head`, the "
             "Reviewer treats a pending check as in an early start, also when "
-            "the review is not one:",
+            "the review is not one: it does not wait, the check is no "
+            "finding, and the line `Required before merge:` names it (rule "
+            "7).",
+            "*A test the Reviewer cannot run* may rest on an accepted local "
+            "pass when the script runs that test, and Evidence then names "
+            "the comment, the script, and the operating system.",
+            "is not a failed check and prevents nothing by itself; what it "
+            "shows about the change is judged like any other evidence.",
             "a finding that asks for the result of a forge check is not "
             "satisfied by a local pass, also not through a reply with "
             "`evidence` (rule 4);",
@@ -4709,6 +4732,10 @@ class LocalCISkillTests(unittest.TestCase):
                 "The script of `local_ci` (§9) runs the pull request's code "
                 "on the Developer's machine with the Developer's access,",)),
             ("### 5.3 Scratch root", "### 5.4", (
+                "A run deletes a directory at the checkout's path only when "
+                "the lock file records it as one that a run made and no "
+                "registered worktree lies at or below it, or when it is "
+                "empty;",
                 "The checkout is a separate clone and not a registered "
                 "worktree,",)),
             ("### 6.6 Path check", "### 6.7", (
@@ -4735,7 +4762,12 @@ class LocalCISkillTests(unittest.TestCase):
                     "not_configured", "pr_not_open", "not_own_pr",
                     "excluded_path", "script_missing", "check_failed",
                     "not_waiting", "already_running",
-                )) + ("`error: not yet:` and gives the longest wait.",)),
+                )) + (
+                    "`error: not yet:` and gives the longest wait.",
+                    "ignore replacement refs and grafts,",
+                    "a process that the script leaves running changes no "
+                    "log;",
+                )),
             ("## 14. Failure", "## 15.", (
                 "| Local CI run interrupted or killed (#236) |",
                 "| Local CI comment not confirmed by the forge (#236) |")),

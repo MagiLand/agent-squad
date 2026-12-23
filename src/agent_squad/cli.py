@@ -230,7 +230,9 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def execute(args: argparse.Namespace) -> dict:
+def execute(
+    args: argparse.Namespace, environment: dict[str, str] | None = None,
+) -> dict:
     cwd = Path.cwd()
     if args.group == "skill":
         return skills.install(
@@ -255,6 +257,15 @@ def execute(args: argparse.Namespace) -> dict:
         return diagnose(cwd, live_reviewer=args.live_reviewer)
     if args.group == "events" and args.all_projects:
         return events.report(os.environ, None, args.since, args.until)
+    if environment is None and (
+        args.group, getattr(args, "command", None)
+    ) == ("pr", "local-ci"):
+        from .local_ci import plain_git
+
+        # Loading the repository already runs Git, in a checkout of the
+        # change when the command is called there.
+        with plain_git() as environment:
+            return execute(args, environment)
     repository = load_initialized_repository(cwd)
     if args.group == "events":
         assert repository.configuration is not None
@@ -435,7 +446,7 @@ def execute(args: argparse.Namespace) -> dict:
         from .local_ci import pr_local_ci
 
         return pr_local_ci(
-            repository, forge, args.pr, check=args.check,
+            repository, forge, args.pr, environment, check=args.check,
         )
     if key == ("pr", "checks"):
         # Only the PR record and its checks: no fetch and no Herdr read.

@@ -636,6 +636,19 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
                     self.assertEqual(len(self.run_list_reads()) > start,
                                      read == "rest")
 
+    def test_a_pending_commit_status_counts_as_running(self) -> None:
+        # #236: nothing says that it waits, so no local pass may cover it.
+        for read in self.READS:
+            with self.subTest(read=read):
+                self.read_by(read)
+                self.seed({"check_runs": [],
+                           "statuses": [commit_status("ci/x", "pending")]})
+                for ci in (self.ci(), self.checks()):
+                    self.assertEqual(ci["summary"], "pending")
+                    self.assertEqual(
+                        [(c["waiting_since"], c["running"])
+                         for c in ci["checks"]], [(None, True)])
+
     def test_finished_rows_of_an_unfinished_run_are_pending(self) -> None:
         for read in self.READS:
             with self.subTest(read=read):
@@ -858,6 +871,14 @@ class ForgejoCheckTests(CheckFixtureMixin, unittest.TestCase):
         self.assertEqual(
             [(c["waiting_since"], c["running"]) for c in self.ci()["checks"]],
             [(None, False)])
+
+    def test_an_unknown_description_counts_as_running(self) -> None:
+        self.seed([self.waiting("2026-12-22T10:00:00Z", "Something else")])
+        for ci in (self.ci(), self.checks()):
+            self.assertEqual(ci["summary"], "pending")
+            self.assertEqual(
+                [(c["waiting_since"], c["running"]) for c in ci["checks"]],
+                [(None, True)])
 
     def test_statuses_are_reported_with_their_creator(self) -> None:
         self.seed([

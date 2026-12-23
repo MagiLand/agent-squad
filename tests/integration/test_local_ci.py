@@ -5,11 +5,15 @@ outside the repository, so each test decides what its run does without
 touching the script, which would rule the run out.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 import hashlib
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,7 +32,7 @@ add_src_to_path()
 from agent_squad import local_ci  # noqa: E402
 from agent_squad.forge import make_forge  # noqa: E402
 from agent_squad.initialization import (  # noqa: E402
-    load_initialized_repository,
+    AgentSquadError, load_initialized_repository,
 )
 
 SCRIPT = "scripts/Check"
@@ -395,12 +399,311 @@ class LocalCIContract:
         self.head = f.git("rev-parse", "HEAD", cwd=f.worktree)
         self.seed(self.waiting(WAITED))
 
-    def test_a_wait_counts_from_the_limit_on(self) -> None:
+    @contextmanager
+    def in_process(self) -> Iterator[tuple]:
+        """The repository and the forge, for tests that patch either."""
+        with patch.dict(os.environ, self.f.env, clear=True):
+            repository = load_initialized_repository(self.f.worktree)
+            yield repository, make_forge(repository, "implementer")
+
+    @staticmethod
+    def direct(repository: object, forge: object, **options: bool) -> dict:
+        with local_ci.plain_git() as environment:
+            return local_ci.pr_local_ci(
+                repository, forge, 1, environment, **options)
+
+    def test_a_directory_of_another_origin_is_kept(self) -> None:
+        # REV-1 of PR #239.
         f = self.f
+        elsewhere = f.root / "elsewhere"
+        elsewhere.mkdir()
+
+        def worktree(path: Path) -> Path:
+            f.git("worktree", "add", "--detach", str(path))
+            return path
+
+        def directory() -> Path:
+            self.checkout.mkdir()
+            return self.checkout
+
+        def link() -> Path:
+            self.checkout.symlink_to(elsewhere)
+            return elsewhere
+
+        def killed_run_with_worktree() -> Path:
+            process = self.start()
+            process.kill()
+            process.communicate()
+            (self.out / "go").touch()
+            return worktree(self.checkout / "inner")
+
+        self.scratch.mkdir(parents=True)
+        for name, make in (
+            ("worktree", lambda: worktree(self.checkout)),
+            ("worktree below", lambda: worktree(self.checkout / "inner")),
+            ("worktree in a killed run's checkout", killed_run_with_worktree),
+            ("directory", directory),
+            ("symbolic link", link),
+        ):
+            with self.subTest(name=name):
+                marker = make() / "unsaved"
+                marker.write_text("work\n")
+                registered = f.git("worktree", "list", "--porcelain")
+                before = len(self.writes())
+                self.plan(': > "$OUT/ran"')
+                error = self.local_ci(expected=1)["error"]
+                self.assertIn("cannot make a new checkout: ", error)
+                self.assertIn(str(self.checkout), error)
+                self.assertEqual(marker.read_text(), "work\n")
+                self.assertEqual(
+                    f.git("worktree", "list", "--porcelain"), registered)
+                self.assertFalse((self.out / "ran").exists())
+                self.assertEqual(len(self.writes()), before)
+                # Clear the place for the next case.
+                marker.unlink()
+                if self.checkout.is_symlink():
+                    self.checkout.unlink()
+                else:
+                    shutil.rmtree(self.checkout)
+                f.git("worktree", "prune")
+        # What a run leaves that was killed before it recorded its checkout.
+        self.checkout.mkdir()
+        self.assertEqual(self.local_ci()["result"], "passed")
+        self.assertFalse(self.checkout.exists())
+
+    def test_a_worktree_the_script_put_in_place_is_kept(self) -> None:
+        # REV-1 of PR #239: the same guard holds after the script ran.
+        repo = shlex.quote(str(self.f.repo))
+        self.plan(f'git -C {repo} worktree add -q --detach "$PWD/inner"')
+        result = self.exit_three()
+        self.assertEqual(result["result"], "passed")
+        self.assertIn("holds a worktree", result["checkout_left"])
+        self.assertTrue((self.checkout / "inner/example.py").exists())
+
+    def test_no_program_of_the_change_runs_before_the_script(self) -> None:
+        # REV-2 of PR #239.
+        f = self.f
+        real = shutil.which("git", path=f.env["PATH"])
+        for name in ("tools/git", "git", "hooks/post-checkout"):
+            path = f.worktree / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f'#!/bin/sh\necho {name} >> "$OUT/used"\n'
+                            f'case $0 in *git) exec {real} "$@";; esac\n')
+            path.chmod(0o755)
+        self.amend(".")
+        # An absolute entry that records what each call of Git is given.
+        record = f.root / "record"
+        record.mkdir()
+        (record / "git").write_text(
+            f'#!/bin/sh\n{{ echo "$@"; env | grep -cE "$TOKENS"; }}'
+            f' >> "$OUT/calls"\nexec {real} "$@"\n')
+        (record / "git").chmod(0o755)
+        f.env["TOKENS"] = "^(" + "|".join(TOKENS) + ")="
+        self.plan(f"{real} remote > \"$OUT/remotes\"\n"
+                  'echo "$PATH" > "$OUT/path"')
+        for first in ("tools", "", "./tools", "."):
+            with self.subTest(first=first):
+                search = os.pathsep.join(
+                    (first, str(record), f.env["PATH"]))
+                (self.out / "calls").write_text("")
+                # Called in the worktree, which holds the same programs.
+                with patch.dict(f.env, {
+                    "PATH": search, "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_0": "hooks",
+                }):
+                    result = self.local_ci()
+                self.assertEqual(result["result"], "passed")
+                self.assertFalse((self.out / "used").exists())
+                self.assertEqual((self.out / "remotes").read_text(), "")
+                # The script itself gets the Developer's own search path.
+                self.assertEqual((self.out / "path").read_text().strip(),
+                                 search)
+                lines = (self.out / "calls").read_text().splitlines()
+                setup = [
+                    (call, tokens) for call, tokens
+                    in zip(lines[::2], lines[1::2])
+                    if " clone " in call or " checkout " in call
+                    or " remote remove " in call
+                ]
+                self.assertEqual([tokens for _, tokens in setup],
+                                 ["0", "0", "0"], lines)
+
+    def test_a_search_path_never_means_the_current_directory(self) -> None:
+        for given, expected in (
+            ("", os.defpath), ("tools::.", os.defpath),
+            (f"tools:/a:.:/b{os.pathsep}", "/a:/b"),
+        ):
+            with self.subTest(given=given), patch.dict(
+                os.environ, {**self.f.env, "PATH": given}, clear=True,
+            ):
+                before = dict(os.environ)
+                with local_ci.plain_git() as environment:
+                    self.assertEqual(os.environ["PATH"], expected)
+                    self.assertEqual(environment["PATH"], given)
+                    self.assertNotIn("GIT_GRAFT_FILE", environment)
+                    self.assertEqual(set(TOKENS) & set(environment), set())
+                self.assertEqual(dict(os.environ), before)
+
+    def test_a_local_view_of_history_hides_no_change(self) -> None:
+        # REV-3 of PR #239: the clone holds neither replacements nor grafts.
+        f = self.f
+        for name in (SCRIPT, ".github/workflows/test.yml"):
+            with self.subTest(name=name, view="replacement"):
+                path = f.worktree / name
+                path.write_text(path.read_text() + "# changed\n")
+                self.amend(".")
+                parent = f.git("rev-parse", f"{self.head}^")
+                f.git("replace", self.head, parent)
+                self.assertEqual(
+                    f.git("diff", "--name-only", parent, self.head), "")
+                self.assertIn(name, self.refused("excluded_path"))
+                f.git("replace", "-d", self.head)
+        with self.subTest(view="graft"):
+            changed = self.head
+            (f.worktree / "example.py").write_text("value = 9\n")
+            self.amend(".")
+            f.git("commit", "--allow-empty", "-m", "test: move the base")
+            f.git("push", "origin", "main")
+            tip = f.git("rev-parse", "HEAD")
+            grafts = f.repo / ".git/info/grafts"
+            grafts.parent.mkdir(exist_ok=True)
+            grafts.write_text(f"{tip} {changed}\n")
+            self.assertEqual(f.git("merge-base", tip, self.head), changed)
+            self.assertIn(SCRIPT, self.refused("excluded_path"))
+
+    def test_output_after_the_end_changes_no_log(self) -> None:
+        # REV-4 of PR #239: a process that the script left keeps its output.
+        self.plan('{ while [ ! -e "$OUT/go" ]; do sleep 0.05; done\n'
+                  '  echo late; : > "$OUT/wrote"; } &\n'
+                  "echo in time")
+        result = self.local_ci()
+        self.assertFalse((self.out / "wrote").exists())
+        (self.out / "go").touch()
+        self.wait_for(self.out / "wrote")
+        log = Path(result["log"]["path"])
+        self.assertEqual(log.name.split("-")[2], self.head)
+        self.assertEqual(log.read_text(), "in time\n")
+        self.assertEqual(result["log"]["lines"], 1)
+        self.assertEqual(result["log"]["sha256"],
+                         hashlib.sha256(log.read_bytes()).hexdigest())
+        self.assertIn(result["log"]["sha256"], self.comments()[-1])
+        self.assertEqual(self.logs(), [log])
+
+    def test_an_answer_about_another_pr_starts_and_posts_nothing(
+        self,
+    ) -> None:
+        # REV-6 of PR #239.
+        before = len(self.writes())
+        with self.in_process() as (repository, forge):
+            right = forge.pr(1)
+            wrong = replace(right, number=2)
+            for name, answers, ran in (
+                ("first read", [wrong], False),
+                ("second read", [right, wrong], True),
+            ):
+                with self.subTest(name=name):
+                    self.plan(': > "$OUT/ran"')
+                    with patch.object(
+                        type(forge), "pr", side_effect=answers,
+                    ), self.assertRaisesRegex(
+                        AgentSquadError, "#2 instead of #1",
+                    ):
+                        self.direct(repository, forge)
+                    self.assertEqual((self.out / "ran").exists(), ran)
+        self.assertEqual(len(self.writes()), before)
+        self.assertFalse(self.checkout.exists())
+
+    def test_an_answer_with_another_comment_confirms_nothing(self) -> None:
+        # REV-7 of PR #239.
+        with self.in_process() as (repository, forge):
+            send = forge.comment
+            for name, change in (("author", {"author": "someone"}),
+                                 ("body", {"body": ""})):
+                with self.subTest(name=name):
+                    before = len(self.writes())
+                    logs = len(self.logs())
+                    with patch.object(
+                        type(forge), "comment",
+                        side_effect=lambda *a: replace(send(*a), **change),
+                    ), self.assertRaisesRegex(
+                        AgentSquadError, "comment may exist.*mismatch",
+                    ):
+                        self.direct(repository, forge)
+                    self.assertEqual(len(self.writes()), before + 1)
+                    self.assertEqual(len(self.logs()), logs + 1)
+
+    def test_every_failure_to_remove_the_checkout_is_reported(self) -> None:
+        # REV-8 and REV-9 of PR #239, whatever the process may write.
+        for error in (RecursionError("maximum recursion depth exceeded"),
+                      PermissionError(13, "Permission denied")):
+            with self.subTest(error=type(error).__name__), \
+                    self.in_process() as (repository, forge):
+                before = len(self.writes())
+                with patch("agent_squad.local_ci.shutil.rmtree",
+                           side_effect=error):
+                    result = self.direct(repository, forge)
+                    self.assertEqual(result["exit_code"], 3)
+                    self.assertIn(str(error), result["checkout_left"])
+                    self.assertEqual(len(self.writes()), before + 1)
+                    with self.assertRaisesRegex(
+                        AgentSquadError, "cannot make a new checkout",
+                    ):
+                        self.direct(repository, forge)
+                    self.assertEqual(len(self.writes()), before + 1)
+                self.assertEqual(
+                    self.direct(repository, forge)["result"],
+                    "passed")
+
+    def test_a_failure_around_the_run_posts_nothing(self) -> None:
+        # REV-9 of PR #239.
+        before = len(self.writes())
+        with self.in_process() as (repository, forge):
+            self.plan(': > "$OUT/ran"')
+            with patch(
+                "agent_squad.local_ci.clone",
+                side_effect=AgentSquadError("cannot make a checkout"),
+            ), self.assertRaisesRegex(AgentSquadError, "nothing was posted"):
+                self.direct(repository, forge)
+            self.assertFalse((self.out / "ran").exists())
+            self.assertFalse(self.checkout.exists())
+            self.assertEqual(self.logs(), [])
+            self.plan("echo done")
+            with patch.object(
+                type(forge), "pr",
+                side_effect=[forge.pr(1), AgentSquadError("no answer")],
+            ), self.assertRaisesRegex(
+                AgentSquadError, "could not be read again.*no answer",
+            ):
+                self.direct(repository, forge)
+        [log] = self.logs()
+        self.assertEqual(log.read_text(), "done\n")
+        self.assertFalse(self.checkout.exists())
+        self.assertEqual(len(self.writes()), before)
+
+    def test_a_name_that_differs_in_case_only_rules_a_run_out(self) -> None:
+        # REV-9 of PR #239. The index can hold both names on any system.
+        f = self.f
+        alias = "scripts/check"
+        blob = f.git("rev-parse", f"HEAD:{SCRIPT}", cwd=f.worktree)
+
+        def commit(*change: str) -> None:
+            f.git("update-index", *change, cwd=f.worktree)
+            f.git("commit", "-m", "test: change the index", cwd=f.worktree)
+            self.amend_empty()
+
+        commit("--add", "--cacheinfo", f"100755,{blob},{alias}")
+        self.assertIn(alias, self.refused("excluded_path"))
+        # Renamed away: the base holds the alias, the head another name.
+        f.git("push", "origin", "HEAD:main", cwd=f.worktree)
+        self.assertEqual(self.kinds(), [])
+        f.git("update-index", "--force-remove", alias, cwd=f.worktree)
+        commit("--add", "--cacheinfo", f"100755,{blob},moved")
+        self.assertIn(alias, self.refused("excluded_path"))
+
+    def test_a_wait_counts_from_the_limit_on(self) -> None:
         since = local_ci.instant(WAITED)
-        with patch.dict(os.environ, f.env, clear=True):
-            repository = load_initialized_repository(f.repo)
-            forge = make_forge(repository, "implementer")
+        with self.in_process() as (repository, forge):
             for seconds, expected in (
                 (0, "the longest wait is 0 s"),
                 (299.5, "the longest wait is 4 min 59 s"),
@@ -410,8 +713,7 @@ class LocalCIContract:
                     "agent_squad.local_ci.time",
                     FakeClock(wall=since + seconds),
                 ):
-                    result = local_ci.pr_local_ci(
-                        repository, forge, 1, check=True)
+                    result = self.direct(repository, forge, check=True)
                     self.assertEqual(result["eligible"], expected is None)
                     if expected is not None:
                         [reason] = result["reasons"]
@@ -487,8 +789,7 @@ class LocalCIContract:
         self.plan(': > "$OUT/ran"')
         before = len(self.writes())
         error = self.local_ci(expected=1)["error"]
-        self.assertIn("cannot remove the checkout that an earlier run left",
-                      error)
+        self.assertIn("cannot make a new checkout: ", error)
         self.assertFalse((self.out / "ran").exists())
         self.assertEqual(len(self.writes()), before)
         locked.chmod(0o700)
@@ -570,9 +871,11 @@ class LocalCIContract:
                 "GIT_WORK_TREE": str(f.repo),
                 "GIT_INDEX_FILE": str(f.repo / ".git/index"),
             }):
-                local_ci.clone(repository, self.head, self.checkout)
-                run = local_ci.run_script(
-                    SCRIPT, self.checkout, self.scratch, self.head)
+                with local_ci.plain_git() as environment:
+                    local_ci.clone(repository.primary, self.head,
+                                   self.checkout, environment)
+                    run = local_ci.run_script(
+                        SCRIPT, self.checkout, self.head, environment)
         self.assertEqual(run.status, 0, run.log.read_text())
         self.assertEqual((self.out / "top").read_text().strip(),
                          str(self.checkout.resolve()))

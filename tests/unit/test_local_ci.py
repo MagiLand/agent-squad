@@ -101,15 +101,25 @@ class ExcludedFilesTests(unittest.TestCase):
         head = self.repo.commit({
             "good": (EXECUTABLE, "x\n"), "plain": "x\n",
             "link": (LINK, "good"), "dir/inner": (EXECUTABLE, "x\n"),
+            # REV-5 of PR #239: a name is no pattern and keeps its bytes.
+            ":check": (EXECUTABLE, "x\n"),
+            ":(glob)check": (EXECUTABLE, "x\n"),
+            "return\r\nname": (EXECUTABLE, "x\n"),
         })
         for name, expected in (
             ("good", True), ("dir/inner", True), ("plain", False),
             ("link", False), ("dir", False), ("dir/", False),
             ("dir//inner", False), ("Good", False), ("none", False),
+            (":check", True), (":(glob)check", True),
+            ("return\r\nname", True), ("return\nname", False),
+            ("goo?", False), (":(icase)GOOD", False),
         ):
-            with self.subTest(name=name):
-                self.assertEqual(
-                    is_executable(self.repo.root, head, name), expected)
+            for variables in ({}, {"GIT_ICASE_PATHSPECS": "1"},
+                              {"GIT_GLOB_PATHSPECS": "1"}):
+                with self.subTest(name=name, variables=variables), \
+                        patch.dict(os.environ, variables):
+                    self.assertEqual(
+                        is_executable(self.repo.root, head, name), expected)
         with self.assertRaises(AgentSquadError):
             is_executable(self.repo.root, HEAD, "good")
 

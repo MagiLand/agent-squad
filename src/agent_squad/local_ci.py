@@ -8,6 +8,8 @@ is the pull request's code, run with the Developer's access (spec §4.4).
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
@@ -18,19 +20,24 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
 import unicodedata
 
-from .anchors import BUILTIN_MAGIC, PATH_GROUPS, group_pathspecs, path_diff
+from .anchors import (
+    BUILTIN_MAGIC, PATH_GROUPS, group_pathspecs, path_diff,
+    pathspec_environment,
+)
 from .commands import (
     FAILED_LOG_LINES, log_excerpt, read_checks, review_base, workflow_paths,
 )
 from .conventions import render_line
 from .forge import Check, Forge, PullRequest, visible
 from .initialization import (
-    AgentSquadError, GateError, LocalCIConfiguration, Repository, run_git,
+    AgentSquadError, GateError, LocalCIConfiguration, Repository,
+    list_worktrees,
 )
 from .merging import owned_implementation
 
@@ -54,6 +61,44 @@ REPOSITORY_VARIABLES = (
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE", "GIT_PREFIX",
 )
+# What ``plain_git`` sets.
+PLAIN_GIT = ("PATH", "GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE")
+# Git runs no hook and no monitor while the clone is made: a user's setting
+# may name either by a path that leads into the checkout.
+CLONE_OPTIONS = (
+    "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+)
+
+
+@contextmanager
+def plain_git() -> Iterator[dict[str, str]]:
+    """Let this command's own Git calls read the commits the clone will hold.
+
+    It covers the whole command, and gives the environment for the script:
+    the Developer's own, less the tokens.
+
+    A replacement ref or a graft of the Developer's repository shows Git
+    another commit than the one an ID names, and the clone has neither: a
+    change to the script could be hidden from the refusals and still run. A
+    relative PATH entry leads into whatever directory Git runs in, so into a
+    program of the change.
+    """
+    before = dict(os.environ)
+    script = script_environment()
+    os.environ.update({
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        # A path that cannot exist: Git comments on a file that does.
+        "GIT_GRAFT_FILE": f"{os.devnull}/none",
+        # An empty value would mean the current directory.
+        "PATH": os.pathsep.join(
+            entry for entry in os.get_exec_path() if os.path.isabs(entry)
+        ) or os.defpath,
+    })
+    try:
+        yield script
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
 
 
 @dataclass(frozen=True)
@@ -84,13 +129,15 @@ class Run:
 
 
 def pr_local_ci(
-    repository: Repository, forge: Forge, number: int, *, check: bool = False,
+    repository: Repository, forge: Forge, number: int,
+    environment: dict[str, str], *, check: bool = False,
 ) -> dict:
     """Run the configured script at the PR's head and post its result.
 
     With ``check`` nothing runs and the reasons against a run are reported.
+    The caller is in ``plain_git``, which gives the script's ``environment``.
     """
-    pr = forge.pr(number)
+    pr = read_pr(forge, number)
     scratch = Path(workflow_paths(repository, pr=number)["scratch"])
     reasons = refusals(repository, forge, pr, scratch)
     if check:
@@ -111,9 +158,24 @@ def pr_local_ci(
     if lock is None:
         raise GateError(refusal_text([already_running(number)]))
     try:
-        return run_locked(repository, forge, pr, config, scratch)
+        return run_locked(
+            forge, pr, config, repository.configuration.implementer
+            .forge_account, Checkout(
+                scratch / CHECKOUT_NAME, repository.primary, lock),
+            environment,
+        )
     finally:
         os.close(lock)
+
+
+def read_pr(forge: Forge, number: int) -> PullRequest:
+    pr = forge.pr(number)
+    if pr.number != number:
+        raise AgentSquadError(
+            f"the forge answered with pull request #{pr.number} instead of"
+            f" #{number}"
+        )
+    return pr
 
 
 def refusals(
@@ -205,11 +267,23 @@ def folded(path: str) -> str:
 
 
 def is_executable(root: Path, head: str, script: str) -> bool:
-    result = run_git(root, "ls-tree", "-z", "--full-tree", head, "--", script)
+    # The name is no pattern, and its bytes are compared as Git has them.
+    try:
+        result = subprocess.run(
+            ["git", "--literal-pathspecs", "ls-tree", "-z", "--full-tree",
+             head, "--", script],
+            cwd=root, shell=False, capture_output=True, timeout=45,
+            env=pathspec_environment(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AgentSquadError(f"git ls-tree failed: {error}") from None
     if result.returncode:
-        raise AgentSquadError(result.stderr.strip())
-    entry, _, name = result.stdout.removesuffix("\0").partition("\t")
-    return name == script and entry.startswith("100755 blob ")
+        raise AgentSquadError(
+            result.stderr.decode("utf-8", "replace").strip()
+            or f"git ls-tree exited {result.returncode}"
+        )
+    entry, _, name = result.stdout.removesuffix(b"\0").partition(b"\t")
+    return name == os.fsencode(script) and entry.startswith(b"100755 blob ")
 
 
 def check_reasons(
@@ -315,31 +389,89 @@ def take_lock(scratch: Path) -> int | None:
     return descriptor
 
 
+@dataclass(frozen=True)
+class Checkout:
+    """The directory a run works in, which only a run may delete.
+
+    ``lock`` is the held lock's descriptor. Its file records which directory
+    a run made, so that anything else at this path is told from what a
+    killed run left.
+    """
+
+    path: Path
+    primary: Path
+    lock: int
+
+    def make(self) -> None:
+        try:
+            self.path.mkdir()
+            os.ftruncate(self.lock, 0)
+            os.pwrite(self.lock, self.identity().encode("ascii"), 0)
+        except OSError as error:
+            raise AgentSquadError(
+                f"cannot make a checkout at {self.path}: {error}"
+            ) from None
+
+    def identity(self) -> str:
+        return f"{os.lstat(self.path).st_ino}\n"
+
+    def remove(self) -> str | None:
+        """Remove the directory if there is one; the reason when it stays."""
+        try:
+            try:
+                found = os.lstat(self.path)
+            except FileNotFoundError:
+                return None
+            if not (
+                stat.S_ISDIR(found.st_mode)
+                and os.pread(self.lock, 64, 0) == self.identity().encode()
+            ):
+                try:
+                    # A run killed before it could record its directory
+                    # leaves an empty one; this removes no other.
+                    self.path.rmdir()
+                except OSError:
+                    return (f"{self.path} was not made by this command, so"
+                            " it was not removed")
+                return None
+            inside = [
+                str(w.root) for w in list_worktrees(self.primary)
+                if w.root.is_relative_to(self.path.resolve())
+            ]
+            if inside:
+                return (f"the checkout {self.path} was not removed, because"
+                        f" it holds a worktree: {', '.join(inside)}")
+            shutil.rmtree(self.path)
+            os.ftruncate(self.lock, 0)
+        # A very deep tree exhausts the recursion of ``rmtree``.
+        except (AgentSquadError, OSError, RecursionError) as error:
+            return f"the checkout {self.path} could not be removed: {error}"
+        return None
+
+
 def run_locked(
-    repository: Repository, forge: Forge, pr: PullRequest,
-    config: LocalCIConfiguration, scratch: Path,
+    forge: Forge, pr: PullRequest, config: LocalCIConfiguration,
+    account: str, checkout: Checkout, environment: dict[str, str],
 ) -> dict:
     """Run the script in a new checkout and post its result; the caller
     holds the lock."""
-    checkout = scratch / CHECKOUT_NAME
-    problem = remove_checkout(checkout)
+    problem = checkout.remove()
     if problem is not None:
-        raise AgentSquadError(
-            f"cannot remove the checkout that an earlier run left: {problem}"
-        )
+        raise AgentSquadError(f"cannot make a new checkout: {problem}")
     try:
-        clone(repository, pr.head, checkout)
-        run = run_script(config.script, checkout, scratch, pr.head)
+        checkout.make()
+        clone(checkout.primary, pr.head, checkout.path, environment)
+        run = run_script(config.script, checkout.path, pr.head, environment)
     except AgentSquadError as error:
-        problem = remove_checkout(checkout)
+        problem = checkout.remove()
         raise AgentSquadError(
             f"{error}; nothing was posted"
             + (f"; {problem}" if problem is not None else "")
         ) from None
     except BaseException:
-        remove_checkout(checkout)
+        checkout.remove()
         raise
-    problem = remove_checkout(checkout)
+    problem = checkout.remove()
     result = "passed" if run.status == 0 else "failed"
     log = read_log(run.log)
     system = system_text()
@@ -347,7 +479,7 @@ def run_locked(
         f"; {problem}" if problem is not None else ""
     )
     try:
-        current = forge.pr(pr.number)
+        current = read_pr(forge, pr.number)
     except AgentSquadError as error:
         raise AgentSquadError(
             f"nothing was posted, because pull request #{pr.number} could not"
@@ -366,6 +498,9 @@ def run_locked(
     body = comment_body(pr.head, result, config.script, system, run, log)
     try:
         comment = forge.comment(pr.number, body)
+        if (comment.author.casefold() != account.casefold()
+                or comment.body != body):
+            raise AgentSquadError(f"comment {comment.id} response mismatch")
     except AgentSquadError as error:
         raise AgentSquadError(
             "the forge did not confirm the comment with the result, so the"
@@ -389,7 +524,16 @@ def run_locked(
     }
 
 
-def clone(repository: Repository, head: str, checkout: Path) -> None:
+def script_environment() -> dict[str, str]:
+    return {
+        key: value for key, value in os.environ.items()
+        if key not in TOKEN_VARIABLES + REPOSITORY_VARIABLES
+    }
+
+
+def clone(
+    primary: Path, head: str, checkout: Path, environment: dict[str, str],
+) -> None:
     """Make a repository of its own at ``checkout``, detached at ``head``.
 
     A linked worktree would share the Developer's branches, and the cleanup
@@ -397,21 +541,21 @@ def clone(repository: Repository, head: str, checkout: Path) -> None:
     clone's remote is removed for the same reason: it is the Developer's
     repository, which a push would reach.
     """
+    # As ``plain_git`` sets them: two of these calls run in the checkout.
     environment = {
-        key: value for key, value in os.environ.items()
-        if key not in REPOSITORY_VARIABLES
+        **environment, **{name: os.environ[name] for name in PLAIN_GIT},
     }
     for root, arguments in (
-        (repository.primary, (
+        (primary, (
             "clone", "--quiet", "--no-checkout", "--origin", "origin", "--",
-            str(repository.primary), str(checkout),
+            str(primary), str(checkout),
         )),
         (checkout, ("checkout", "--quiet", "--detach", head)),
         (checkout, ("remote", "remove", "origin")),
     ):
         try:
             result = subprocess.run(
-                ["git", *arguments], cwd=root, shell=False,
+                ["git", *CLONE_OPTIONS, *arguments], cwd=root, shell=False,
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=CLONE_TIMEOUT,
                 env=environment,
@@ -428,30 +572,16 @@ def clone(repository: Repository, head: str, checkout: Path) -> None:
             )
 
 
-def remove_checkout(checkout: Path) -> str | None:
-    """Remove the checkout if there is one; the reason when it stays."""
-    try:
-        if checkout.is_symlink():
-            checkout.unlink()
-        elif checkout.exists():
-            shutil.rmtree(checkout)
-    except OSError as error:
-        return f"the checkout {checkout} could not be removed: {error}"
-    return None
-
-
-def run_script(script: str, checkout: Path, scratch: Path, head: str) -> Run:
-    """Run the script, with no time limit, and keep its output in a new log
-    file. An interrupt ends the script as well."""
-    environment = {
-        key: value for key, value in os.environ.items()
-        if key not in TOKEN_VARIABLES + REPOSITORY_VARIABLES
-    }
-    descriptor, name = tempfile.mkstemp(
-        prefix=f"local-ci-{head[:7]}-", suffix=".log", dir=scratch,
-    )
-    started = utc_now()
-    with open(descriptor, "wb") as output:
+def run_script(
+    script: str, checkout: Path, head: str, environment: dict[str, str],
+) -> Run:
+    """Run the script, with no time limit, and keep in a new log file what
+    it had printed when it ended. An interrupt ends the script as well."""
+    scratch = checkout.parent
+    # A process that the script leaves running still holds this file, and
+    # may write to it at any time. It never holds the log.
+    with tempfile.TemporaryFile(dir=scratch) as output:
+        started = utc_now()
         try:
             status = subprocess.run(
                 # Relative to the checkout, so that the name the script knows
@@ -461,12 +591,35 @@ def run_script(script: str, checkout: Path, scratch: Path, head: str) -> Run:
                 stderr=subprocess.STDOUT, env=environment,
             ).returncode
         except OSError as error:
-            os.unlink(name)
             raise AgentSquadError(
                 f"{shown(script)} could not be started:"
                 f" {error.strerror or error}"
             ) from None
-    return Run(status, started, utc_now(), Path(name))
+        ended = utc_now()
+        try:
+            log = keep_output(output.fileno(), scratch, head)
+        except OSError as error:
+            raise AgentSquadError(
+                f"the script's output could not be kept: {error}"
+            ) from None
+    return Run(status, started, ended, log)
+
+
+def keep_output(output: int, scratch: Path, head: str) -> Path:
+    """Copy what the file holds now, and nothing written later."""
+    size = os.fstat(output).st_size
+    descriptor, name = tempfile.mkstemp(
+        prefix=f"local-ci-{head}-", suffix=".log", dir=scratch,
+    )
+    offset = 0
+    with open(descriptor, "wb") as log:
+        while offset < size:
+            part = os.pread(output, min(size - offset, 1 << 20), offset)
+            if not part:
+                break
+            log.write(part)
+            offset += len(part)
+    return Path(name)
 
 
 def utc_now() -> str:
