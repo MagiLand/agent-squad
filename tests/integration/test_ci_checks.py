@@ -241,6 +241,23 @@ class CheckFixtureMixin:
                 self.assertEqual({self.account_of(c) for c in reads},
                                  {account})
 
+    def test_a_check_reports_since_when_it_waits_for_a_runner(self) -> None:
+        # #236: a rerun gives the check a new time, so the wait starts again.
+        first, second = "2026-12-22T10:00:00Z", "2026-12-22T11:00:00Z"
+        for name, rows, expected in (
+            ("waiting", [self.waiting(first)], (first, False)),
+            ("rerun", [self.waiting(first), self.waiting(second)],
+             (second, False)),
+            ("running", [self.running(first)], (None, True)),
+        ):
+            with self.subTest(name=name):
+                self.seed(self.listed(rows))
+                for ci in (self.ci(), self.checks()):
+                    self.assertEqual(ci["summary"], "pending")
+                    self.assertEqual(
+                        [(c["waiting_since"], c["running"])
+                         for c in ci["checks"]], [expected])
+
     def test_wait_returns_once_pending_checks_finish(self) -> None:
         self.sequence(self.pending(), self.passing())
         result = self.checks("--wait", "5")
@@ -426,6 +443,20 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
         return {"check_runs": [check_run("test")]}
 
     @staticmethod
+    def listed(rows: list) -> dict:
+        return {"check_runs": rows}
+
+    @staticmethod
+    def waiting(since: str) -> dict:
+        return {**check_run("test", None, status="queued"),
+                "started_at": since}
+
+    @staticmethod
+    def running(since: str) -> dict:
+        return {**check_run("test", None, status="in_progress"),
+                "started_at": since}
+
+    @staticmethod
     def pending() -> dict:
         return {"check_runs": [check_run("test", None,
                                          status="in_progress")]}
@@ -495,6 +526,7 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
                 "result": "passed", "source": "ci-bot",
                 "url": "https://ci.example/ci/legacy",
                 "started_at": None, "completed_at": None,
+                "waiting_since": None, "running": False,
             },
             {
                 "name": "lint", "event": "pull_request",
@@ -503,6 +535,7 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
                 "url": "https://github.example/runs/lint",
                 "started_at": "2026-11-09T10:00:00Z",
                 "completed_at": "2026-11-09T10:05:00Z",
+                "waiting_since": None, "running": False,
             },
             {
                 "name": "test", "event": "pull_request",
@@ -511,6 +544,7 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
                 "url": "https://github.example/runs/test",
                 "started_at": "2026-11-09T10:00:00Z",
                 "completed_at": "2026-11-09T10:05:00Z",
+                "waiting_since": None, "running": False,
             },
         ])
 
@@ -748,6 +782,19 @@ class ForgejoCheckTests(CheckFixtureMixin, unittest.TestCase):
         return [forgejo_status("Tests / unit (pull_request)", "success")]
 
     @staticmethod
+    def listed(rows: list) -> list:
+        return rows
+
+    @staticmethod
+    def waiting(since: str, description: str = "Waiting to run") -> dict:
+        return {**forgejo_status("Tests / unit (pull_request)", "pending"),
+                "description": description, "created_at": since}
+
+    @classmethod
+    def running(cls, since: str) -> dict:
+        return cls.waiting(since, "Has started running")
+
+    @staticmethod
     def pending() -> list:
         return [forgejo_status("Tests / unit (pull_request)", "pending")]
 
@@ -786,6 +833,13 @@ class ForgejoCheckTests(CheckFixtureMixin, unittest.TestCase):
         )
         self.assertEqual({c["event"] for c in result["checks"]}, {None})
 
+    def test_a_blocked_job_neither_waits_for_a_runner_nor_runs(self) -> None:
+        self.seed([self.waiting("2026-12-22T10:00:00Z",
+                                "Blocked by required conditions")])
+        self.assertEqual(
+            [(c["waiting_since"], c["running"]) for c in self.ci()["checks"]],
+            [(None, False)])
+
     def test_statuses_are_reported_with_their_creator(self) -> None:
         self.seed([
             forgejo_status("Tests / unit (push)", "success"),
@@ -800,6 +854,7 @@ class ForgejoCheckTests(CheckFixtureMixin, unittest.TestCase):
                 "result": result, "source": source,
                 "url": f"/MagiLand/trial/actions/runs/1/jobs/{name}",
                 "started_at": None, "completed_at": None,
+                "waiting_since": None, "running": False,
             }
             for name, state, result, source in (
                 ("Tests / unit (pull_request)", "skipped", "skipped", None),

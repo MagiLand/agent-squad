@@ -69,6 +69,42 @@ class GitHubClassificationTests(unittest.TestCase):
                 self.assertEqual(check.result, expected)
                 self.assertEqual(check.state, state)
 
+    def test_a_check_says_whether_it_waits_for_a_runner(self) -> None:
+        started = "2026-12-22T10:00:00Z"
+        for status, conclusion, waiting, running in (
+            ("queued", None, started, False),
+            ("in_progress", None, None, True),
+            ("waiting", None, None, False),
+            ("requested", None, None, False),
+            ("pending", None, None, False),
+            ("unnamed_status", None, None, False),
+            ("completed", "success", None, False),
+            ("completed", "failure", None, False),
+        ):
+            with self.subTest(status=status, conclusion=conclusion):
+                run = {
+                    "name": "test", "status": status,
+                    "conclusion": conclusion, "started_at": started,
+                }
+                record = parse_check_run(run, {}).record()
+                self.assertEqual(
+                    (record["waiting_since"], record["running"]),
+                    (waiting, running))
+                record = parse_check_run(
+                    {**run, "started_at": None}, {}).record()
+                self.assertEqual(
+                    (record["waiting_since"], record["running"]),
+                    (None, running))
+        for state in ("success", "pending", "failure", "error", "unnamed"):
+            with self.subTest(state=state):
+                record = parse_commit_status({
+                    "context": "ci", "state": state, "creator": None,
+                    "description": "Waiting to run", "created_at": started,
+                }).record()
+                self.assertEqual(
+                    (record["waiting_since"], record["running"]),
+                    (None, state == "pending"))
+
     def test_only_a_check_run_is_marked_as_one(self) -> None:
         # #176: a status may carry any creator login, the Actions app's
         # slug included; only the mark says the URL names a job. Both
@@ -99,7 +135,7 @@ class GitHubClassificationTests(unittest.TestCase):
         self.assertNotIn("check_run", run.record())
         self.assertEqual(set(run.record()), {
             "name", "event", "state", "result", "source", "url",
-            "started_at", "completed_at",
+            "started_at", "completed_at", "waiting_since", "running",
         })
 
     def test_check_run_fields_come_from_the_run_and_its_workflow_run(
@@ -149,6 +185,40 @@ class ForgejoClassificationTests(unittest.TestCase):
                     (check.event, check.source, check.url),
                     (None, None, None),
                 )
+
+    def test_a_status_says_whether_it_waits_for_a_runner(self) -> None:
+        def fields(**values: object) -> tuple:
+            record = parse_status({
+                "context": "Tests / unit (push)", "status": "pending",
+                "creator": None, "target_url": "",
+                "created_at": "2026-12-22T10:00:00+08:00", **values,
+            }).record()
+            return record["waiting_since"], record["running"]
+
+        created = "2026-12-22T10:00:00+08:00"
+        for description, expected in (
+            ("Waiting to run", (created, False)),
+            ("Blocked by required conditions", (None, False)),
+            ("Has started running", (None, True)),
+            ("waiting to run", (None, True)),
+            ("A later version's text", (None, True)),
+            ("", (None, True)), (None, (None, True)),
+        ):
+            with self.subTest(description=description):
+                self.assertEqual(fields(description=description), expected)
+        # Only a pending check waits or runs.
+        for state in ("success", "skipped", "failure", "error", "warning"):
+            with self.subTest(state=state):
+                self.assertEqual(
+                    fields(status=state, description="Waiting to run"),
+                    (None, False))
+        # A time that cannot be used starts no wait and fails no read.
+        for value in (None, "", 7, "yesterday", "2026-12-22T10:00:00",
+                      "2026-13-22T10:00:00Z"):
+            with self.subTest(created_at=value):
+                self.assertEqual(
+                    fields(description="Waiting to run", created_at=value),
+                    (None, False))
 
 
 class SummaryTests(unittest.TestCase):
@@ -742,6 +812,7 @@ class RecordTests(unittest.TestCase):
                 "name": "test", "event": "push", "state": "failed",
                 "result": "failed", "source": None, "url": "https://ci/1",
                 "started_at": None, "completed_at": None,
+                "waiting_since": None, "running": False,
             }],
             "unfinished_runs": [{"id": 7, "status": "queued"}],
         })

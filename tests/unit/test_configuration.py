@@ -141,6 +141,60 @@ class ConfigurationTests(unittest.TestCase):
                 ):
                     Configuration.from_dict({**base, "review_start": value})
 
+    def test_optional_local_ci_round_trip_and_validation(self) -> None:
+        # Absent stays absent, in the object as well (#236).
+        base = config().to_dict()
+        self.assertNotIn("local_ci", base)
+        self.assertIsNone(Configuration.from_dict(base).local_ci)
+        good = {"wait_minutes": 5, "script": "scripts/ci-local"}
+        for value in (good, {**good, "wait_minutes": 1, "script": "a..b/c"},
+                      {**good, "excluded_paths": []},
+                      {**good, "excluded_paths": ["Dockerfile", "ci/**"]}):
+            with self.subTest(value=value):
+                data = {**base, "local_ci": value}
+                loaded = Configuration.from_dict(data)
+                self.assertEqual(loaded.local_ci.script, value["script"])
+                self.assertEqual(loaded.local_ci.wait_minutes,
+                                 value["wait_minutes"])
+                self.assertEqual(loaded.to_dict(), data)
+        script = "^local_ci.script must be a path from the top"
+        paths = r"^local_ci.excluded_paths"
+        for value, message in (
+            (None, "^local_ci must be a JSON object$"),
+            ([], "^local_ci must be a JSON object$"),
+            ("scripts/ci", "^local_ci must be a JSON object$"),
+            ({"script": "ci"}, "local_ci is missing .*: wait_minutes$"),
+            ({"wait_minutes": 5}, "local_ci is missing .*: script$"),
+            ({**good, "minutes": 5}, "local_ci has unknown field: minutes$"),
+            ({**good, "wait_minutes": 0},
+             "^local_ci.wait_minutes must be at least 1$"),
+            ({**good, "wait_minutes": -5},
+             "^local_ci.wait_minutes must be at least 1$"),
+            ({**good, "wait_minutes": True}, "^local_ci.wait_minutes must"),
+            ({**good, "wait_minutes": "5"}, "^local_ci.wait_minutes must"),
+            ({**good, "wait_minutes": 5.0}, "^local_ci.wait_minutes must"),
+            ({**good, "wait_minutes": None}, "^local_ci.wait_minutes must"),
+            ({**good, "script": ""}, "^local_ci.script must be a non-empty"),
+            ({**good, "script": None}, "^local_ci.script must be a non-empt"),
+            ({**good, "script": ["ci"]}, "^local_ci.script must be a non-e"),
+            ({**good, "script": "a\x00b"}, "^local_ci.script must not cont"),
+            ({**good, "script": "/bin/sh"}, script),
+            ({**good, "script": "./ci"}, script),
+            ({**good, "script": "../ci"}, script),
+            ({**good, "script": "a/../ci"}, script),
+            ({**good, "script": "a/.."}, script),
+            ({**good, "excluded_paths": None}, paths + " must be an array"),
+            ({**good, "excluded_paths": "ci"}, paths + " must be an array"),
+            ({**good, "excluded_paths": [""]}, paths + r"\[0\] must be a non"),
+            ({**good, "excluded_paths": ["a", "/b"]},
+             paths + r"\[1\] must not begin"),
+            ({**good, "excluded_paths": ["./b"]},
+             paths + r"\[0\] must not begin"),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ConfigurationError, message):
+                    Configuration.from_dict({**base, "local_ci": value})
+
     def test_unknown_fields_wrong_types_and_limits(self) -> None:
         mutations = [
             ("schema_version", True),
