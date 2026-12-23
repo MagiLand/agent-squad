@@ -322,7 +322,8 @@ head is an ancestor of `head`, this pass is a closing pass:
   finding.
 - The CI rules below, the verdict rules (section 7), the budget stop
   (section 8), and the early-stop rules (section 9) are unchanged. A failed
-  check still prevents approval.
+  check still prevents approval, except one that the rules for an early start
+  below exempt.
 - The summary says that the pass was a closing pass, names the previous
   reviewed head, and lists each deferred finding.
 
@@ -382,7 +383,7 @@ in Evidence. `unfinished_runs` in `ci` lists each Actions workflow run at
 that head that has not completed, with its `id` and `status`. Such a run
 may still add checks, so while the list is not empty `summary` is `pending`
 unless a check failed; list those runs in Evidence too. On Forgejo the list
-is always empty. Then:
+is always empty. Then, with the changes below for an early start:
 
 - A `failed` check prevents approval. Raise a blocking finding naming the
   check, unless another blocking finding already covers its cause. To name
@@ -410,6 +411,40 @@ is always empty. Then:
   duration, or an earlier run, through a finding; it is blocking when an
   acceptance criterion depends on it. The Implementer answers such a finding
   with `evidence` (section 4).
+
+An early start is a review that may begin while the head's checks are still
+pending. This review is an early start in exactly these two cases:
+
+- `review_start` in `status --json` is `checks_not_failed`;
+- a general decision on the PR (`general_decisions` in `status --json`) that is
+  newer than the latest tagged review records the Developer's permission to
+  start the review of this `head` before its checks finish, and names the full
+  head SHA.
+
+In an early start the CI rules above change in three points, and otherwise
+stay as they are, also for a summary of `none` or `unavailable`:
+
+- **Pending.** Once the review is otherwise ready, read the checks again with
+  `agent-squad pr checks --pr <N> --json`, without waiting. A check that is
+  still pending, or a run still in `unfinished_runs`, is no finding, whatever
+  asks for its result: an acceptance criterion, repository guidance, or the
+  rule above on evidence the Implementer can supply.
+- **Failed.** A failed check is exempted, so that it is no finding and does not
+  prevent approval, when the end of its job's log, or the forge's own record of
+  the job, shows that the change did not cause the failure. Examples: no runner
+  took the job, so it never started; its runner stopped or was killed while the
+  job ran; the job reached a time limit on a slow machine; a download or another
+  network step failed. Every other failed check prevents approval as above: one
+  that the change caused, an unclear one, and one that a person cancelled or may
+  have cancelled, which the Implementer may not rerun. This evidence does not
+  decide that a check failed: that comes from `ci`, which is loop state. It
+  tells you which of these rules applies.
+- **A test you cannot run.** It may rest on a pending or exempted check only
+  after you read the workflow definition at `head` and confirm that the job
+  runs that test. Judge a test that no check runs as above.
+
+Name every pending and exempted check in the `Required before merge:` line of
+Evidence (section 7).
 
 ## 6. Severity and follow-up policy
 
@@ -532,7 +567,8 @@ directory. A section file holds that section's text only, without a heading.
 thread verified in this pass with its verification, or says `none`. Supply
 `--merge-hold` only when section 6 requires a hold. Supply `--standards`,
 `--spec`, and `--evidence` with the two axes and, in Evidence, the commands you
-ran and the reader lines below; the CLI writes `none` for an omitted one. The
+ran, the reader lines below, and in an early start the line
+`Required before merge:` below; the CLI writes `none` for an omitted one. The
 CLI writes the REVIEW header, every heading in the required order, and the
 Findings list from the threads. For `needs_human`, the summary must name the
 Developer decision required.
@@ -572,6 +608,13 @@ reader's report, each entry that says something is missing or wrong is one
 item, and the reader's `Items:` line does not set the count. Nothing in the CLI
 reads these lines.
 
+In an early start (section 5), Evidence also holds one line that begins
+`Required before merge:`. It names each check that is pending or exempted, what
+asks for its result (the criterion or the guidance, when one does), and, for an
+exempted failure, what shows that the change did not cause it. When there is no
+such check, the line says `none`. An approving review with such a check says in
+its summary that the checks named in Evidence must pass before the merge.
+
 Each threads-array entry contains `severity` (`blocking` or `optional`),
 `category` (`correctness`, `regression`, `tests`, `security`, `maintainability`,
 `spec`, or `docs`), `title`, `path`, `line`, optional `start_line`, optional
@@ -595,7 +638,8 @@ files; these notes are recovery aids, never review authority. Run
 --verified-dispositions <file> [--merge-hold <file>] --standards <file>
 --spec <file> --evidence <file> --threads <threads-file>`. Approval requires
 no new blocking finding, all previous blocking findings settled, and no
-`failed` check at `head` (section 5). Changes
+`failed` check at `head` (section 5), except one that section 5 exempts in an
+early start. Changes
 requested requires a blocking finding or a NOT FIXED verification from this
 pass.
 

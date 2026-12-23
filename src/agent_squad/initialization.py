@@ -106,6 +106,8 @@ class Configuration:
     pr_hold_label: str | None = None
     # The path check's own patterns (spec §6.6, #200); None: field absent.
     review_before_merge_paths: tuple[str, ...] | None = None
+    # When a review may start (spec §9, #235); None: field absent.
+    review_start: str | None = None
 
     @classmethod
     def from_dict(cls, value: object) -> Configuration:
@@ -131,6 +133,7 @@ class Configuration:
             optional={
                 "developer_accounts", "identity_mode", "approver_accounts",
                 "pr_hold_label", "review_before_merge_paths",
+                "review_start",
             },
             path="configuration",
         )
@@ -252,6 +255,13 @@ class Configuration:
             )
             if "review_before_merge_paths" in data else None
         )
+        start = data.get("review_start")
+        if "review_start" in data and start not in (
+            "checks_passed", "checks_not_failed",
+        ):
+            raise ConfigurationError(
+                "review_start must be checks_passed or checks_not_failed"
+            )
         return cls(
             2,
             ForgeConfiguration(**forge),
@@ -268,6 +278,7 @@ class Configuration:
             *roots,
             hold,
             paths,
+            start,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -280,7 +291,9 @@ class Configuration:
                 del value[section][field]
         # Absent, not null: a configuration without the field keeps its
         # earlier shape (#174).
-        for field in ("pr_hold_label", "review_before_merge_paths"):
+        for field in (
+            "pr_hold_label", "review_before_merge_paths", "review_start",
+        ):
             if value[field] is None:
                 del value[field]
         return value
