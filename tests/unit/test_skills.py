@@ -4741,9 +4741,9 @@ class LocalCISkillTests(unittest.TestCase):
                 "on the Developer's machine with the Developer's access,",)),
             ("### 5.3 Scratch root", "### 5.4", (
                 "A run deletes a directory at the checkout's path only when "
-                "the lock file records it as one that a run made and no "
-                "registered worktree lies at or below it, or when it is "
-                "empty;",
+                "a file in its `.git` directory has the mark that the lock "
+                "file holds and no registered worktree lies at or below it, "
+                "or when it is empty;",
                 "The checkout is a separate clone and not a registered "
                 "worktree,",)),
             ("### 6.6 Path check", "### 6.7", (

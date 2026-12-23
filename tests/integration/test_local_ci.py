@@ -430,12 +430,30 @@ class LocalCIContract:
             self.checkout.symlink_to(elsewhere)
             return elsewhere
 
-        def killed_run_with_worktree() -> Path:
+        def kill_a_run() -> None:
+            for file in ("started", "go"):
+                (self.out / file).unlink(missing_ok=True)
             process = self.start()
             process.kill()
             process.communicate()
             (self.out / "go").touch()
+            self.assertTrue(self.checkout.exists())
+
+        def killed_run_with_worktree() -> Path:
+            kill_a_run()
             return worktree(self.checkout / "inner")
+
+        def in_place_of_a_killed_run() -> Path:
+            # Linux gives the new directory the old one's inode number.
+            kill_a_run()
+            shutil.rmtree(self.checkout)
+            return directory()
+
+        def repository_in_place_of_a_killed_run() -> Path:
+            kill_a_run()
+            shutil.rmtree(self.checkout)
+            f.git("clone", str(f.repo), str(self.checkout))
+            return self.checkout
 
         self.scratch.mkdir(parents=True)
         for name, make in (
@@ -443,6 +461,9 @@ class LocalCIContract:
             ("worktree below", lambda: worktree(self.checkout / "inner")),
             ("worktree in a killed run's checkout", killed_run_with_worktree),
             ("directory", directory),
+            ("directory in a killed run's place", in_place_of_a_killed_run),
+            ("repository in a killed run's place",
+             repository_in_place_of_a_killed_run),
             ("symbolic link", link),
         ):
             with self.subTest(name=name):
@@ -466,10 +487,44 @@ class LocalCIContract:
                 else:
                     shutil.rmtree(self.checkout)
                 f.git("worktree", "prune")
-        # What a run leaves that was killed before it recorded its checkout.
+        # An empty directory holds nothing that could be lost.
         self.checkout.mkdir()
         self.assertEqual(self.local_ci()["result"], "passed")
         self.assertFalse(self.checkout.exists())
+
+    def test_a_clone_that_was_cut_short_is_removed(self) -> None:
+        # REV-1 of PR #239: a run may be killed while Git makes the clone,
+        # and a removal while it takes the clone away.
+        for name, code in (
+            ("while cloning", "import os, signal\nfrom agent_squad import"
+             " local_ci\nreal = local_ci.subprocess.run\n"
+             "def run(arguments, **options):\n"
+             "    if 'checkout' in arguments:\n"
+             "        os.kill(os.getpid(), signal.SIGKILL)\n"
+             "    return real(arguments, **options)\n"
+             "local_ci.subprocess.run = run\n"),
+            ("while removing", "import os, signal\nfrom agent_squad import"
+             " local_ci\nreal = local_ci.remove_entries\n"
+             "def remove(directory, kept):\n"
+             "    real(directory, kept)\n"
+             "    if directory.name == '.git':\n"
+             "        os.kill(os.getpid(), signal.SIGKILL)\n"
+             "local_ci.remove_entries = remove\n"),
+        ):
+            with self.subTest(name=name):
+                before = len(self.writes())
+                path = self.f.write("cut.py", code + (
+                    "from agent_squad.cli import main\nmain(['pr',"
+                    " 'local-ci', '--as', 'implementer', '--pr', '1'])\n"))
+                self.plan("exit 0")
+                result = self.f.run([sys.executable, path],
+                                    cwd=self.f.worktree)
+                self.assertEqual(result.returncode, -signal.SIGKILL,
+                                 result.stderr)
+                self.assertTrue(any(self.checkout.iterdir()))
+                self.assertEqual(len(self.writes()), before)
+                self.assertEqual(self.local_ci()["result"], "passed")
+                self.assertFalse(self.checkout.exists())
 
     def test_a_worktree_the_script_put_in_place_is_kept(self) -> None:
         # REV-1 of PR #239: the same guard holds after the script ran.
@@ -649,7 +704,7 @@ class LocalCIContract:
             with self.subTest(error=type(error).__name__), \
                     self.in_process() as (repository, forge):
                 before = len(self.writes())
-                with patch("agent_squad.local_ci.shutil.rmtree",
+                with patch("agent_squad.local_ci.remove_entries",
                            side_effect=error):
                     result = self.direct(repository, forge)
                     self.assertEqual(result["exit_code"], 3)
@@ -801,6 +856,11 @@ class LocalCIContract:
         self.assertIn("cannot make a new checkout: ", error)
         self.assertFalse((self.out / "ran").exists())
         self.assertEqual(len(self.writes()), before)
+        # What could be removed is gone, and the rest is still known.
+        self.assertEqual(
+            {str(p.relative_to(self.checkout))
+             for p in self.checkout.rglob("agent-squad-local-ci")},
+            {".git/agent-squad-local-ci"})
         locked.chmod(0o700)
         self.assertEqual(self.local_ci()["result"], "passed")
         self.assertFalse(self.checkout.exists())
@@ -883,8 +943,12 @@ class LocalCIContract:
                 "GIT_INDEX_FILE": str(f.repo / ".git/index"),
             }):
                 with local_ci.plain_git() as environment:
-                    local_ci.clone(repository.primary, self.head,
-                                   self.checkout, environment)
+                    lock = local_ci.take_lock(self.scratch)
+                    self.addCleanup(os.close, lock)
+                    local_ci.clone(
+                        local_ci.Checkout(
+                            self.checkout, repository.primary, lock),
+                        self.head, environment)
                     run = local_ci.run_script(
                         SCRIPT, self.checkout, self.head, environment)
         self.assertEqual(run.status, 0, run.log.read_text())
