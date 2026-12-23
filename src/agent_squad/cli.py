@@ -129,7 +129,7 @@ def parser() -> argparse.ArgumentParser:
     pr = command(
         "pr",
         ("head", "reviews", "checks", "rerun", "create", "report", "merge",
-         "cleanup"),
+         "cleanup", "local-ci"),
     )
     for name in ("head", "reviews", "checks"):
         common(pr[name])
@@ -139,6 +139,8 @@ def parser() -> argparse.ArgumentParser:
     common(pr["rerun"], role="implementer", mutation=True)
     pr["rerun"].add_argument("--wait", type=positive_argument)
     pr["rerun"].add_argument("--merge-commit", action="store_true")
+    common(pr["local-ci"], role="implementer", mutation=True)
+    pr["local-ci"].add_argument("--check", action="store_true")
     common(pr["create"], role="implementer", number="issue", mutation=True)
     pr["create"].add_argument("--task")
     pr["create"].add_argument("--report", required=True)
@@ -429,6 +431,12 @@ def execute(args: argparse.Namespace) -> dict:
         return commands.pr_rerun(
             forge, args.pr, args.wait, merge_commit=args.merge_commit,
         )
+    if key == ("pr", "local-ci"):
+        from .local_ci import pr_local_ci
+
+        return pr_local_ci(
+            repository, forge, args.pr, check=args.check,
+        )
     if key == ("pr", "checks"):
         # Only the PR record and its checks: no fetch and no Herdr read.
         return commands.pr_checks(
@@ -652,6 +660,22 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 for run in result["reruns"]
             ) + ".")
         elif (args.group, getattr(args, "command", None)) == (
+            "pr", "local-ci",
+        ):
+            if args.check:
+                print(f"A local CI run at {result['head']} is "
+                      + ("possible." if result["eligible"]
+                         else "not possible:"))
+                for reason in result["reasons"]:
+                    print(f"- {reason['kind']}:"
+                          f" {one_line(reason['message'])}")
+            else:
+                print(f"Local CI {result['result']} at {result['head']}:"
+                      f" comment {result['comment']['id']}, log"
+                      f" {one_line(result['log']['path'])}")
+                if result["checkout_left"] is not None:
+                    print(one_line(result["checkout_left"]))
+        elif (args.group, getattr(args, "command", None)) == (
             "issue", "list",
         ):
             count = len(result["issues"])
@@ -679,9 +703,12 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         )
     except (AgentSquadError, OSError, ValueError) as error:
         text = str(error)
-        if (args.group, getattr(args, "command", None)) == ("pr", "rerun"):
-            # Any error of `pr rerun` may carry forge text: show its control
-            # characters, whatever the kind of error (REV-5 of PR #213).
+        if (args.group, getattr(args, "command", None)) in (
+            ("pr", "rerun"), ("pr", "local-ci"),
+        ):
+            # Any error of these commands may carry forge text: show its
+            # control characters, whatever the kind of error (REV-5 of
+            # PR #213).
             text = visible(text)
         print("error: " + " ".join(text.splitlines()), file=sys.stderr)
         return (

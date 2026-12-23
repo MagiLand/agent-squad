@@ -1,0 +1,717 @@
+"""`pr local-ci` and the key `local_ci` of `status` on both fakes (#236).
+
+The configured script is part of the base commit and sources a plan file
+outside the repository, so each test decides what its run does without
+touching the script, which would rule the run out.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+from tests._support import FakeClock, add_src_to_path
+from tests.forge_support import ForgeFixture, ForgejoFixture, is_write
+from tests.integration.test_ci_checks import (
+    check_run, commit_status, forgejo_status,
+)
+
+add_src_to_path()
+
+from agent_squad import local_ci  # noqa: E402
+from agent_squad.forge import make_forge  # noqa: E402
+from agent_squad.initialization import (  # noqa: E402
+    load_initialized_repository,
+)
+
+SCRIPT = "scripts/Check"
+WAITED = "2026-12-01T10:00:00Z"
+TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+          "GITHUB_ENTERPRISE_TOKEN")
+KINDS = ("not_configured", "pr_not_open", "not_own_pr", "excluded_path",
+         "script_missing", "check_failed", "not_waiting", "already_running")
+
+
+class LocalCIContract:
+    fixture: type = ForgeFixture
+
+    def setUp(self) -> None:
+        self.f = f = self.fixture()
+        self.addCleanup(f.close)
+        self.out = f.root / "out"
+        self.out.mkdir()
+        self.plan("exit 0")
+        # The tokens are set, or a test that misses them would prove nothing.
+        f.env.update({name: "synthetic" for name in TOKENS})
+        f.env.update(PLAN=str(f.root / "plan.sh"), OUT=str(self.out))
+        for name, text in (
+            (SCRIPT, '#!/bin/sh\n. "$PLAN"\n'),
+            ("scripts/no-interpreter", "#!/nonexistent/interpreter\n"),
+            ("build/settings", "one\n"),
+            (".github/workflows/test.yml", "on: push\n"),
+        ):
+            path = f.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755 if name.startswith("scripts/") else 0o644)
+        f.git("add", ".")
+        f.git("commit", "-m", "test: add the check script")
+        f.git("push", "origin", "main")
+        f.base = f.git("rev-parse", "HEAD")
+        f.initialize()
+        self.configure(wait_minutes=5, script=SCRIPT,
+                       excluded_paths=["build/**"])
+        self.head = f.candidate()
+        f.create_pr()
+        self.seed(self.waiting(WAITED))
+        self.scratch = f.repo / ".agent-squad/review-scratch/pr1"
+        self.checkout = self.scratch / "local-ci-checkout"
+
+    # Forge-specific: the rows of a head's checks.
+    def waiting(self, since: str) -> dict:
+        raise NotImplementedError
+
+    def running(self) -> dict:
+        raise NotImplementedError
+
+    def failed(self) -> dict:
+        raise NotImplementedError
+
+    def seed(self, *rows: dict, sha: str | None = None) -> None:
+        raise NotImplementedError
+
+    def comment_call(self) -> tuple[str, object]:
+        """The comment request, and a failure the forge does not explain."""
+        raise NotImplementedError
+
+    def configure(self, **value: object) -> None:
+        """Set local_ci, or remove it without arguments."""
+        path = self.f.repo / ".agent-squad/config.json"
+        data = json.loads(path.read_text())
+        data.pop("local_ci", None)
+        if value:
+            data["local_ci"] = value
+        path.write_text(json.dumps(data))
+
+    def plan(self, text: str) -> None:
+        """What the script does in its next run."""
+        self.f.write("plan.sh", text + "\n")
+
+    def local_ci(self, *args: str, expected: int = 0) -> dict:
+        return self.f.cli("pr", "local-ci", "--as", "implementer", "--pr",
+                          "1", *args, expected=expected)
+
+    def start(self) -> subprocess.Popen:
+        """Start a run whose script waits for the file ``go``."""
+        self.plan(': > "$OUT/started"\n'
+                  'while [ ! -e "$OUT/go" ]; do sleep 0.05; done')
+        process = subprocess.Popen(
+            [sys.executable, "-m", "agent_squad", "pr", "local-ci", "--as",
+             "implementer", "--pr", "1", "--json"],
+            cwd=self.f.worktree, env=self.f.env, text=True, shell=False,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        self.addCleanup((self.out / "go").touch)
+        self.wait_for(self.out / "started")
+        return process
+
+    def wait_for(self, path: Path) -> None:
+        end = time.monotonic() + 60
+        while not path.exists():
+            self.assertLess(time.monotonic(), end, f"no {path.name}")
+            time.sleep(0.05)
+
+    def writes(self) -> list[dict]:
+        return [c for c in self.f.read_model()["calls"] if is_write(c)]
+
+    def comments(self) -> list[str]:
+        return [row["body"] for row in
+                self.f.read_model()["prs"]["1"].get("conversation", [])]
+
+    def logs(self) -> list[Path]:
+        return sorted(self.scratch.glob("local-ci-*.log"))
+
+    def kinds(self) -> list[str]:
+        report = self.local_ci("--check")
+        self.assertEqual(report["eligible"], not report["reasons"])
+        for reason in report["reasons"]:
+            self.assertEqual(set(reason), {"kind", "message"})
+            self.assertIn(reason["kind"], KINDS)
+        return [reason["kind"] for reason in report["reasons"]]
+
+    def refused(self, *kinds: str) -> str:
+        """Both forms name exactly ``kinds``, run nothing, write nothing."""
+        self.plan(': > "$OUT/ran"')
+        before = len(self.writes())
+        found = {str(p) for p in self.scratch.rglob("*")}
+        self.assertEqual(self.kinds(), list(kinds))
+        error = self.local_ci(expected=4)["error"]
+        for kind in KINDS:
+            if kinds == ("not_waiting",):
+                self.assertTrue(error.startswith("error: not yet: "), error)
+            else:
+                self.assertTrue(
+                    error.startswith(f"error: no local CI run: {kinds[0]}: "),
+                    error)
+                self.assertEqual(f" {kind}: " in error, kind in kinds, error)
+        self.assertEqual(len(self.writes()), before)
+        self.assertFalse((self.out / "ran").exists())
+        self.assertEqual({str(p) for p in self.scratch.rglob("*")}, found)
+        return error
+
+    def amend(self, *paths: str, message: str = "test: change paths") -> None:
+        """Commit and push the worktree's state; the new head waits too."""
+        f = self.f
+        f.git("add", "-A", *paths, cwd=f.worktree)
+        f.git("commit", "-m", message, cwd=f.worktree)
+        f.git("push", "origin", "HEAD", cwd=f.worktree)
+        self.head = f.git("rev-parse", "HEAD", cwd=f.worktree)
+        self.seed(self.waiting(WAITED))
+
+    def test_a_run_tests_the_exact_head_in_a_repository_of_its_own(
+        self,
+    ) -> None:
+        f = self.f
+        (f.worktree / "uncommitted").write_text("not part of the head\n")
+        branches = f.git("for-each-ref")
+        self.plan(
+            'pwd -P > "$OUT/cwd"\n'
+            'echo "$0" > "$OUT/name"\n'
+            'echo "$#" > "$OUT/count"\n'
+            'cat > "$OUT/stdin"\n'
+            'env > "$OUT/env"\n'
+            'git rev-parse HEAD > "$OUT/head"\n'
+            'git symbolic-ref -q HEAD > "$OUT/branch"\n'
+            "find . -path ./.git -prune -o -type f -print | sort"
+            ' > "$OUT/files"\n'
+            "git branch made-by-the-script\n"
+            "git push origin made-by-the-script\n"
+            "git remote\n"
+            "echo to standard output\n"
+            "echo to standard error >&2\n"
+            "exit 0")
+        before = len(self.writes())
+        result = self.local_ci()
+        self.assertEqual(
+            (result["head"], result["result"], result["exit_status"],
+             result["signal"], result["checkout_left"]),
+            (self.head, "passed", 0, None, None))
+        self.assertNotIn("exit_code", result)
+
+        def seen(name: str) -> str:
+            return (self.out / name).read_text().strip()
+
+        self.assertEqual(seen("cwd"), str(self.checkout.resolve()))
+        self.assertEqual(seen("name"), f"./{SCRIPT}")
+        self.assertEqual((seen("count"), seen("stdin")), ("0", ""))
+        self.assertEqual((seen("head"), seen("branch")), (self.head, ""))
+        self.assertEqual(
+            sorted(line.removeprefix("./")
+                   for line in seen("files").splitlines()),
+            sorted(f.git("ls-tree", "-r", "--name-only",
+                         self.head).splitlines()))
+        names = {line.partition("=")[0] for line in
+                 seen("env").splitlines()}
+        self.assertEqual(names & set(TOKENS), set())
+        self.assertIn("PLAN", names)
+        # Nothing the script did to its repository reached this one.
+        self.assertEqual(f.git("for-each-ref"), branches)
+        self.assertFalse(self.checkout.exists())
+        self.assertEqual(len(f.git("worktree", "list").splitlines()), 2)
+
+        [log] = self.logs()
+        self.assertEqual(result["log"]["path"], str(log))
+        text = log.read_text()
+        self.assertIn("to standard output\nto standard error\n", text)
+        self.assertEqual(result["log"]["lines"], len(text.splitlines()))
+        self.assertEqual(result["log"]["sha256"],
+                         hashlib.sha256(log.read_bytes()).hexdigest())
+        self.assertEqual(len(self.writes()), before + 1)
+        body = self.comments()[-1]
+        lines = body.split("\n")
+        self.assertEqual(
+            lines[0],
+            f"AGENT_SQUAD/0.5.0 LOCAL_CI head={self.head} result=passed")
+        for part in (f"- Script: `{SCRIPT}`, exit status 0",
+                     f"- Operating system: {local_ci.system_text()}",
+                     f"- Started: {result['started_at']}",
+                     f"- Ended: {result['ended_at']}",
+                     f"- Full log: `{log.name}`, {result['log']['lines']}"
+                     f" lines, SHA-256 `{result['log']['sha256']}`"):
+            self.assertIn(part, lines)
+        self.assertNotIn(str(f.root), body)
+
+    def test_each_run_keeps_its_own_log_and_a_failure_exits_zero(
+        self,
+    ) -> None:
+        # The process that the first script leaves running holds no lock.
+        self.plan('sleep 60 >/dev/null 2>&1 &\necho $! > "$OUT/pid"\n'
+                  "echo first\nexit 0")
+        first = self.local_ci()
+        pid = int((self.out / "pid").read_text())
+        self.addCleanup(self.end, pid)
+        self.plan("echo second\nexit 1")
+        second = self.local_ci()
+        self.assertEqual((second["result"], second["exit_status"]),
+                         ("failed", 1))
+        self.plan("kill -9 $$")
+        third = self.local_ci()
+        self.assertEqual(
+            (third["result"], third["exit_status"], third["signal"]),
+            ("failed", None, 9))
+        self.assertEqual(len(self.logs()), 3)
+        for run, text in ((first, "first\n"), (second, "second\n"),
+                          (third, "")):
+            log = Path(run["log"]["path"])
+            self.assertEqual(log.read_text(), text)
+            self.assertEqual(
+                run["log"]["sha256"],
+                hashlib.sha256(log.read_bytes()).hexdigest())
+        self.assertEqual(
+            [body.split("\n")[0].rpartition(" ")[2]
+             for body in self.comments()[-3:]],
+            ["result=passed", "result=failed", "result=failed"])
+        self.assertIn(f"- Script: `{SCRIPT}`, ended by signal 9 (SIGKILL)",
+                      self.comments()[-1])
+
+    @staticmethod
+    def end(pid: int) -> None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def test_the_excerpt_stays_one_block_of_bounded_size(self) -> None:
+        code = (
+            "import sys\n"
+            "for n in range(150): print('line', n)\n"
+            "print('\\x1b[31mred')\n"
+            "print('`' * 30)\n"
+            "print('~~~')\n"
+            "print('x' * 100_000)\n"
+            "sys.stdout.flush()\n"
+            "sys.stdout.buffer.write(b'\\xff no line end')\n"
+        )
+        self.f.write("noise.py", code)
+        self.plan(f"{shlex.quote(sys.executable)} "
+                  f"{shlex.quote(str(self.f.root / 'noise.py'))}")
+        result = self.local_ci()
+        self.assertEqual(result["log"]["lines"], 155)
+        body = self.comments()[-1]
+        self.assertLess(len(body), 65_536)
+        head, fence, block = body.partition("`" * 31 + "text\n")
+        self.assertTrue(fence, body[:900])
+        self.assertIn("The last 100 of 155 lines of the log:", head)
+        self.assertTrue(block.endswith("\n" + "`" * 31))
+        shown = block.split("\n")[:-1]
+        self.assertEqual(shown[:95], [f"line {n}" for n in range(55, 150)])
+        self.assertEqual(shown[95:], [
+            "\\x1b[31mred", "`" * 30, "~~~", "x" * 400 + " [cut]",
+            "\ufffd no line end",
+        ])
+
+    def test_each_kind_is_refused_before_anything_runs(self) -> None:
+        f = self.f
+        with self.subTest(kind="not_waiting"):
+            self.seed(self.running())
+            self.assertIn(f"no check at {self.head} waits for a runner",
+                          self.refused("not_waiting"))
+        with self.subTest(kind="check_failed"):
+            self.seed(self.waiting(WAITED), self.failed())
+            self.assertIn("lint", self.refused("check_failed"))
+            self.seed(self.failed())
+            self.refused("check_failed", "not_waiting")
+        self.seed(self.waiting(WAITED))
+        with self.subTest(kind="not_configured"):
+            self.configure()
+            self.refused("not_configured")
+        with self.subTest(kind="script_missing"):
+            for script in ("scripts/none", "scripts", "build/settings",
+                           "scripts//Check", "scripts/check"):
+                self.configure(wait_minutes=5, script=script)
+                self.assertIn(script, self.refused("script_missing"))
+        self.configure(wait_minutes=5, script=SCRIPT)
+        with self.subTest(kind="not_own_pr"):
+            f.commit("value = 2\n")
+            self.assertIn("implementation branch or HEAD changed",
+                          self.refused("not_own_pr"))
+            f.git("reset", "--hard", self.head, cwd=f.worktree)
+            record = Path(f.git(
+                "rev-parse", "--path-format=absolute", "--git-dir",
+                cwd=f.worktree)) / "agent-squad-implementation.json"
+            text = record.read_text()
+            record.write_text(json.dumps({**json.loads(text), "pr": 2}))
+            self.assertIn("ownership", self.refused("not_own_pr"))
+            record.write_text(text)
+        with self.subTest(kind="pr_not_open"):
+            model = f.read_model()
+            model["prs"]["1"].update(state="closed", merged=False)
+            f.save_model(model)
+            self.refused("pr_not_open")
+
+    def test_a_path_that_rules_a_run_out_is_named(self) -> None:
+        f = self.f
+        for name, change, named in (
+            ("script", lambda root: (root / SCRIPT).write_text(
+                "#!/bin/sh\nexit 0\n"), SCRIPT),
+            ("workflow", lambda root: (
+                root / ".github/workflows/test.yml").write_text("on: x\n"),
+             ".github/workflows/test.yml"),
+            ("action", lambda root: (root / "Action.yml").write_text("a\n"),
+             "Action.yml"),
+            ("excluded", lambda root: (root / "build/settings").write_text(
+                "two\n"), "build/settings"),
+            ("workflow renamed", lambda root: (
+                root / ".github/workflows/test.yml").rename(
+                    root / "moved.yml"), ".github/workflows/test.yml"),
+            ("excluded renamed", lambda root: (
+                root / "build/settings").rename(root / "moved"),
+             "build/settings"),
+        ):
+            with self.subTest(name=name):
+                change(f.worktree)
+                self.amend(".")
+                self.assertIn(named, self.refused("excluded_path"))
+                f.git("revert", "--no-edit", "HEAD", cwd=f.worktree)
+                self.amend_empty()
+        self.assertEqual(self.kinds(), [])
+        (f.worktree / SCRIPT).rename(f.worktree / "scripts/moved")
+        self.amend(".")
+        error = self.refused("excluded_path", "script_missing")
+        self.assertIn(f"{SCRIPT};", error)
+
+    def amend_empty(self) -> None:
+        f = self.f
+        f.git("push", "origin", "HEAD", cwd=f.worktree)
+        self.head = f.git("rev-parse", "HEAD", cwd=f.worktree)
+        self.seed(self.waiting(WAITED))
+
+    def test_a_wait_counts_from_the_limit_on(self) -> None:
+        f = self.f
+        since = local_ci.instant(WAITED)
+        with patch.dict(os.environ, f.env, clear=True):
+            repository = load_initialized_repository(f.repo)
+            forge = make_forge(repository, "implementer")
+            for seconds, expected in (
+                (0, "the longest wait is 0 s"),
+                (299.5, "the longest wait is 4 min 59 s"),
+                (300, None), (4000, None),
+            ):
+                with self.subTest(seconds=seconds), patch(
+                    "agent_squad.local_ci.time",
+                    FakeClock(wall=since + seconds),
+                ):
+                    result = local_ci.pr_local_ci(
+                        repository, forge, 1, check=True)
+                    self.assertEqual(result["eligible"], expected is None)
+                    if expected is not None:
+                        [reason] = result["reasons"]
+                        self.assertEqual(reason["kind"], "not_waiting")
+                        self.assertIn("for 5 min; " + expected,
+                                      reason["message"])
+
+    def test_unavailable_checks_show_no_wait(self) -> None:
+        self.f.settings(checks_denied=["developer"])
+        self.assertIn("unavailable", self.refused("not_waiting"))
+
+    def test_nothing_is_posted_when_the_pr_changed_meanwhile(self) -> None:
+        f = self.f
+        before = len(self.writes())
+        worktree = shlex.quote(str(f.worktree))
+        self.plan(f"git -C {worktree} commit -q --allow-empty -m 'test: x'"
+                  f" && git -C {worktree} push -q origin HEAD")
+        error = self.local_ci(expected=4)["error"]
+        head = f.git("rev-parse", "HEAD", cwd=f.worktree)
+        self.assertNotEqual(head, self.head)
+        self.assertIn("nothing was posted: the head of pull request #1"
+                      f" changed from {self.head} to {head}", error)
+        self.assertIn(str(self.logs()[0]), error)
+        self.head = head
+        self.seed(self.waiting(WAITED))
+        close = (
+            "import json, sys\npath = sys.argv[1]\n"
+            "model = json.load(open(path))\n"
+            "model['prs']['1']['state'] = 'closed'\n"
+            "json.dump(model, open(path, 'w'))\n"
+        )
+        self.plan(" ".join(map(shlex.quote, (
+            sys.executable, f.write("close.py", close), str(f.model_path)))))
+        self.assertIn("pull request #1 is no longer open",
+                      self.local_ci(expected=4)["error"])
+        self.assertEqual(len(self.writes()), before)
+        self.assertFalse(self.checkout.exists())
+
+    def test_a_script_that_cannot_start_has_no_result(self) -> None:
+        self.configure(wait_minutes=5, script="scripts/no-interpreter")
+        before = len(self.writes())
+        error = self.local_ci(expected=1)["error"]
+        self.assertIn("scripts/no-interpreter could not be started", error)
+        self.assertIn("nothing was posted", error)
+        self.assertEqual(len(self.writes()), before)
+        self.assertEqual(self.logs(), [])
+        self.assertFalse(self.checkout.exists())
+
+    def test_an_unconfirmed_comment_is_sent_once(self) -> None:
+        call, failure = self.comment_call()
+        self.f.settings(call_failures={call: failure})
+        before = len(self.writes())
+        self.plan("echo kept")
+        error = self.local_ci(expected=1)["error"]
+        self.assertIn("the comment may exist", error)
+        self.assertIn("the script passed", error)
+        self.assertEqual(len(self.writes()), before + 1)
+        [log] = self.logs()
+        self.assertEqual(log.read_text(), "kept\n")
+        self.assertIn(str(log), error)
+
+    def test_a_checkout_that_stays_is_named_and_the_result_counts(
+        self,
+    ) -> None:
+        locked = self.checkout / "locked"
+        self.plan("mkdir locked && : > locked/file && chmod 500 locked")
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
+        result = self.exit_three()
+        self.assertEqual(result["result"], "passed")
+        self.assertIn(str(self.checkout), result["checkout_left"])
+        self.assertIn("result=passed", self.comments()[-1])
+        # The next run does not start over what it cannot remove.
+        self.plan(': > "$OUT/ran"')
+        before = len(self.writes())
+        error = self.local_ci(expected=1)["error"]
+        self.assertIn("cannot remove the checkout that an earlier run left",
+                      error)
+        self.assertFalse((self.out / "ran").exists())
+        self.assertEqual(len(self.writes()), before)
+        locked.chmod(0o700)
+        self.assertEqual(self.local_ci()["result"], "passed")
+        self.assertFalse(self.checkout.exists())
+
+    def exit_three(self) -> dict:
+        result = self.f.run(
+            [sys.executable, "-m", "agent_squad", "pr", "local-ci", "--as",
+             "implementer", "--pr", "1", "--json"], cwd=self.f.worktree)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_a_second_run_is_refused_while_one_is_going(self) -> None:
+        process = self.start()
+        marker = self.checkout / "example.py"
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.kinds(), ["already_running"])
+        self.assertIn("already_running", self.local_ci(expected=4)["error"])
+        self.assertTrue(marker.exists())
+        (self.out / "go").touch()
+        output, error = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertEqual(json.loads(output)["result"], "passed")
+        self.assertEqual(self.kinds(), [])
+
+    def test_a_killed_run_blocks_neither_the_next_nor_the_merge(
+        self,
+    ) -> None:
+        f = self.f
+        before = len(self.writes())
+        process = self.start()
+        process.kill()
+        process.communicate()
+        (self.out / "go").touch()
+        self.assertTrue(self.checkout.exists())
+        self.assertEqual(len(self.writes()), before)
+        (self.checkout / "stray").write_text("left\n")
+        self.assertEqual(self.kinds(), [])
+        self.plan('ls > "$OUT/files"')
+        self.assertEqual(self.local_ci()["result"], "passed")
+        self.assertNotIn("stray", (self.out / "files").read_text())
+        self.assertFalse(self.checkout.exists())
+        # Without a next run, the cleanup after the merge takes it away.
+        for name in ("started", "go"):
+            (self.out / name).unlink()
+        process = self.start()
+        process.kill()
+        process.communicate()
+        (self.out / "go").touch()
+        self.assertTrue(self.checkout.exists())
+        f.review("approved")
+        merged = f.cli("pr", "merge", "--as", "implementer", "--pr", "1",
+                       cwd=f.repo)
+        self.assertTrue(merged["merged"])
+        self.assertFalse(self.scratch.exists())
+
+    def test_an_interrupted_run_posts_nothing(self) -> None:
+        before = len(self.writes())
+        process = self.start()
+        process.send_signal(signal.SIGINT)
+        process.communicate(timeout=60)
+        # The interrupt ends the command as it ends any Python program.
+        self.assertIn(process.returncode, (130, -signal.SIGINT))
+        self.assertEqual(len(self.writes()), before)
+        self.assertFalse(self.checkout.exists())
+        self.assertEqual(self.kinds(), [])
+
+    def test_git_variables_do_not_lead_back_to_the_repository(self) -> None:
+        # As in a Git hook, whose variables name the hook's repository.
+        f = self.f
+        self.scratch.mkdir(parents=True)
+        branch = f.git("symbolic-ref", "HEAD")
+        self.plan('git rev-parse --show-toplevel > "$OUT/top"')
+        with patch.dict(os.environ, f.env, clear=True):
+            repository = load_initialized_repository(f.repo)
+            with patch.dict(os.environ, {
+                "GIT_DIR": str(f.repo / ".git"),
+                "GIT_WORK_TREE": str(f.repo),
+                "GIT_INDEX_FILE": str(f.repo / ".git/index"),
+            }):
+                local_ci.clone(repository, self.head, self.checkout)
+                run = local_ci.run_script(
+                    SCRIPT, self.checkout, self.scratch, self.head)
+        self.assertEqual(run.status, 0, run.log.read_text())
+        self.assertEqual((self.out / "top").read_text().strip(),
+                         str(self.checkout.resolve()))
+        self.assertEqual(f.git("symbolic-ref", "HEAD"), branch)
+
+    def test_plain_text_names_the_result_and_each_reason(self) -> None:
+        def text(*args: str) -> str:
+            result = self.f.run(
+                [sys.executable, "-m", "agent_squad", "pr", "local-ci",
+                 "--as", "implementer", "--pr", "1", *args],
+                cwd=self.f.worktree)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        self.assertEqual(text("--check"),
+                         f"A local CI run at {self.head} is possible.\n")
+        shown = text()
+        [log] = self.logs()
+        comment = self.f.read_model()["prs"]["1"]["conversation"][-1]["id"]
+        self.assertEqual(shown, f"Local CI passed at {self.head}: comment"
+                                f" {comment}, log {log}\n")
+        self.seed(self.running())
+        self.assertEqual(
+            text("--check"),
+            f"A local CI run at {self.head} is not possible:\n- not_waiting:"
+            f" no check at {self.head} waits for a runner\n")
+
+    def post(self, body: str, author: str = "developer") -> int:
+        """Write a conversation comment straight into the fake's model."""
+        model = self.f.read_model()
+        rows = model["prs"]["1"].setdefault("conversation", [])
+        number = 9000 + len(rows)
+        rows.append({
+            "id": number, "body": body, "user": {"login": author},
+            "created_at": f"2026-12-20T10:00:{len(rows):02}Z",
+        })
+        self.f.save_model(model)
+        return number
+
+    def test_status_reports_the_newest_result_and_nothing_else_changes(
+        self,
+    ) -> None:
+        f = self.f
+        f.review("approved")
+        f.decision(merge_instruction="record", body="")
+        self.configure()
+        self.assertIsNone(f.status()["local_ci"])
+        self.configure(wait_minutes=7, script=SCRIPT)
+        empty = {"wait_minutes": 7, "script": SCRIPT, "result": None}
+        baseline = f.status()
+        self.assertEqual(baseline["local_ci"], empty)
+        self.assertEqual(baseline["next_action"], "merge")
+        line = "AGENT_SQUAD/0.5.0 LOCAL_CI head={} result={}"
+        other = self.post(line.format("a" * 40, "passed"))
+        malformed = [
+            self.post(line.format(self.head, "green")),
+            self.post(line.format(self.head[:7], "passed")),
+            self.post(line.format(self.head, "passed") + " x"),
+        ]
+        foreign = self.post(line.format(self.head, "passed"), "reviewer")
+        state = f.status()
+        self.assertEqual(state["local_ci"], empty)
+        found = {(d["kind"], d["id"]) for d in state["diagnostics"]}
+        self.assertEqual(
+            found, {("malformed", n) for n in malformed}
+            | {("unauthorized", foreign)})
+        self.assertNotIn(other, {n for _, n in found})
+        for result in ("failed", "passed"):
+            number = self.post(line.format(self.head, result) + "\n\ntext")
+            state = f.status()
+            self.assertEqual(
+                {key: value for key, value in
+                 state["local_ci"]["result"].items() if key != "created_at"},
+                {"id": number, "result": result})
+            self.assertTrue(state["local_ci"]["result"]["created_at"])
+            for key in baseline:
+                if key not in ("local_ci", "diagnostics"):
+                    self.assertEqual(state[key], baseline[key], key)
+        # A new head has no result yet.
+        f.push("value = 5\n")
+        self.assertIsNone(f.status()["local_ci"]["result"])
+
+    def test_a_real_run_is_the_result_status_reports(self) -> None:
+        self.plan("exit 1")
+        comment = self.local_ci()["comment"]
+        self.assertEqual(self.f.status()["local_ci"]["result"],
+                         {**comment, "result": "failed"})
+
+
+class GitHubLocalCITests(LocalCIContract, unittest.TestCase):
+    def waiting(self, since: str) -> dict:
+        return {**check_run("test", None, status="queued"),
+                "started_at": since}
+
+    def running(self) -> dict:
+        return check_run("test", None, status="in_progress")
+
+    def failed(self) -> dict:
+        return check_run("lint", "failure")
+
+    def seed(self, *rows: dict, sha: str | None = None) -> None:
+        model = self.f.read_model()
+        model.setdefault("checks", {})[sha or self.head] = {
+            "check_runs": list(rows)}
+        self.f.save_model(model)
+
+    def comment_call(self) -> tuple[str, object]:
+        return ("POST /repos/MagiLand/trial/issues/1/comments",
+                "gh: HTTP 502")
+
+    def test_a_pending_commit_status_waits_for_no_runner(self) -> None:
+        model = self.f.read_model()
+        model["checks"][self.head] = {
+            "statuses": [commit_status("ci/other", "pending")]}
+        self.f.save_model(model)
+        self.refused("not_waiting")
+
+
+class ForgejoLocalCITests(LocalCIContract, unittest.TestCase):
+    fixture = ForgejoFixture
+
+    def waiting(self, since: str) -> dict:
+        return {**forgejo_status("Tests / unit (pull_request)", "pending"),
+                "description": "Waiting to run", "created_at": since}
+
+    def running(self) -> dict:
+        return {**self.waiting(WAITED), "description": "Has started running"}
+
+    def failed(self) -> dict:
+        return forgejo_status("Tests / lint (pull_request)", "failure")
+
+    def seed(self, *rows: dict, sha: str | None = None) -> None:
+        model = self.f.read_model()
+        model.setdefault("checks", {})[sha or self.head] = list(rows)
+        self.f.save_model(model)
+
+    def comment_call(self) -> tuple[str, object]:
+        return "POST /repos/MagiLand/trial/issues/1/comments", "drop"
+
+
+if __name__ == "__main__":
+    unittest.main()

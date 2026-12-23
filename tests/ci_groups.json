@@ -22,7 +22,8 @@
     "tests/integration/test_issue_list.py",
     "tests/integration/test_ci_checks.py",
     "tests/integration/test_failed_job_logs.py",
-    "tests/integration/test_forge_get.py"
+    "tests/integration/test_forge_get.py",
+    "tests/integration/test_local_ci.py"
   ],
   "smoke": [
     "tests/integration/test_smoke_workflow.py",
@@ -45,6 +46,7 @@
     "tests/unit/test_forge.py",
     "tests/unit/test_forgejo_recordings.py",
     "tests/unit/test_herdr.py",
+    "tests/unit/test_local_ci.py",
     "tests/unit/test_merging.py",
     "tests/unit/test_run_test_files.py",
     "tests/unit/test_skills.py",

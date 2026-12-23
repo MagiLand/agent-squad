@@ -612,6 +612,8 @@ class ReviewPostContract:
         # #235 added one key to the output of ``status``.
         expected["outputs"]["status --pr"]["review_start"] = shape(
             "checks_passed")
+        # #236 added another, null without its configuration object.
+        expected["outputs"]["status --pr"]["local_ci"] = shape(None)
         self.assertEqual(result, expected)
 
     def test_no_event_holds_a_path_a_pattern_or_the_hold_text(self) -> None:

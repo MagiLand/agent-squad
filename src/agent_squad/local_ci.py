@@ -1,0 +1,573 @@
+"""A local CI run in place of checks that no runner takes (#236).
+
+`pr local-ci` runs the repository's own script on a clean checkout of the
+pull request's exact head and records the result as one comment. The script
+is the pull request's code, run with the Developer's access (spec §4.4).
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unicodedata
+
+from .anchors import BUILTIN_MAGIC, PATH_GROUPS, group_pathspecs, path_diff
+from .commands import (
+    FAILED_LOG_LINES, log_excerpt, read_checks, review_base, workflow_paths,
+)
+from .conventions import render_line
+from .forge import Check, Forge, PullRequest, visible
+from .initialization import (
+    AgentSquadError, GateError, LocalCIConfiguration, Repository, run_git,
+)
+from .merging import owned_implementation
+
+# Names inside the per-PR scratch directory. The checkout's name is fixed, so
+# that a run finds what an interrupted one left.
+LOCK_NAME = "local-ci.lock"
+CHECKOUT_NAME = "local-ci-checkout"
+# A longer line of the comment's excerpt is cut there.
+EXCERPT_WIDTH = 400
+# Git may copy a large repository; the script itself has no limit.
+CLONE_TIMEOUT = 900
+TOKEN_VARIABLES = (
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+)
+# The variables that point Git at a repository other than the one of its
+# working directory. With one of them set, the clone's checkout or the
+# script's own Git commands would act on the Developer's repository.
+REPOSITORY_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE", "GIT_PREFIX",
+)
+
+
+@dataclass(frozen=True)
+class Reason:
+    """Why the command may not run now."""
+
+    kind: str
+    message: str
+
+
+@dataclass(frozen=True)
+class Log:
+    """What the comment says about a run's full log."""
+
+    lines: int
+    sha256: str
+    excerpt: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Run:
+    """How the script ended: a negative ``status`` names a signal."""
+
+    status: int
+    started: str
+    ended: str
+    log: Path
+
+
+def pr_local_ci(
+    repository: Repository, forge: Forge, number: int, *, check: bool = False,
+) -> dict:
+    """Run the configured script at the PR's head and post its result.
+
+    With ``check`` nothing runs and the reasons against a run are reported.
+    """
+    pr = forge.pr(number)
+    scratch = Path(workflow_paths(repository, pr=number)["scratch"])
+    reasons = refusals(repository, forge, pr, scratch)
+    if check:
+        return {
+            "head": pr.head,
+            "eligible": not reasons,
+            "reasons": [
+                {"kind": r.kind, "message": r.message} for r in reasons
+            ],
+        }
+    if reasons:
+        raise GateError(refusal_text(reasons))
+    config = repository.configuration.local_ci
+    if scratch.is_symlink():
+        raise AgentSquadError(f"scratch directory is a symlink: {scratch}")
+    scratch.mkdir(parents=True, exist_ok=True)
+    lock = take_lock(scratch)
+    if lock is None:
+        raise GateError(refusal_text([already_running(number)]))
+    try:
+        return run_locked(repository, forge, pr, config, scratch)
+    finally:
+        os.close(lock)
+
+
+def refusals(
+    repository: Repository, forge: Forge, pr: PullRequest, scratch: Path,
+) -> list[Reason]:
+    """Every reason against a run, in the order of spec §10.2's table."""
+    config = repository.configuration.local_ci
+    found = []
+    if config is None:
+        found.append(Reason(
+            "not_configured", "the configuration has no local_ci",
+        ))
+    if pr.state != "open":
+        found.append(Reason(
+            "pr_not_open", f"pull request #{pr.number} is not open",
+        ))
+    try:
+        owned_implementation(repository, pr.number, pr.head_branch, pr.head)
+    except AgentSquadError as error:
+        found.append(Reason("not_own_pr", str(error)))
+    record, checks = read_checks(forge, pr.head)
+    late = check_reasons(pr.head, record, checks, config)
+    if lock_is_held(scratch):
+        late.append(already_running(pr.number))
+    try:
+        base = review_base(repository, pr)[1]
+        found.extend(content_reasons(repository.root, base, pr.head, config))
+    except AgentSquadError:
+        # The commits of a pull request that is refused anyway, such as a
+        # closed one, may be gone; the reasons found so far stand.
+        if not found:
+            raise
+    return found + late
+
+
+def content_reasons(
+    root: Path, base: str, head: str, config: LocalCIConfiguration | None,
+) -> list[Reason]:
+    """The reasons that lie in the change itself: they hold for the head."""
+    reasons = []
+    touched = excluded_files(root, base, head, config)
+    if touched:
+        reasons.append(Reason(
+            "excluded_path",
+            "the change touches files that rule a local run out: "
+            + ", ".join(shown(path) for path in touched),
+        ))
+    if config is not None and not is_executable(root, head, config.script):
+        reasons.append(Reason(
+            "script_missing",
+            f"{shown(config.script)} is not a regular, executable file of"
+            f" {head}",
+        ))
+    return reasons
+
+
+def excluded_files(
+    root: Path, base: str, head: str, config: LocalCIConfiguration | None,
+) -> list[str]:
+    """The touched files that rule a local run out, by the rules of §6.6."""
+
+    def names(specs: tuple[str, ...] = ()) -> list[str]:
+        output = path_diff(root, base, head, "--name-only", specs)
+        return output.split("\0")[:-1]
+
+    touched = set(names(group_pathspecs(PATH_GROUPS["ci"], BUILTIN_MAGIC)))
+    if config is not None:
+        # On a file system that ignores case, a file whose path differs from
+        # the script's only in case would run in its place, and so would a
+        # symbolic link in place of one of its directories.
+        parts = config.script.split("/")
+        paths = {
+            folded("/".join(parts[:end])) for end in range(1, len(parts) + 1)
+        }
+        touched.update(name for name in names() if folded(name) in paths)
+        if config.excluded_paths:
+            touched.update(names(
+                group_pathspecs(config.excluded_paths, "top,glob")
+            ))
+    return sorted(touched)
+
+
+def folded(path: str) -> str:
+    """``path`` as a file system that ignores case and Unicode composition
+    compares it."""
+    return unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", path).casefold()
+    )
+
+
+def is_executable(root: Path, head: str, script: str) -> bool:
+    result = run_git(root, "ls-tree", "-z", "--full-tree", head, "--", script)
+    if result.returncode:
+        raise AgentSquadError(result.stderr.strip())
+    entry, _, name = result.stdout.removesuffix("\0").partition("\t")
+    return name == script and entry.startswith("100755 blob ")
+
+
+def check_reasons(
+    head: str, record: dict, checks: tuple[Check, ...],
+    config: LocalCIConfiguration | None,
+) -> list[Reason]:
+    failed = [check.name for check in checks if check.result == "failed"]
+    reasons = []
+    if failed:
+        reasons.append(Reason(
+            "check_failed",
+            f"these checks at {head} failed: " + ", ".join(map(shown, failed)),
+        ))
+    if config is None:
+        return reasons
+    limit = config.wait_minutes * 60
+    now = time.time()
+    longest = max((
+        (now - instant(check.waiting_since), check.name)
+        for check in checks if check.waiting_since is not None
+    ), default=None)
+    if longest is not None and longest[0] >= limit:
+        return reasons
+    if record["summary"] == "unavailable":
+        message = (
+            f"the checks at {head} are unavailable ({record['reason']}), so"
+            " no check is known to wait for a runner"
+        )
+    elif longest is None:
+        message = f"no check at {head} waits for a runner"
+    else:
+        message = (
+            f"no check at {head} has waited for a runner for"
+            f" {duration(limit)}; the longest wait is"
+            f" {duration(longest[0])} ({shown(longest[1])})"
+        )
+    return [*reasons, Reason("not_waiting", message)]
+
+
+def instant(text: str) -> float:
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def duration(seconds: float) -> str:
+    """Whole minutes and seconds, rounded down."""
+    minutes, rest = divmod(max(0, int(seconds)), 60)
+    if not minutes:
+        return f"{rest} s"
+    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+
+
+def already_running(number: int) -> Reason:
+    return Reason(
+        "already_running",
+        f"another pr local-ci run for pull request #{number} is still going",
+    )
+
+
+def refusal_text(reasons: list[Reason]) -> str:
+    if [r.kind for r in reasons] == ["not_waiting"]:
+        return f"not yet: {reasons[0].message}"
+    return "no local CI run: " + "; ".join(
+        f"{r.kind}: {r.message}" for r in reasons
+    )
+
+
+def lock_is_held(scratch: Path) -> bool:
+    """Whether a run holds the lock, without creating its file."""
+    try:
+        descriptor = os.open(
+            scratch / LOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
+    except FileNotFoundError:
+        return False
+    try:
+        # A shared lock, so that two probes never refuse each other.
+        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def take_lock(scratch: Path) -> int | None:
+    """The descriptor that holds the lock; None when another run holds it.
+
+    No process inherits the descriptor, so the lock ends with this process
+    even when the script leaves one of its own running.
+    """
+    descriptor = os.open(
+        scratch / LOCK_NAME,
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+    )
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        return None
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def run_locked(
+    repository: Repository, forge: Forge, pr: PullRequest,
+    config: LocalCIConfiguration, scratch: Path,
+) -> dict:
+    """Run the script in a new checkout and post its result; the caller
+    holds the lock."""
+    checkout = scratch / CHECKOUT_NAME
+    problem = remove_checkout(checkout)
+    if problem is not None:
+        raise AgentSquadError(
+            f"cannot remove the checkout that an earlier run left: {problem}"
+        )
+    try:
+        clone(repository, pr.head, checkout)
+        run = run_script(config.script, checkout, scratch, pr.head)
+    except AgentSquadError as error:
+        problem = remove_checkout(checkout)
+        raise AgentSquadError(
+            f"{error}; nothing was posted"
+            + (f"; {problem}" if problem is not None else "")
+        ) from None
+    except BaseException:
+        remove_checkout(checkout)
+        raise
+    problem = remove_checkout(checkout)
+    result = "passed" if run.status == 0 else "failed"
+    log = read_log(run.log)
+    system = system_text()
+    kept = f"the script {result}, and its log is {run.log}" + (
+        f"; {problem}" if problem is not None else ""
+    )
+    try:
+        current = forge.pr(pr.number)
+    except AgentSquadError as error:
+        raise AgentSquadError(
+            f"nothing was posted, because pull request #{pr.number} could not"
+            f" be read again ({kept}): {error}"
+        ) from None
+    if current.head != pr.head:
+        raise GateError(
+            f"nothing was posted: the head of pull request #{pr.number}"
+            f" changed from {pr.head} to {current.head} ({kept})"
+        )
+    if current.state != "open":
+        raise GateError(
+            f"nothing was posted: pull request #{pr.number} is no longer open"
+            f" ({kept})"
+        )
+    body = comment_body(pr.head, result, config.script, system, run, log)
+    try:
+        comment = forge.comment(pr.number, body)
+    except AgentSquadError as error:
+        raise AgentSquadError(
+            "the forge did not confirm the comment with the result, so the"
+            f" comment may exist ({kept}): {error}"
+        ) from None
+    return {
+        "head": pr.head,
+        "result": result,
+        "script": config.script,
+        "system": system,
+        "started_at": run.started,
+        "ended_at": run.ended,
+        "exit_status": run.status if run.status >= 0 else None,
+        "signal": -run.status if run.status < 0 else None,
+        "log": {
+            "path": str(run.log), "lines": log.lines, "sha256": log.sha256,
+        },
+        "comment": {"id": comment.id, "created_at": comment.created_at},
+        "checkout_left": problem,
+        **({"exit_code": 3} if problem is not None else {}),
+    }
+
+
+def clone(repository: Repository, head: str, checkout: Path) -> None:
+    """Make a repository of its own at ``checkout``, detached at ``head``.
+
+    A linked worktree would share the Developer's branches, and the cleanup
+    after a merge keeps a scratch directory that holds one (spec §15). The
+    clone's remote is removed for the same reason: it is the Developer's
+    repository, which a push would reach.
+    """
+    environment = {
+        key: value for key, value in os.environ.items()
+        if key not in REPOSITORY_VARIABLES
+    }
+    for root, arguments in (
+        (repository.primary, (
+            "clone", "--quiet", "--no-checkout", "--origin", "origin", "--",
+            str(repository.primary), str(checkout),
+        )),
+        (checkout, ("checkout", "--quiet", "--detach", head)),
+        (checkout, ("remote", "remove", "origin")),
+    ):
+        try:
+            result = subprocess.run(
+                ["git", *arguments], cwd=root, shell=False,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=CLONE_TIMEOUT,
+                env=environment,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AgentSquadError(
+                f"git {arguments[0]} failed: {error}"
+            ) from None
+        if result.returncode:
+            raise AgentSquadError(
+                f"cannot make a checkout of {head}: "
+                + (result.stderr.strip() or f"git {arguments[0]} exited"
+                   f" {result.returncode}")
+            )
+
+
+def remove_checkout(checkout: Path) -> str | None:
+    """Remove the checkout if there is one; the reason when it stays."""
+    try:
+        if checkout.is_symlink():
+            checkout.unlink()
+        elif checkout.exists():
+            shutil.rmtree(checkout)
+    except OSError as error:
+        return f"the checkout {checkout} could not be removed: {error}"
+    return None
+
+
+def run_script(script: str, checkout: Path, scratch: Path, head: str) -> Run:
+    """Run the script, with no time limit, and keep its output in a new log
+    file. An interrupt ends the script as well."""
+    environment = {
+        key: value for key, value in os.environ.items()
+        if key not in TOKEN_VARIABLES + REPOSITORY_VARIABLES
+    }
+    descriptor, name = tempfile.mkstemp(
+        prefix=f"local-ci-{head[:7]}-", suffix=".log", dir=scratch,
+    )
+    started = utc_now()
+    with open(descriptor, "wb") as output:
+        try:
+            status = subprocess.run(
+                # Relative to the checkout, so that the name the script knows
+                # itself by holds no path of this machine.
+                [f"./{script}"], cwd=checkout, shell=False,
+                stdin=subprocess.DEVNULL, stdout=output,
+                stderr=subprocess.STDOUT, env=environment,
+            ).returncode
+        except OSError as error:
+            os.unlink(name)
+            raise AgentSquadError(
+                f"{shown(script)} could not be started:"
+                f" {error.strerror or error}"
+            ) from None
+    return Run(status, started, utc_now(), Path(name))
+
+
+def utc_now() -> str:
+    moment = datetime.fromtimestamp(time.time(), timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_log(path: Path) -> Log:
+    """The log's size, its hash, and its last lines as the comment shows
+    them: control characters visible, and long lines cut."""
+    digest = hashlib.sha256()
+    count = 0
+    last: deque[bytes] = deque(maxlen=FAILED_LOG_LINES)
+    with path.open("rb") as handle:
+        for line in handle:
+            digest.update(line)
+            count += 1
+            last.append(line)
+    lines = log_excerpt(
+        b"".join(last).decode("utf-8", "replace"), None
+    )["lines"]
+    return Log(count, digest.hexdigest(), tuple(
+        line if len(line) <= EXCERPT_WIDTH
+        else line[:EXCERPT_WIDTH] + " [cut]"
+        for line in lines
+    ))
+
+
+def comment_body(
+    head: str, result: str, script: str, system: str, run: Run, log: Log,
+) -> str:
+    """The comment that records a run; it names no path of this machine."""
+    if run.status >= 0:
+        end = f"exit status {run.status}"
+    else:
+        end = f"ended by signal {-run.status} ({signal_name(-run.status)})"
+    count = len(log.excerpt)
+    excerpt = "\n".join(log.excerpt)
+    # Longer than any run of backticks in the excerpt, so that none of its
+    # lines can end the block.
+    fence = "`" * max(3, 1 + longest_backticks(excerpt))
+    return "\n".join((
+        render_line("local_ci", head=head, result=result),
+        "",
+        f"A local CI run {result} on a clean checkout of {head}.",
+        "",
+        f"- Script: {code(script)}, {end}",
+        f"- Operating system: {system}",
+        f"- Started: {run.started}",
+        f"- Ended: {run.ended}",
+        f"- Full log: `{run.log.name}`, {log.lines} lines, SHA-256"
+        f" `{log.sha256}`",
+        "",
+        f"The last {count} of {log.lines} lines of the log:",
+        "",
+        fence + "text",
+        *([excerpt] if log.excerpt else []),
+        fence,
+    ))
+
+
+def signal_name(number: int) -> str:
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return "unnamed"
+
+
+def longest_backticks(text: str) -> int:
+    return max(map(len, re.findall("`+", text)), default=0)
+
+
+def code(text: str) -> str:
+    """``text`` as inline code, whatever backticks it holds."""
+    text = shown(text)
+    if "`" not in text:
+        return f"`{text}`"
+    fence = "`" * (1 + longest_backticks(text))
+    return f"{fence} {text} {fence}"
+
+
+def shown(text: str) -> str:
+    """A name for one line of text: no control character, no line break,
+    and the bytes of a path that is not UTF-8 as escapes."""
+    text = text.encode("utf-8", "surrogateescape").decode(
+        "utf-8", "backslashreplace")
+    return visible(text).replace("\n", "\\x0a").replace("\t", "\\x09")
+
+
+def system_text() -> str:
+    """The operating system's name and version, and the machine type."""
+    name, version = platform.system(), platform.release()
+    if name == "Darwin":
+        name, version = "macOS", platform.mac_ver()[0] or version
+    elif name == "Linux":
+        try:
+            distribution = platform.freedesktop_os_release()
+        except OSError:
+            pass
+        else:
+            # The distribution says more than the kernel's version does.
+            name = distribution["NAME"]
+            version = distribution.get("VERSION_ID", version)
+    return shown(f"{name} {version} ({platform.machine()})")
