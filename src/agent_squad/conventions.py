@@ -49,10 +49,15 @@ COPY_PATTERN = re.compile(
     rf'This Task is issue #{NUMBER}, "(?s:.*)", copied without rewording\.'
 )
 VERDICTS = ("approved", "changes_requested", "needs_human")
-DISPOSITIONS = ("fixed", "rejected", "needs-human")
+DISPOSITIONS = ("fixed", "rejected", "evidence", "decided", "needs-human")
+# The dispositions that change no code: a review of the same head is allowed
+# when every open blocking finding carries one of them (§7.5, #225).
+NO_FIX_DISPOSITIONS = ("rejected", "evidence", "decided")
 VERIFICATIONS = {
     "fixed": "VERIFIED fixed",
     "rejection-accepted": "VERIFIED rejection accepted",
+    "evidence-accepted": "VERIFIED evidence accepted",
+    "decision-applied": "VERIFIED decision applied",
     "not-fixed": "NOT FIXED",
 }
 PREFIXES = ("AGENT_SQUAD/", "[REV-", "DISPOSITION", "VERIFIED", "NOT FIXED")
@@ -86,11 +91,13 @@ PATTERNS = {
     "disposition": re.compile(
         r"DISPOSITION (?:(?P<fixed>fixed)"
         rf" (?P<sha>{SHA})|(?P<rejected>rejected)|"
+        rf"(?P<evidence>evidence)|(?P<decided>decided)"
+        rf" (?P<decision>{NUMBER})|"
         r"(?P<needs_human>needs-human))"
     ),
     "verification": re.compile(
-        r"(?P<verification>VERIFIED fixed|VERIFIED rejection accepted|NOT"
-        r" FIXED)"
+        r"(?P<verification>VERIFIED fixed|VERIFIED rejection accepted|"
+        r"VERIFIED evidence accepted|VERIFIED decision applied|NOT FIXED)"
     ),
 }
 LIST_PATTERN = re.compile(
@@ -144,8 +151,9 @@ def render_line(kind: str, **fields: object) -> str:
         )
     elif kind == "disposition":
         line = f'DISPOSITION {fields["disposition"]}'
-        if fields.get("sha") is not None:
-            line += f' {fields["sha"]}'
+        for name in ("sha", "decision"):
+            if fields.get(name) is not None:
+                line += f" {fields[name]}"
     elif kind == "verification":
         line = VERIFICATIONS.get(str(fields["verification"]), "")
     else:
@@ -683,6 +691,40 @@ def newer(a: Evidence | dict | None, b: Evidence | dict | None) -> bool:
     return a is not None and (b is None or order(a) > order(b))
 
 
+def cited_decision_problem(
+    decisions: list[dict], reviews: list[dict], finding: dict,
+    cited: int | str,
+) -> str | None:
+    """Why ``DISPOSITION decided <cited>`` may not answer ``finding``.
+
+    ``decisions`` and ``reviews`` are those ``derive`` accepted, so a comment
+    that is no decision, has a malformed header, or was posted by an account
+    without authority is not among them. A decision qualifies when it is
+    newer than the review that raised the finding and either names the
+    finding or is a Task amendment (§7.5, #225).
+    """
+    fid = finding["finding"]
+    decision = next(
+        (d for d in decisions if str(d["id"]) == str(cited)), None
+    )
+    if decision is None:
+        return f"{cited} names no valid DECISION comment on this PR"
+    if decision["finding"] == "none":
+        if decision["task"] is None:
+            return (
+                f"decision {cited} is a general decision that is not a Task"
+                f" amendment; cite a decision on {fid}"
+            )
+    elif decision["finding"] != fid:
+        return f'decision {cited} is on {decision["finding"]}, not {fid}'
+    opening = next(r for r in reviews if r["id"] == finding["opening_review"])
+    if not newer(decision, opening):
+        return (
+            f"decision {cited} is not newer than the review that raised {fid}"
+        )
+    return None
+
+
 def evidence_dict(evidence: Evidence) -> dict:
     return asdict(evidence)
 
@@ -884,14 +926,9 @@ def derive(
                 continue
             entry = {**evidence_dict(e), **parsed.fields}
             if parsed.kind == "disposition":
-                entry["value"] = (
-                    "fixed"
-                    if "fixed" in parsed.fields
-                    else (
-                        "rejected"
-                        if "rejected" in parsed.fields
-                        else "needs-human"
-                    )
+                entry["value"] = next(
+                    value for value in DISPOSITIONS
+                    if value.replace("-", "_") in parsed.fields
                 )
                 if entry["value"] == "fixed" and (
                     not ancestor(entry["sha"], pr.head)
@@ -905,6 +942,15 @@ def derive(
                             " absent from opening head",
                         )
                     continue
+                if entry["value"] == "decided":
+                    problem = cited_decision_problem(
+                        decisions, reviews, finding, entry["decision"]
+                    )
+                    if problem:
+                        if until is None:
+                            diagnostic("invalid_disposition", e, problem)
+                        continue
+                    entry["decision"] = int(entry["decision"])
                 disposition = entry
             else:
                 entry["value"] = parsed.fields["verification"]
@@ -1232,7 +1278,7 @@ def derive(
         and blocking
         and not all(
             f["latest_disposition"]
-            and f["latest_disposition"]["value"] == "rejected"
+            and f["latest_disposition"]["value"] in NO_FIX_DISPOSITIONS
             for f in blocking
         )
     )
@@ -1241,7 +1287,7 @@ def derive(
         "needs_decision": bool(needs_decision),
         "unanchored_findings": any(f["unanchored"] for f in blocking),
         "unaddressed_findings": bool(unaddressed),
-        "same_head_requires_rejections": same_head,
+        "same_head_requires_no_fix": same_head,
         "task_amended": newer(amendment, latest),
         "budget_exhausted": used >= effective,
         "not_pushed": (

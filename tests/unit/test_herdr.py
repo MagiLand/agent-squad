@@ -467,7 +467,7 @@ class LaunchGateTests(unittest.TestCase):
             "needs_decision",
             "unanchored_findings",
             "unaddressed_findings",
-            "same_head_requires_rejections",
+            "same_head_requires_no_fix",
             "budget_exhausted",
             "reviewer_live",
         )
@@ -494,7 +494,7 @@ class LaunchGateTests(unittest.TestCase):
 
         state = {
             "gates": {
-                "same_head_requires_rejections": True,
+                "same_head_requires_no_fix": True,
                 "task_amended": True,
                 "budget_exhausted": False,
                 "reviewer_live": False,

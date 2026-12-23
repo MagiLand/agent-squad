@@ -22,7 +22,7 @@ account name, finding ID, or commit ID is stored, no path or branch of the
 repository, and no pattern of its configuration. No content of a client
 repository leaves that repository through this file.
 
-This is schema version 5. Version 1, introduced by
+This is schema version 6. Version 1, introduced by
 [#148](https://github.com/MagiLand/agent-squad/issues/148), recorded CLI runs
 only; version 2 adds `outcome`
 ([#184](https://github.com/MagiLand/agent-squad/issues/184)); version 3 adds
@@ -33,7 +33,10 @@ only; version 2 adds `outcome`
 and `paths_configured` to the outcome of `review post`
 ([#200](https://github.com/MagiLand/agent-squad/issues/200)); version 5 adds
 `findings_unchanged_since_first_pass` to the outcome of `review post`
-([#228](https://github.com/MagiLand/agent-squad/issues/228)). An outcome
+([#228](https://github.com/MagiLand/agent-squad/issues/228)); version 6 adds
+the words `evidence` and `decided` to `disposition`, and `evidence-accepted`
+and `decision-applied` to `verification`, in the outcome of `thread reply`
+([#225](https://github.com/MagiLand/agent-squad/issues/225)). An outcome
 describes a write but is not the record of it: reviews, decisions, and stops
 stay on the forge, which remains their record.
 
@@ -76,7 +79,7 @@ Each event has exactly these keys, in this order:
 
 | Field | Value |
 | --- | --- |
-| `schema_version` | `5` |
+| `schema_version` | `6` |
 | `id` | a random version 4 UUID in its lowercase hyphenated form |
 | `time` | UTC time at the end of the run, `YYYY-MM-DDTHH:MM:SS.mmmZ` |
 | `tool_version` | the package version, such as `0.7.0` |
@@ -165,8 +168,8 @@ Each outcome has exactly these keys, in this order:
 | `review post` | `paths_instructions` | `true` when the PR touches the `instructions` group, otherwise `false`; `null` when the path check failed |
 | `review post` | `paths_ci` | `true` when the PR touches the `ci` group, otherwise `false`; `null` when the path check failed |
 | `review post` | `paths_configured` | `true` when the PR touches a file that a pattern of `review_before_merge_paths` matches, otherwise `false`; `null` when the configuration has no pattern, and when the path check failed |
-| `thread reply` | `disposition` | `fixed`, `rejected`, or `needs-human`, as given; otherwise `null` |
-| `thread reply` | `verification` | `fixed`, `rejection-accepted`, or `not-fixed`, as given; otherwise `null` |
+| `thread reply` | `disposition` | `fixed`, `rejected`, `evidence`, `decided`, or `needs-human`, as given; otherwise `null` |
+| `thread reply` | `verification` | `fixed`, `rejection-accepted`, `evidence-accepted`, `decision-applied`, or `not-fixed`, as given; otherwise `null` |
 | `thread reply` | `rejection` | `not-pursued` for `--not-pursued`, `deferred` for `--deferred-to` (the issue number is not recorded), otherwise `null` |
 | `decision post` | `kind` | the kind on the Decision record line: `finding`, `task-approval`, `task-amendment`, `continuation`, `budget`, `hold-release`, `answer`, or `closing-pass`; `null` for a standing merge instruction or its withdrawal |
 | `decision post` | `merge_instruction` | `record` or `withdraw`, as given; otherwise `null` |
@@ -467,9 +470,11 @@ attach a pass to its Reviewer launch ([Report](#report)).
 - **Versions.** A version 1 event has no `outcome` key, a version 2
   `review post` outcome has no `closing_pass` or `deferred` key, and a
   version 3 one has none of the six keys that version 4 adds, and a
-  version 4 one has no `findings_unchanged_since_first_pass`. One month's
-  file can hold events of every version up to 5, because the version
-  changes with the installed CLI. Older events are not rewritten.
+  version 4 one has no `findings_unchanged_since_first_pass`. A
+  `thread reply` outcome before version 6 never holds `evidence`, `decided`,
+  `evidence-accepted`, or `decision-applied`. One month's file can hold
+  events of every version up to 6, because the version changes with the
+  installed CLI. Older events are not rewritten.
 - **Closing passes.** To see what a closing pass changes, take the passes to
   approval after a `stop post` event whose `reason` is `budget`, split by the
   `kind` of the first `decision post` event for the same PR that comes after

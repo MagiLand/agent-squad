@@ -1106,6 +1106,61 @@ class GrammarTests(unittest.TestCase):
                     with self.assertRaises(AgentSquadError):
                         parse_line(malformed)
 
+    def test_evidence_and_decided_lines(self) -> None:
+        # #225: the dispositions and verifications that change no code.
+        for options, line, fields in (
+            ({"disposition": "evidence"}, "DISPOSITION evidence",
+             {"evidence": "evidence"}),
+            ({"disposition": "decided", "decision": 7604564576},
+             "DISPOSITION decided 7604564576",
+             {"decided": "decided", "decision": "7604564576"}),
+            ({"verification": "evidence-accepted"},
+             "VERIFIED evidence accepted",
+             {"verification": "VERIFIED evidence accepted"}),
+            ({"verification": "decision-applied"},
+             "VERIFIED decision applied",
+             {"verification": "VERIFIED decision applied"}),
+        ):
+            kind = next(iter(options))
+            with self.subTest(line=line):
+                self.assertEqual(render_line(kind, **options), line)
+                parsed = parse_line(line)
+                self.assertEqual((parsed.kind, parsed.fields),
+                                 (kind, fields))
+        for line in (
+            "DISPOSITION decided", "DISPOSITION decided ",
+            "DISPOSITION decided 07", "DISPOSITION decided 0",
+            "DISPOSITION decided +7", "DISPOSITION decided -7",
+            "DISPOSITION decided 7a", "DISPOSITION decided REV-7",
+            "DISPOSITION decided 7 8", "DISPOSITION decided 7 ",
+            "DISPOSITION decided  7", "DISPOSITION decided \u0667",
+            "DISPOSITION evidence 7", "DISPOSITION evidence supplied",
+            f"DISPOSITION evidence {J}", "DISPOSITION evidence ",
+            "DISPOSITION Evidence", "DISPOSITION EVIDENCE",
+            "DISPOSITION Decided 7", "DISPOSITION DECIDED 7",
+            "VERIFIED Evidence accepted", "VERIFIED decision Applied",
+            "VERIFIED evidence", "VERIFIED decision",
+            "VERIFIED evidence accepted 7", "VERIFIED decision applied 7",
+            "VERIFIED evidence applied", "VERIFIED decision accepted",
+        ):
+            with (
+                self.subTest(malformed=line),
+                self.assertRaisesRegex(AgentSquadError, "malformed"),
+            ):
+                parse_line(line)
+        for options in (
+            {"disposition": "decided"},
+            {"disposition": "decided", "sha": J},
+            {"disposition": "evidence", "decision": 7},
+            {"disposition": "rejected", "decision": 7},
+            {"disposition": "fixed", "sha": J, "decision": 7},
+        ):
+            with (
+                self.subTest(options=options),
+                self.assertRaises(AgentSquadError),
+            ):
+                render_line("disposition", **options)
+
     def test_malformed_tag_variants(self) -> None:
         line = render_line("review", pr=1, head=H, base=A, verdict="approved")
         for invalid in [
@@ -1815,6 +1870,133 @@ class DerivedStateTests(unittest.TestCase):
         approved = replace(s, reviews=(*s.reviews, review(16)))
         self.assertEqual(derive_state(approved)["next_action"], "approved")
 
+    def test_answers_without_a_fix_allow_a_review_of_the_same_head(
+        self,
+    ) -> None:
+        # #225, for every pair of answers on two open blocking findings.
+        gate = "same_head_requires_no_fix"
+        s = snapshot(
+            reviews=(review(10, "changes_requested", findings=(
+                "REV-1 [blocking] Finding\nREV-2 [blocking] Finding")),),
+            conversation=(decision(14, body=TASK),),
+        )
+        answers = {
+            "rejected": "DISPOSITION rejected",
+            "evidence": "DISPOSITION evidence",
+            "decided": "DISPOSITION decided 14",
+            "needs-human": "DISPOSITION needs-human",
+            None: None,
+        }
+        for first, one in answers.items():
+            for second, two in answers.items():
+                replies = [
+                    reply(ident, body, root_id=root_id)
+                    for ident, body, root_id in ((15, one, 11), (16, two, 12))
+                    if body is not None
+                ]
+                state = derive_state(replace(s, comments=(
+                    root(11), root(12, fid="REV-2"), *replies)))
+                with self.subTest(first=first, second=second):
+                    self.assertEqual(
+                        [f["latest_disposition"]
+                         and f["latest_disposition"]["value"]
+                         for f in state["findings"]], [first, second])
+                    self.assertEqual(
+                        state["gates"][gate],
+                        bool({first, second} & {"needs-human", None}))
+
+    def test_a_decided_line_cites_a_qualifying_decision(self) -> None:
+        # #225: newer than the opening review, from an account with
+        # authority, and on this finding or a Task amendment.
+        reviews = (review(10, "changes_requested",
+                          findings="REV-1 [blocking] Finding"),)
+        for cited, comment, message in (
+            (13, decision(13, finding="REV-1"), None),
+            (13, decision(13, finding="REV-1", author="human"), None),
+            (13, decision(13, body=TASK), None),
+            (12, decision(13, finding="REV-1"), "12 names no valid DECISION"),
+            (13, decision(13, finding="REV-1", author="reviewer"),
+             "13 names no valid DECISION"),
+            (13, evidence(13, "DECISION finding=REV-1", "dev"),
+             "13 names no valid DECISION"),
+            # A Task heading in a decision on a finding is malformed (§7.9).
+            (13, decision(13, finding="REV-1", body=TASK),
+             "13 names no valid DECISION"),
+            (13, decision(13, finding="REV-2"),
+             "decision 13 is on REV-2, not REV-1"),
+            (13, decision(13), "decision 13 is a general decision"),
+            (13, decision(13, body=MERGE_INSTRUCTION),
+             "decision 13 is a general decision"),
+            (9, decision(9, finding="REV-1"), "decision 9 is not newer"),
+            (9, decision(9, body=TASK), "decision 9 is not newer"),
+        ):
+            answer = reply(20, f"DISPOSITION decided {cited}\n\nSettled.")
+            state = derive_state(snapshot(
+                reviews=reviews, comments=(root(), answer),
+                conversation=(comment,)))
+            [item] = state["findings"]
+            details = [d["detail"] for d in state["diagnostics"]
+                       if d["kind"] == "invalid_disposition"]
+            with self.subTest(cited=cited, message=message):
+                if message is None:
+                    self.assertEqual(details, [])
+                    self.assertEqual(
+                        (item["latest_disposition"]["value"],
+                         item["latest_disposition"]["decision"]),
+                        ("decided", cited))
+                    # The decision settles nothing without a verification.
+                    self.assertFalse(item["settled"])
+                else:
+                    self.assertEqual(len(details), 1)
+                    self.assertIn(message, details[0])
+                    self.assertIsNone(item["latest_disposition"])
+                    self.assertEqual(state["unaddressed_findings"], ["REV-1"])
+
+    def test_an_ignored_decided_line_leaves_the_earlier_answer(self) -> None:
+        state = derive_state(snapshot(
+            reviews=(review(10, "changes_requested",
+                            findings="REV-1 [blocking] Finding"),),
+            comments=(root(), reply(12, "DISPOSITION rejected"),
+                      reply(13, "DISPOSITION decided 99")),
+        ))
+        self.assertEqual(
+            state["findings"][0]["latest_disposition"]["value"], "rejected")
+
+    def test_equal_instants_order_a_cited_decision_by_id(self) -> None:
+        # §7.1: equal instants are ordered by ascending forge ID.
+        opening = review(10, "changes_requested",
+                         findings="REV-1 [blocking] Finding")
+        for ident, accepted in ((9, False), (13, True)):
+            same = replace(decision(ident, finding="REV-1"),
+                           created_at=opening.evidence.created_at)
+            state = derive_state(snapshot(
+                reviews=(opening,), conversation=(same,),
+                comments=(root(), reply(20, f"DISPOSITION decided {ident}")),
+            ))
+            with self.subTest(ident=ident):
+                self.assertEqual(
+                    state["findings"][0]["latest_disposition"] is not None,
+                    accepted)
+
+    def test_each_verification_but_not_fixed_settles_a_finding(self) -> None:
+        for line, settled in (
+            ("VERIFIED fixed", True),
+            ("VERIFIED rejection accepted", True),
+            ("VERIFIED evidence accepted", True),
+            ("VERIFIED decision applied", True),
+            ("NOT FIXED", False),
+        ):
+            state = derive_state(snapshot(
+                reviews=(review(10, "changes_requested",
+                                findings="REV-1 [blocking] Finding"),
+                         review(14)),
+                comments=(root(), reply(12, "DISPOSITION evidence"),
+                          reply(13, line, author="reviewer")),
+            ))
+            with self.subTest(line=line):
+                self.assertEqual(state["findings"][0]["settled"], settled)
+                self.assertEqual(state["approval"]["approved"], settled)
+
     def test_fixed_commit_ancestry_and_authorship(self) -> None:
         base = snapshot(
             reviews=(
@@ -1896,7 +2078,7 @@ class DerivedStateTests(unittest.TestCase):
             conversation=(decision(11),),
         )
         state = derive_state(s)
-        self.assertFalse(state["gates"]["same_head_requires_rejections"])
+        self.assertFalse(state["gates"]["same_head_requires_no_fix"])
         self.assertEqual(state["next_action"], "launch_review")
 
     def test_fallback_association_unanchored_and_optional(self) -> None:

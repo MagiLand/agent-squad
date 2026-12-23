@@ -32,6 +32,7 @@ from .conventions import (
     PREFIXES,
     RECOMMENDATIONS,
     allocate_id,
+    cited_decision_problem,
     copied_task,
     derive,
     first_line,
@@ -1820,6 +1821,7 @@ def compose_reply(
     *,
     disposition: str | None = None,
     sha: str | None = None,
+    decision: int | None = None,
     not_pursued: bool = False,
     deferred_to: int | None = None,
     verification: str | None = None,
@@ -1850,8 +1852,16 @@ def compose_reply(
         prose = "Not pursued: " + prose
     elif deferred_to is not None:
         prose = f"Deferred to #{deferred_to}:" + (" " + prose if prose else "")
+    if disposition == "evidence" and not prose:
+        raise AgentSquadError(
+            "--disposition evidence requires a --body that says what was"
+            " supplied and where"
+        )
     if disposition is not None:
-        line = render_line("disposition", disposition=disposition, sha=sha)
+        line = render_line(
+            "disposition", disposition=disposition, sha=sha,
+            decision=decision,
+        )
     elif verification is not None:
         line = render_line("verification", verification=verification)
     else:
@@ -1868,6 +1878,7 @@ def reply_thread(
     *,
     disposition: str | None = None,
     sha: str | None = None,
+    decision: int | None = None,
     not_pursued: bool = False,
     deferred_to: int | None = None,
     verification: str | None = None,
@@ -1876,6 +1887,7 @@ def reply_thread(
         body,
         disposition=disposition,
         sha=sha,
+        decision=decision,
         not_pursued=not_pursued,
         deferred_to=deferred_to,
         verification=verification,
@@ -1919,6 +1931,12 @@ def reply_thread(
                 "fixed SHA must name a local commit absent from the finding"
                 " opening head"
             )
+    if decision is not None:
+        problem = cited_decision_problem(
+            state["decisions"], state["reviews"], finding, decision
+        )
+        if problem:
+            raise AgentSquadError(f"--decision: {problem}")
     reply = forge.reply(number, finding["root"]["id"], body)
     events.outcome(lambda: {
         "disposition": disposition,

@@ -520,7 +520,7 @@ class OutcomeTests:
         """The latest event's outcome, checking its command and exit."""
         event = read_events(self.store)[-1]
         self.assertEqual(list(event), list(FIELDS))
-        self.assertEqual(event["schema_version"], 5)
+        self.assertEqual(event["schema_version"], 6)
         self.assertEqual(
             (event["group"], event["command"], event["exit_code"]),
             (group, command, exit_code),
