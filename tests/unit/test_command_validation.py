@@ -180,6 +180,30 @@ class ReplyCompositionTests(unittest.TestCase):
             with self.subTest(options=options, prose=prose):
                 self.assertEqual(compose_reply(prose, **options), expected)
 
+    def test_evidence_and_decided_write_their_lines(self) -> None:
+        # #225.
+        for options, prose, expected in (
+            ({"disposition": "evidence"}, "\nIn the report.\n",
+             "DISPOSITION evidence\n\nIn the report."),
+            ({"disposition": "decided", "decision": 7}, "Not fixed here.",
+             "DISPOSITION decided 7\n\nNot fixed here."),
+            ({"disposition": "decided", "decision": 7}, " \n",
+             "DISPOSITION decided 7"),
+            ({"verification": "evidence-accepted"}, "Read it.",
+             "VERIFIED evidence accepted\n\nRead it."),
+            ({"verification": "decision-applied"}, "",
+             "VERIFIED decision applied"),
+        ):
+            with self.subTest(options=options, prose=prose):
+                self.assertEqual(compose_reply(prose, **options), expected)
+        for prose in ("", " \n\t"):
+            with (
+                self.subTest(prose=prose),
+                self.assertRaisesRegex(
+                    AgentSquadError, "--disposition evidence requires"),
+            ):
+                compose_reply(prose, disposition="evidence")
+
     def test_protocol_text_in_the_body_names_the_option(self) -> None:
         for body, option in (
             ("VERIFIED fixed", "--verification"),
@@ -342,6 +366,47 @@ class ReplyOptionTests(unittest.TestCase):
         ):
             with self.subTest(options=options, role=role):
                 self.assertIn(error, self.refuse(*options, role=role))
+
+    def test_decision_option_goes_with_decided_only(self) -> None:
+        # #225: exit 2 before any forge call.
+        needs = "--decision requires --disposition decided"
+        for options, role, error in (
+            (("--disposition", "decided"), "implementer",
+             "--disposition decided requires --decision"),
+            (("--disposition", "fixed", "--sha", SHA, "--decision", "7"),
+             "implementer", needs),
+            (("--disposition", "rejected", "--decision", "7"),
+             "implementer", needs),
+            (("--disposition", "evidence", "--decision", "7"),
+             "implementer", needs),
+            (("--disposition", "needs-human", "--decision", "7"),
+             "implementer", needs),
+            (("--decision", "7"), "implementer", needs),
+            (("--verification", "decision-applied", "--decision", "7"),
+             "reviewer", needs),
+            (("--disposition", "decided", "--decision", "7", "--sha", SHA),
+             "implementer", "--sha requires --disposition fixed"),
+            (("--disposition", "decided", "--decision", "7",
+              "--not-pursued"), "implementer",
+             "require --disposition rejected"),
+            (("--disposition", "decided", "--decision", "7"), "reviewer",
+             "--disposition requires --as implementer"),
+            *((("--disposition", "decided", "--decision", value),
+               "implementer", "positive decimal integer")
+              for value in ("0", "07", "abc", "+7", "7 ", "")),
+        ):
+            with self.subTest(options=options, role=role):
+                self.assertIn(error, self.refuse(*options, role=role))
+        with (
+            patch("agent_squad.cli.execute", return_value={}) as execute,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main([
+                "thread", "reply", "--as", "implementer", "--pr", "1",
+                "--finding", "REV-1", "--body", "unused.md",
+                "--disposition", "decided", "--decision", "7",
+            ]), 0)
+        self.assertEqual(execute.call_args.args[0].decision, 7)
 
     def test_valid_combinations_reach_execution(self) -> None:
         for options, role in (

@@ -28,7 +28,7 @@ from . import __version__
 if TYPE_CHECKING:
     from .initialization import ForgeConfiguration
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 FIELDS = (
     "schema_version", "id", "time", "tool_version", "project", "forge",
     "group", "command", "role", "pr", "issue", "exit_code", "duration_ms",

@@ -172,6 +172,7 @@ def parser() -> argparse.ArgumentParser:
     tag.add_argument("--disposition", choices=DISPOSITIONS)
     tag.add_argument("--verification", choices=tuple(VERIFICATIONS))
     threads["reply"].add_argument("--sha")
+    threads["reply"].add_argument("--decision", type=positive_argument)
     reason = threads["reply"].add_mutually_exclusive_group()
     reason.add_argument("--not-pursued", action="store_true")
     reason.add_argument("--deferred-to", type=positive_argument)
@@ -385,6 +386,7 @@ def execute(args: argparse.Namespace) -> dict:
             commands.read_file(args.body),
             disposition=args.disposition,
             sha=args.sha,
+            decision=args.decision,
             not_pursued=args.not_pursued,
             deferred_to=args.deferred_to,
             verification=args.verification,
@@ -482,6 +484,10 @@ def reply_option_error(args: argparse.Namespace) -> str | None:
         return "--sha requires --disposition fixed"
     if args.sha is not None and re.fullmatch(SHA, args.sha) is None:
         return "--sha must be a full lowercase commit SHA"
+    if args.disposition == "decided" and args.decision is None:
+        return "--disposition decided requires --decision <id>"
+    if args.disposition != "decided" and args.decision is not None:
+        return "--decision requires --disposition decided"
     if args.disposition != "rejected" and (
         args.not_pursued or args.deferred_to is not None
     ):

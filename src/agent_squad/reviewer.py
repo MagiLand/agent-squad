@@ -1036,7 +1036,7 @@ def launch(
         if active
         and name != "task_amended"
         and not (
-            name == "same_head_requires_rejections" and gates["task_amended"]
+            name == "same_head_requires_no_fix" and gates["task_amended"]
         )
     ]
     if state["pr"]["merged"] or state["pr"]["state"] != "open":

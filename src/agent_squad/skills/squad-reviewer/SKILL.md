@@ -133,18 +133,37 @@ Verify only after the surveys of section 5: write no probe or trial fix before
 them. For every thread, blocking or optional, whose disposition is newer than its
 last verification, run the stated checks and inspect the cited evidence. Reply with
 `agent-squad thread reply --as reviewer --pr <N> --finding REV-<n>
---verification <fixed|rejection-accepted|not-fixed> --body <file>`. The body
-file holds the exact commands and results as prose; the CLI writes the
-verification line and refuses a body that begins with protocol text. Never
-accept a reply on trust. Verify compliance with any relevant Developer decision.
-Without a Developer decision on the finding, accept a rejection of a blocking
-finding only when its evidence shows that the finding is wrong or already
-satisfied. A reply that grants the defect is verified as `not-fixed`, whatever
-it says about how seldom the defect is reached or how little it matters: a
-disagreement about severity is the Developer's to decide. When a Developer
-decision on the finding says that it is not fixed in this PR, verify a
-rejection that cites the decision as `rejection-accepted`; the latest decision
-that names a finding is authoritative for it.
+--verification
+<fixed|rejection-accepted|evidence-accepted|decision-applied|not-fixed> --body
+<file>`. The body file holds the exact commands and results as prose; the CLI
+writes the verification line and refuses a body that begins with protocol text.
+Never accept a reply on trust. Verify compliance with any relevant Developer
+decision.
+
+The CLI does not check that a verification matches the disposition it answers.
+Use `fixed` for `fixed`, `rejection-accepted` for `rejected`,
+`evidence-accepted` for `evidence`, `decision-applied` for `decided`, and
+`not-fixed` for any of them when it does not hold:
+
+- `rejected`: accept a rejection of a blocking finding only when its evidence
+  shows that the finding is wrong or already satisfied. A reply that grants the
+  defect is verified as `not-fixed`, whatever it says about how seldom the
+  defect is reached or how little it matters: a disagreement about severity is
+  the Developer's to decide. A `rejected` reply on a blocking thread that rests
+  only on a Developer decision, or on evidence produced after the finding, is
+  answered `not-fixed`, and the body names the disposition to use, `decided` or
+  `evidence`.
+- `evidence`: accept it only when the evidence exists where the reply says, you
+  have checked it by execution, and it meets what the finding asked for.
+- `decided`: when a Developer decision on the finding says that it is not fixed
+  in this PR, the Implementer answers with `decided`, which you verify as
+  `decision-applied`. Accept it only when the cited decision is the latest
+  decision that names the finding, or a Task amendment that removed or changed
+  the requirement the finding rests on, and the PR complies with it. The latest
+  decision that names a finding is authoritative for it: when one is newer than
+  the cited decision or Task amendment, the newer one governs, and a reply that
+  does not comply with it is answered `not-fixed`.
+
 Before verifying a fix as `fixed`, check that it covers every site its finding
 named (section 5). In a closing pass, verify every disposition by execution
 exactly as outside one; a fix that does not hold is still NOT FIXED. Verify a
@@ -389,7 +408,8 @@ is always empty. Then:
   that result.
 - Request evidence the Implementer can supply, such as a test list, a
   duration, or an earlier run, through a finding; it is blocking when an
-  acceptance criterion depends on it.
+  acceptance criterion depends on it. The Implementer answers such a finding
+  with `evidence` (section 4).
 
 ## 6. Severity and follow-up policy
 

@@ -427,12 +427,21 @@ writes the protocol text and refuses a body that begins with it. Choose:
   verification command. The commit must be reachable from the new head and not
   from the head where the finding was raised.
 - `--disposition rejected`: for a blocking thread, cite concrete existing code,
-  tests, or evidence that demonstrates the finding is wrong, or cite the
-  Developer's decision on the finding that it is not fixed in this PR (below). On an optional
+  tests, or evidence that demonstrates the finding is wrong. On an optional
   thread, add `--not-pursued` and start the body with the reason, or add
   `--deferred-to <issue>` naming an open issue of the same repository.
   `thread reply` refuses an optional rejection without one of them and reads
   the referenced issue to reject a missing or closed issue or a pull request.
+- `--disposition evidence`: for a finding that you answer with evidence
+  supplied after it, without a commit. State what you supplied and where it
+  is, for example a test run recorded in the PR's report. `thread reply`
+  refuses an empty body.
+- `--disposition decided --decision <id>`: for a finding that a Developer
+  decision or a Task amendment settles without a fix in this PR. Cite the
+  decision and say how it settles the finding. `<id>` is the `id` of that
+  decision under `decisions` in `status --json`. `thread reply` accepts only a
+  decision on this finding or a Task amendment, newer than the review that
+  raised the finding.
 - `--disposition needs-human`: name the decision requiring Developer authority;
   follow section 7 before seeking another review.
 
@@ -441,10 +450,21 @@ optional. Fix it. When you judge that the fix does not belong in this PR, use
 `--disposition needs-human` and name that decision; section 7 says how the
 question goes to the Developer and how the answer is recorded. When the
 Developer decides that the finding is not fixed in this PR, record the
-decision on the finding and then reply `--disposition rejected`, citing it.
-When the decision asks for a follow-up issue, the finding goes into the PR's
-follow-up issue as section 6 states, and the reply names that issue in its
-text.
+decision on the finding and then reply `--disposition decided --decision
+<id>`, citing it. When the decision asks for a follow-up issue, the finding
+goes into the PR's follow-up issue as section 6 states, and the reply names
+that issue in its text. After a Task amendment that settles the finding, reply
+`--disposition decided --decision <id>` with the amendment's ID.
+
+When the Developer ruled on a finding in another general decision, such as a
+`continuation` after a stop, first record that ruling as a decision on the
+finding with `decision post --finding REV-<n>`, quoting the Developer as
+section 7 allows, and then reply `decided`, citing it. When `thread reply`
+refuses `decided` with exit 1, post no other disposition in its place on your
+own. When the Developer has ruled on the finding and the ruling is not
+recorded as a decision on the finding, record it in that way and reply
+`decided` again, citing that decision. When the Developer has not ruled on it,
+reply `--disposition needs-human`.
 
 On an optional thread, `thread reply` refuses an Implementer reply without
 `--disposition`. On a deferred finding (`deferred: true` in `status --json`),
@@ -454,15 +474,16 @@ included; section 6 says how to dispose of one.
 An optional thread never blocks approval, but it blocks `reviewer launch`
 and `pr merge` until it carries a disposition newer than its latest
 verification, unless it is settled. The existing rules for `--disposition
-fixed` and `needs-human` apply to every thread.
+fixed`, `evidence`, `decided`, and `needs-human` apply to every thread.
 
 After `NOT FIXED`, supply a new disposition. After fixes, run relevant tests,
 commit, push, and update `pr report`. Reapply the hold rule to the whole PR
 and withdraw the standing instruction if a hold now applies. Then run
 `reviewer launch --pr <PR>` after section 3's wait for checks; at a new head
 the launch closes the finished Reviewer itself (section 3). A same-head review
-is allowed when every unsettled blocking disposition is rejected, or after a
-Task amendment; it is not a substitute for committing and pushing fixes.
+is allowed when every unsettled blocking disposition is `rejected`,
+`evidence`, or `decided`, or after a Task amendment; it is not a substitute
+for committing and pushing fixes.
 Before the launch of a same-head review, close the finished Reviewer with
 `reviewer close --pr <PR>` (section 3).
 
