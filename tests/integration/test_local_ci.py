@@ -455,6 +455,13 @@ class LocalCIContract:
             f.git("clone", str(f.repo), str(self.checkout))
             return self.checkout
 
+        def put_back_after_another_run() -> Path:
+            kill_a_run()
+            aside = self.checkout.rename(f.root / "aside")
+            self.plan("exit 0")
+            self.local_ci()
+            return aside.rename(self.checkout)
+
         self.scratch.mkdir(parents=True)
         for name, make in (
             ("worktree", lambda: worktree(self.checkout)),
@@ -464,6 +471,7 @@ class LocalCIContract:
             ("directory in a killed run's place", in_place_of_a_killed_run),
             ("repository in a killed run's place",
              repository_in_place_of_a_killed_run),
+            ("checkout set aside and put back", put_back_after_another_run),
             ("symbolic link", link),
         ):
             with self.subTest(name=name):
