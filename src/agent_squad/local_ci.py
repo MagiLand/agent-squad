@@ -413,10 +413,13 @@ class Checkout:
 
     def is_marked(self) -> bool:
         """Whether the last run that held the lock made what is here."""
+        git = self.path / ".git"
         try:
-            if not stat.S_ISDIR(os.lstat(self.path).st_mode):
+            # Behind a link, a removal would reach what is not in the clone.
+            if not all(stat.S_ISDIR(os.lstat(directory).st_mode)
+                       for directory in (self.path, git)):
                 return False
-            mark = (self.path / ".git" / MARK_NAME).read_bytes()
+            mark = (git / MARK_NAME).read_bytes()
         except OSError:
             return False
         return mark != b"" and mark == os.pread(self.lock, 64, 0)

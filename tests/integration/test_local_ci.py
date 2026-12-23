@@ -534,6 +534,21 @@ class LocalCIContract:
                 self.assertEqual(self.local_ci()["result"], "passed")
                 self.assertFalse(self.checkout.exists())
 
+    def test_a_removal_follows_no_link(self) -> None:
+        # REV-1 of PR #239: the mark is there, but outside the checkout.
+        self.plan('mv .git "$OUT/moved" && ln -s "$OUT/moved" .git')
+        result = self.exit_three()
+        self.assertEqual(result["result"], "passed")
+        self.assertIn(str(self.checkout), result["checkout_left"])
+        self.assertTrue((self.out / "moved/HEAD").exists())
+        self.assertTrue((self.out / "moved/agent-squad-local-ci").exists())
+        shutil.rmtree(self.checkout)
+        # A link beside ``.git`` goes, and what it names stays.
+        self.plan('mkdir "$OUT/kept" && : > "$OUT/kept/file"'
+                  ' && ln -s "$OUT/kept" linked')
+        self.assertIsNone(self.local_ci()["checkout_left"])
+        self.assertTrue((self.out / "kept/file").exists())
+
     def test_a_worktree_the_script_put_in_place_is_kept(self) -> None:
         # REV-1 of PR #239: the same guard holds after the script ran.
         repo = shlex.quote(str(self.f.repo))
