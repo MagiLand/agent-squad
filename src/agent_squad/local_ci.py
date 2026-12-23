@@ -559,8 +559,9 @@ def clone(checkout: Checkout, head: str, environment: dict[str, str]) -> None:
         **environment, **{name: os.environ[name] for name in PLAIN_GIT},
     }
     path, primary = str(checkout.path), str(checkout.primary)
-    # Git copies its template into ``.git`` before it writes anything else
-    # there, so also a clone that was cut short has the mark.
+    # Git copies its template when it creates ``.git``, before the objects,
+    # so a clone that is cut short later has the mark. One that is cut short
+    # at that very moment lacks it and stays.
     with tempfile.TemporaryDirectory(
         prefix="local-ci-template-", dir=checkout.path.parent,
     ) as template:
