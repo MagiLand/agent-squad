@@ -3129,6 +3129,10 @@ class OtherHeadsSkillTests(unittest.TestCase):
                         else "") + (
                         ", [#195](https://github.com/MagiLand/agent-squad/"
                         "issues/195)" if destination in ("§4.3", "§20")
+                        else "") + (
+                        ", [#225](https://github.com/MagiLand/agent-squad/"
+                        "issues/225)" if destination in (
+                            "§8.3", "§12.2", "§16.1", "§16.2", "§20")
                         else "") + " |"))
         # No other row names this change.
         self.assertEqual(sum(
@@ -3670,16 +3674,19 @@ class ReaderSkillTests(unittest.TestCase):
             "the Reviewer and not a role: it has no forge identity, posts "
             "nothing, and decides nothing.\n_Avoid_: sub-reviewer, "
             "specialist reviewer, second reviewer\n", glossary)
-        # The rows of the sections this change edits end with it, and no
-        # other row names it.
-        link = ", [#195](https://github.com/MagiLand/agent-squad/issues/195) |"
+        # The rows of the sections this change edits end with it, or with it
+        # and #225, and no other row names it.
+        link = ", [#195](https://github.com/MagiLand/agent-squad/issues/195)"
+        later = ", [#225](https://github.com/MagiLand/agent-squad/issues/225)"
         for destination in ("§3.5", "§4.3", "§7.3", "§12.3", "§12.4", "§19",
                             "§20"):
             with self.subTest(destination=destination):
                 rows = [line for line in self.spec_raw.splitlines()
                         if line.startswith(f"| [{destination}](")]
                 self.assertEqual(len(rows), 1)
-                self.assertTrue(rows[0].endswith(link))
+                self.assertTrue(rows[0].endswith(link + (
+                    later if destination in ("§7.3", "§12.3", "§20")
+                    else "") + " |"))
         self.assertEqual(sum(
             "issues/195)" in line for line in self.spec_raw.splitlines()
             if line.startswith("| [§")), 7)
