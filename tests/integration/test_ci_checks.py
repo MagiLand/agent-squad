@@ -617,6 +617,25 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
                 if c["arguments"][:1] == ["api"]
                 and "/actions/runs?" in c["arguments"][1]]
 
+    def test_both_reads_tell_a_waiting_check_from_a_running_one(self) -> None:
+        # #236: GraphQL writes a check run's status in upper case.
+        since = "2026-12-22T10:00:00Z"
+        for read in self.READS:
+            for row, expected in (
+                (self.waiting(since), (since, False)),
+                (self.running(since), (None, True)),
+            ):
+                with self.subTest(read=read, status=row["status"]):
+                    self.read_by(read)
+                    self.seed(self.listed([row]))
+                    start = len(self.run_list_reads())
+                    for ci in (self.ci(), self.checks()):
+                        self.assertEqual(
+                            [(c["waiting_since"], c["running"])
+                             for c in ci["checks"]], [expected])
+                    self.assertEqual(len(self.run_list_reads()) > start,
+                                     read == "rest")
+
     def test_finished_rows_of_an_unfinished_run_are_pending(self) -> None:
         for read in self.READS:
             with self.subTest(read=read):
