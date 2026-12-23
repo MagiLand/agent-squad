@@ -4080,12 +4080,14 @@ class EarlyStartSkillTests(unittest.TestCase):
             "requests, wait only until checks appear: run `agent-squad pr "
             "checks --pr <PR> --wait 30 --json`, giving the shell command a "
             "timeout longer than the wait, and repeat it while `summary` is "
-            "`none`, at most ten times. Then act on `summary`: - `passed`: "
-            "launch the Reviewer. - `pending`: launch the Reviewer, except "
-            "in the two cases below. - `failed`, `unavailable`, or `none` "
-            "after the tenth run: act on it as for every other review. Deal "
-            "with a failed check before the launch, by a fix, a rerun, or a "
-            "report.",
+            "`none`, at most ten times. After each run, when `head_changed` "
+            "is true or the returned `head` is not the head you are about to "
+            "have reviewed, re-read `status` and start this section again for "
+            "the current head. Then act on `summary`: - `passed`: launch the "
+            "Reviewer. - `pending`: launch the Reviewer, except in the two "
+            "cases below. - `failed`, `unavailable`, or `none` after the "
+            "tenth run: act on it as for every other review. Deal with a "
+            "failed check before the launch, by a fix, a rerun, or a report.",
             "In two cases an early start still waits until the checks are no "
             "longer `pending`, as every other review does: - You have "
             "rerun a failed check at this head. Rule 7 below stays as it is. "
@@ -4113,27 +4115,30 @@ class EarlyStartSkillTests(unittest.TestCase):
             "its checks finish, and names the full head SHA. For an early "
             "start the Implementer waits only until checks appear, with `pr "
             "checks --wait 30` repeated while `summary` is `none`, at most "
-            "ten times; it launches on `passed`, launches on `pending` except "
-            "in the two cases that follow, and acts on `failed`, "
-            "`unavailable`, and `none` after the tenth run as for any review, "
-            "so that a failed check is dealt with before the launch, by a "
-            "fix, a rerun, or a report. An early start still waits until the "
-            "checks are no longer `pending` when the Implementer has rerun a "
-            "failed check at this head, where rerun rule 7 stays as it is, "
-            "and when an unsettled finding names a failed check or asks for "
-            "the result of a check, because the next Reviewer must verify the "
-            "reply to that finding and without the result could only answer "
-            "`NOT FIXED`, which would cost a review. While `review_start` is "
-            "`checks_passed`, the Implementer starts a review early on the "
-            "Developer's words only, never on its own judgement; it may ask "
-            "for the permission when checks stay pending. It records the "
-            "permission before the launch, and only while `next_action` is "
-            "`launch_review`, because an ordinary general decision also "
-            "settles an open `needs_human` question (§7.9), with `decision "
-            "post --finding none --kind answer`, whose body quotes the "
-            "Developer and names the full head SHA. A permission covers one "
-            "review, the next one of that head; after that review, or after a "
-            "push, the Implementer waits again or asks again.",
+            "ten times; after each run, when `head_changed` is true or the "
+            "returned `head` is not the head to be reviewed, it re-reads "
+            "`status` and starts again for the current head; it launches on "
+            "`passed`, launches on `pending` except in the two cases that "
+            "follow, and acts on `failed`, `unavailable`, and `none` after "
+            "the tenth run as for any review, so that a failed check is dealt "
+            "with before the launch, by a fix, a rerun, or a report. An early "
+            "start still waits until the checks are no longer `pending` when "
+            "the Implementer has rerun a failed check at this head, where "
+            "rerun rule 7 stays as it is, and when an unsettled finding names "
+            "a failed check or asks for the result of a check, because the "
+            "next Reviewer must verify the reply to that finding and without "
+            "the result could only answer `NOT FIXED`, which would cost a "
+            "review. While `review_start` is `checks_passed`, the Implementer "
+            "starts a review early on the Developer's words only, never on "
+            "its own judgement; it may ask for the permission when checks "
+            "stay pending. It records the permission before the launch, and "
+            "only while `next_action` is `launch_review`, because an ordinary "
+            "general decision also settles an open `needs_human` question "
+            "(§7.9), with `decision post --finding none --kind answer`, whose "
+            "body quotes the Developer and names the full head SHA. A "
+            "permission covers one review, the next one of that head; after "
+            "that review, or after a push, the Implementer waits again or "
+            "asks again.",
             section(self.rules, "3. **Request a review",
                     "4. **Asynchronous handoff"))
 
@@ -4170,19 +4175,20 @@ class EarlyStartSkillTests(unittest.TestCase):
             "send “approved at `<full-sha>`, checks still pending” at once. "
             "Then wait with `agent-squad pr checks --pr <PR> --wait 300 "
             "--json`, giving the shell command a timeout longer than the "
-            "wait, repeat it while `summary` is `pending`, and act on the "
-            "new summary as this section says for `approved`. Carry out a "
-            "Developer instruction to merge that arrives in between under "
-            "the next paragraph. - `failed`: rerun the failed checks when "
-            "the rules of section 3 allow it, and then go on as for "
-            "`pending`. A fix within the Task is a new commit, whose head is "
-            "reviewed. When neither is possible, report the approval "
-            "together with the failed check and wait for the Developer. - "
-            "`unavailable`, or `none` in a repository that runs checks on "
-            "pull requests: report the approval together with that "
+            "wait, repeat it while `summary` is `pending`, and act on the new "
+            "summary as this section says for `approved`. After each run, "
+            "when `head_changed` is true or the returned `head` is not the "
+            "approved head, re-read `status` and act on its `next_action` "
+            "instead. Carry out a Developer instruction to merge that arrives "
+            "in between under the next paragraph. - `failed`: rerun the "
+            "failed checks when the rules of section 3 allow it, and then go "
+            "on as for `pending`. A fix within the Task is a new commit, "
+            "whose head is reviewed. When neither is possible, report the "
+            "approval together with the failed check and wait for the "
+            "Developer. - `unavailable`, or `none` in a repository that runs "
+            "checks on pull requests: report the approval together with that "
             "limitation and any `reason`, and wait for the Developer. When "
-            "`next_action` is `merge`, proceed without another "
-            "confirmation.",
+            "`next_action` is `merge`, proceed without another confirmation.",
             "Apply the same checks to an explicit merge.",
         ), finishing)
         self.assertIn(
@@ -4193,16 +4199,18 @@ class EarlyStartSkillTests(unittest.TestCase):
             "reports “approved at `<full-sha>`, checks still pending” at "
             "once, with the same lists, waits with `pr checks --wait 300`, "
             "repeated while `summary` is `pending`, and acts on the new "
-            "summary under this rule, while a Developer instruction to merge "
-            "that arrives in between is carried out as for `merge`; on "
-            "`failed` it reruns the failed checks when rule 3's rerun rules "
-            "allow it and then goes on as for `pending`, a fix within the "
-            "Task is a new commit whose head is reviewed, and when neither is "
-            "possible it reports the approval together with the failed check, "
-            "does not call it ready to merge, and waits; on `unavailable`, or "
-            "`none` in a repository that runs PR checks, it reports the "
-            "approval together with that limitation and any `reason`, does "
-            "not call it ready to merge, and waits.",
+            "summary under this rule, or, when `head_changed` is true or the "
+            "returned `head` is not the approved head, re-reads `status` and "
+            "acts on its next action instead, while a Developer instruction "
+            "to merge that arrives in between is carried out as for `merge`; "
+            "on `failed` it reruns the failed checks when rule 3's rerun "
+            "rules allow it and then goes on as for `pending`, a fix within "
+            "the Task is a new commit whose head is reviewed, and when "
+            "neither is possible it reports the approval together with the "
+            "failed check, does not call it ready to merge, and waits; on "
+            "`unavailable`, or `none` in a repository that runs PR checks, it "
+            "reports the approval together with that limitation and any "
+            "`reason`, does not call it ready to merge, and waits.",
             section(self.rules, "8. **Approval and merge",
                     "**Review before merge"))
 
@@ -4238,8 +4246,9 @@ class EarlyStartSkillTests(unittest.TestCase):
             "**A test you cannot run.** It may rest on a pending or exempted "
             "check only after you read the workflow definition at `head` and "
             "confirm that the job runs that test. Judge a test that no check "
-            "runs as above. Name every pending and exempted check in the "
-            "`Required before merge:` line of Evidence (section 7).",
+            "runs as above. Name every pending and exempted check, and every "
+            "run still in `unfinished_runs`, in the `Required before merge:` "
+            "line of Evidence (section 7).",
         ), review)
         # The default rules stand before the early start that changes them,
         # and point to it.
@@ -4274,36 +4283,39 @@ class EarlyStartSkillTests(unittest.TestCase):
             "only after the Reviewer reads the workflow definition at the "
             "pinned head and confirms that the job runs that test; a test "
             "that no check runs is judged as above. Evidence names every "
-            "pending and exempted check in the line `Required before merge:` "
-            "(rule 7).",
+            "pending and exempted check, and every run still in "
+            "`unfinished_runs`, in the line `Required before merge:` (rule "
+            "7).",
             "and a failed check still prevents approval, except one that the "
             "rules for an early start above exempt (#235).",
         ), rule)
 
     def test_evidence_names_what_the_merge_waits_for(self) -> None:
         self.assert_each((
-            "In an early start (section 5), Evidence also holds one line "
-            "that begins `Required before merge:`. It names each check that "
-            "is pending or exempted, what asks for its result (the criterion "
-            "or the guidance, when one does), and, for an exempted failure, "
-            "what shows that the change did not cause it. When there is no "
-            "such check, the line says `none`. An approving review with such "
-            "a check says in its summary that the checks named in Evidence "
-            "must pass before the merge.",
+            "In an early start (section 5), Evidence also holds one line that "
+            "begins `Required before merge:`. It names each check that is "
+            "pending or exempted, and each run still in `unfinished_runs` by "
+            "its `id`, what asks for its result (the criterion or the "
+            "guidance, when one does), and, for an exempted failure, what "
+            "shows that the change did not cause it. When there is no such "
+            "check or run, the line says `none`. An approving review with "
+            "such a check or run says in its summary that the checks and runs "
+            "named in Evidence must pass before the merge.",
             "no `failed` check at `head` (section 5), except one that "
             "section 5 exempts in an early start.",
         ), section(self.reviewer, "## 7. Publish", "## 8."))
         self.assertIn(
             "**Required before merge (#235).** In an early start (rule 5) `## "
             "Evidence` also holds one line that begins `Required before "
-            "merge:`. It names each check that is pending or exempted, what "
-            "asks for its result (the criterion or the guidance, when one "
-            "does), and, for an exempted failure, what shows that the change "
-            "did not cause it; when there is no such check, the line says "
-            "`none`. An approving review with such a check says in its "
-            "summary that the checks named in Evidence must pass before the "
-            "merge. Approval requires no failed check at `head`, except one "
-            "that rule 5 exempts in an early start.",
+            "merge:`. It names each check that is pending or exempted, and "
+            "each run still in `unfinished_runs` by its `id`, what asks for "
+            "its result (the criterion or the guidance, when one does), and, "
+            "for an exempted failure, what shows that the change did not "
+            "cause it; when there is no such check or run, the line says "
+            "`none`. An approving review with such a check or run says in its "
+            "summary that the checks and runs named in Evidence must pass "
+            "before the merge. Approval requires no failed check at `head`, "
+            "except one that rule 5 exempts in an early start.",
             section(self.review_rules, "7. **Publish", "8. **Hand off"))
 
     def test_the_documents_state_the_setting(self) -> None:
@@ -4355,6 +4367,10 @@ class EarlyStartSkillTests(unittest.TestCase):
         ), approval)
         fields = section(self.spec, "## 9. Configuration", "## 10.")
         self.assertIn("| `review_start` (#235) | string | absent |", fields)
+        self.assertIn(
+            "in a repository that runs PR checks, the Implementer launches a "
+            "Reviewer only once the head's checks passed, unless the "
+            "Developer allows a single early start (§7.10);", fields)
         self.assertIn("`init` never writes it and has no option for it |",
                       fields)
         self.assertIn("`review_start` (#235), capabilities,",

@@ -443,8 +443,9 @@ stay as they are, also for a summary of `none` or `unavailable`:
   after you read the workflow definition at `head` and confirm that the job
   runs that test. Judge a test that no check runs as above.
 
-Name every pending and exempted check in the `Required before merge:` line of
-Evidence (section 7).
+Name every pending and exempted check, and every run still in
+`unfinished_runs`, in the `Required before merge:` line of Evidence
+(section 7).
 
 ## 6. Severity and follow-up policy
 
@@ -609,11 +610,12 @@ item, and the reader's `Items:` line does not set the count. Nothing in the CLI
 reads these lines.
 
 In an early start (section 5), Evidence also holds one line that begins
-`Required before merge:`. It names each check that is pending or exempted, what
-asks for its result (the criterion or the guidance, when one does), and, for an
-exempted failure, what shows that the change did not cause it. When there is no
-such check, the line says `none`. An approving review with such a check says in
-its summary that the checks named in Evidence must pass before the merge.
+`Required before merge:`. It names each check that is pending or exempted, and
+each run still in `unfinished_runs` by its `id`, what asks for its result (the
+criterion or the guidance, when one does), and, for an exempted failure, what
+shows that the change did not cause it. When there is no such check or run, the
+line says `none`. An approving review with such a check or run says in its
+summary that the checks and runs named in Evidence must pass before the merge.
 
 Each threads-array entry contains `severity` (`blocking` or `optional`),
 `category` (`correctness`, `regression`, `tests`, `security`, `maintainability`,

@@ -269,7 +269,9 @@ For an early start in a repository that runs checks on pull requests, wait
 only until checks appear: run
 `agent-squad pr checks --pr <PR> --wait 30 --json`, giving the shell command a
 timeout longer than the wait, and repeat it while `summary` is `none`, at most
-ten times. Then act on `summary`:
+ten times. After each run, when `head_changed` is true or the returned `head`
+is not the head you are about to have reviewed, re-read `status` and start this
+section again for the current head. Then act on `summary`:
 
 - `passed`: launch the Reviewer.
 - `pending`: launch the Reviewer, except in the two cases below.
@@ -742,7 +744,9 @@ give the same lists in the report:
   Then wait with `agent-squad pr checks --pr <PR> --wait 300 --json`, giving
   the shell command a timeout longer than the wait, repeat it while `summary`
   is `pending`, and act on the new summary as this section says for
-  `approved`. Carry out a Developer instruction to merge that arrives in
+  `approved`. After each run, when `head_changed` is true or the returned
+  `head` is not the approved head, re-read `status` and act on its
+  `next_action` instead. Carry out a Developer instruction to merge that arrives in
   between under the next paragraph.
 - `failed`: rerun the failed checks when the rules of section 3 allow it, and
   then go on as for `pending`. A fix within the Task is a new commit, whose
