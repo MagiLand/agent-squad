@@ -298,7 +298,9 @@ class EvidenceAndDecidedTests(unittest.TestCase):
         f.review("changes_requested",
                  [finding(line=1), finding(title="Second", line=2)])
         f.reply("REV-1", "See the report.", disposition="evidence")
+        self.refused_launch(f, GATE, "unaddressed_findings")
         f.reply("REV-2", "A choice.", disposition="needs-human")
+        self.refused_launch(f, GATE, "needs_decision")
         self.decide(f, fid="REV-2")
         self.refused_launch(f, GATE)
         self.assertEqual(f.status()["next_action"], "push")

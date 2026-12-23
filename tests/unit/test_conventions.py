@@ -1873,17 +1873,26 @@ class DerivedStateTests(unittest.TestCase):
     def test_answers_without_a_fix_allow_a_review_of_the_same_head(
         self,
     ) -> None:
-        # #225, for every pair of answers on two open blocking findings.
+        # #225, for every pair of answers on two open blocking findings. They
+        # were raised at H and the latest review is at J, so that a valid
+        # `fixed J` can still stand at the reviewed head.
         gate = "same_head_requires_no_fix"
         s = snapshot(
-            reviews=(review(10, "changes_requested", findings=(
-                "REV-1 [blocking] Finding\nREV-2 [blocking] Finding")),),
-            conversation=(decision(14, body=TASK),),
+            reviews=(
+                review(10, "changes_requested", findings=(
+                    "REV-1 [blocking] Finding\nREV-2 [blocking] Finding")),
+                review(14, "changes_requested", head=J),
+            ),
+            conversation=(decision(15, body=TASK),),
+            head=J,
         )
+        roots = (root(11), root(12, fid="REV-2"),
+                 reply(13, "NOT FIXED", author="reviewer"))
         answers = {
+            "fixed": f"DISPOSITION fixed {J}",
             "rejected": "DISPOSITION rejected",
             "evidence": "DISPOSITION evidence",
-            "decided": "DISPOSITION decided 14",
+            "decided": "DISPOSITION decided 15",
             "needs-human": "DISPOSITION needs-human",
             None: None,
         }
@@ -1891,19 +1900,21 @@ class DerivedStateTests(unittest.TestCase):
             for second, two in answers.items():
                 replies = [
                     reply(ident, body, root_id=root_id)
-                    for ident, body, root_id in ((15, one, 11), (16, two, 12))
+                    for ident, body, root_id in ((16, one, 11), (17, two, 12))
                     if body is not None
                 ]
-                state = derive_state(replace(s, comments=(
-                    root(11), root(12, fid="REV-2"), *replies)))
+                state = derive_state(
+                    replace(s, comments=(*roots, *replies)))
                 with self.subTest(first=first, second=second):
+                    self.assertEqual(state["diagnostics"], [])
                     self.assertEqual(
                         [f["latest_disposition"]
                          and f["latest_disposition"]["value"]
                          for f in state["findings"]], [first, second])
                     self.assertEqual(
                         state["gates"][gate],
-                        bool({first, second} & {"needs-human", None}))
+                        bool({first, second}
+                             & {"fixed", "needs-human", None}))
 
     def test_a_decided_line_cites_a_qualifying_decision(self) -> None:
         # #225: newer than the opening review, from an account with

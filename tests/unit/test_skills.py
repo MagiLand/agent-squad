@@ -3774,66 +3774,96 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
 
+    # Each rule is pinned whole and in its own section or numbered rule, so
+    # that neither a changed word nor a deletion passes.
+
     def test_the_implementer_chooses_between_the_answers(self) -> None:
         self.assert_each((
+            "- `--disposition rejected`: for a blocking thread, cite "
+            "concrete existing code, tests, or evidence that demonstrates "
+            "the finding is wrong.",
             "- `--disposition evidence`: for a finding that you answer with "
             "evidence supplied after it, without a commit. State what you "
-            "supplied and where it is,",
-            "`thread reply` refuses an empty body.",
+            "supplied and where it is, for example a test run recorded in "
+            "the PR's report. `thread reply` refuses an empty body.",
             "- `--disposition decided --decision <id>`: for a finding that a "
             "Developer decision or a Task amendment settles without a fix in "
-            "this PR.",
+            "this PR. Cite the decision and say how it settles the finding. "
             "`<id>` is the `id` of that decision under `decisions` in "
-            "`status --json`.",
-            "`thread reply` accepts only a decision on this finding or a "
-            "Task amendment, newer than the review that raised the finding.",
-            "After a Task amendment that settles the finding, reply "
-            "`--disposition decided --decision <id>` with the amendment's "
-            "ID.",
-            "first record that ruling as a decision on the finding with "
-            "`decision post --finding REV-<n>`, quoting the Developer as "
-            "section 7 allows, and then reply `decided`, citing it.",
-            "When `thread reply` refuses `decided` with exit 1, post no "
-            "other disposition in its place on your own.",
-            "When the Developer has not ruled on it, reply `--disposition "
-            "needs-human`.",
+            "`status --json`. `thread reply` accepts only a decision on this "
+            "finding or a Task amendment, newer than the review that raised "
+            "the finding.",
+            "When the Developer decides that the finding is not fixed in "
+            "this PR, record the decision on the finding and then reply "
+            "`--disposition decided --decision <id>`, citing it. When the "
+            "decision asks for a follow-up issue, the finding goes into the "
+            "PR's follow-up issue as section 6 states, and the reply names "
+            "that issue in its text. After a Task amendment that settles the "
+            "finding, reply `--disposition decided --decision <id>` with the "
+            "amendment's ID.",
+            "When the Developer ruled on a finding in another general "
+            "decision, such as a `continuation` after a stop, first record "
+            "that ruling as a decision on the finding with `decision post "
+            "--finding REV-<n>`, quoting the Developer as section 7 allows, "
+            "and then reply `decided`, citing it. When `thread reply` "
+            "refuses `decided` with exit 1, post no other disposition in its "
+            "place on your own. When the Developer has ruled on the finding "
+            "and the ruling is not recorded as a decision on the finding, "
+            "record it in that way and reply `decided` again, citing that "
+            "decision. When the Developer has not ruled on it, reply "
+            "`--disposition needs-human`.",
             "The existing rules for `--disposition fixed`, `evidence`, "
             "`decided`, and `needs-human` apply to every thread.",
+            "A same-head review is allowed when every unsettled blocking "
+            "disposition is `rejected`, `evidence`, or `decided`, or after a "
+            "Task amendment; it is not a substitute for committing and "
+            "pushing fixes.",
         ), section(self.implementer, "## 5. Consume feedback", "## 6."))
 
     def test_the_reviewer_pairs_and_checks_each_answer(self) -> None:
         verify = section(self.reviewer, "## 4. Verify dispositions", "## 5.")
         self.assert_each((
             "--verification <fixed|rejection-accepted|evidence-accepted|"
-            "decision-applied|not-fixed> --body <file>`",
+            "decision-applied|not-fixed> --body <file>`. The body file holds "
+            "the exact commands and results as prose; the CLI writes the "
+            "verification line and refuses a body that begins with protocol "
+            "text. Never accept a reply on trust. Verify compliance with any "
+            "relevant Developer decision.",
             "The CLI does not check that a verification matches the "
             "disposition it answers. Use `fixed` for `fixed`, "
             "`rejection-accepted` for `rejected`, `evidence-accepted` for "
             "`evidence`, `decision-applied` for `decided`, and `not-fixed` "
             "for any of them when it does not hold:",
-            "A `rejected` reply on a blocking thread that rests only on a "
-            "Developer decision, or on evidence produced after the finding, "
-            "is answered `not-fixed`, and the body names the disposition to "
-            "use, `decided` or `evidence`.",
+            "- `rejected`: accept a rejection of a blocking finding only "
+            "when its evidence shows that the finding is wrong or already "
+            "satisfied. A reply that grants the defect is verified as "
+            "`not-fixed`, whatever it says about how seldom the defect is "
+            "reached or how little it matters: a disagreement about severity "
+            "is the Developer's to decide. A `rejected` reply on a blocking "
+            "thread that rests only on a Developer decision, or on evidence "
+            "produced after the finding, is answered `not-fixed`, and the "
+            "body names the disposition to use, `decided` or `evidence`.",
             "- `evidence`: accept it only when the evidence exists where the "
             "reply says, you have checked it by execution, and it meets what "
             "the finding asked for.",
-            "Accept it only when the cited decision is the latest decision "
-            "that names the finding, or a Task amendment that removed or "
-            "changed the requirement the finding rests on, and the PR "
-            "complies with it.",
-            "when one is newer than the cited decision or Task amendment, "
-            "the newer one governs, and a reply that does not comply with "
-            "it is answered `not-fixed`.",
+            "- `decided`: when a Developer decision on the finding says that "
+            "it is not fixed in this PR, the Implementer answers with "
+            "`decided`, which you verify as `decision-applied`. Accept it "
+            "only when the cited decision is the latest decision that names "
+            "the finding, or a Task amendment that removed or changed the "
+            "requirement the finding rests on, and the PR complies with it. "
+            "The latest decision that names a finding is authoritative for "
+            "it: when one is newer than the cited decision or Task "
+            "amendment, the newer one governs, and a reply that does not "
+            "comply with it is answered `not-fixed`.",
         ), verify)
         self.assertNotIn("verify a rejection that cites the decision", verify)
-        self.assertIn(
+        self.assert_each((
             "- Request evidence the Implementer can supply, such as a test "
             "list, a duration, or an earlier run, through a finding; it is "
             "blocking when an acceptance criterion depends on it. The "
-            "Implementer answers such a finding with `evidence` "
-            "(section 4).",
-            section(self.reviewer, "## 5. Two-axis review", "## 6."))
+            "Implementer answers such a finding with `evidence` (section 4).",
+        ), section(self.reviewer, "## 5. Two-axis review", "## 6."))
 
     def test_the_specification_states_both_answers(self) -> None:
         self.assert_each((
@@ -3841,10 +3871,33 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
             "<N> DISPOSITION needs-human",
             "VERIFIED rejection accepted VERIFIED evidence accepted "
             "VERIFIED decision applied NOT FIXED",
-            "that is newer (§7.1) than the tagged review that raised the "
-            "finding, and that either names this finding "
-            "(`finding=REV-<n>`) or is a Task amendment (§7.6).",
-            "No other general decision qualifies, whatever its kind:",
+            "- `rejected`, on a blocking thread, is followed by concrete "
+            "evidence: the existing code or test that already satisfied the "
+            "finding when it was raised, or the reason the finding is wrong. "
+            "An optional thread has its own rule (below).",
+            "- `evidence` (#225) is followed by what the Implementer "
+            "supplied after the finding, without a commit, and where it is, "
+            "for example a test run recorded in the PR's report. The CLI "
+            "checks only that the body is not empty.",
+            "- `decided` (#225) is followed by how the cited decision "
+            "settles the finding: the decision on the finding says that it "
+            "is not fixed in this PR or answers its question, or a Task "
+            "amendment removed or changed the requirement the finding rests "
+            "on. `<N>` is the forge comment ID of the cited decision, the "
+            "`id` of that decision under `decisions` in `status --json`. It "
+            "MUST name a `DECISION` comment on this PR that counts under "
+            "§7.1, that is newer (§7.1) than the tagged review that raised "
+            "the finding, and that either names this finding "
+            "(`finding=REV-<n>`) or is a Task amendment (§7.6). No other "
+            "general decision qualifies, whatever its kind: the Implementer "
+            "first records a ruling made in one as a decision on the finding "
+            "(§12.2 rule 5). The CLI does not check what the decision says.",
+            "`NOT FIXED` is the one negative answer to every disposition; "
+            "the CLI does not check which verification answers which "
+            "disposition, and §12.3 rule 4 says which one the Reviewer uses. "
+            "When `status` derives the state, it ignores a `fixed` line "
+            "whose commit, or a `decided` line whose ID, fails its rule "
+            "above, and reports it with the diagnostic `invalid_disposition`.",
             "latest disposition is `rejected`, `evidence`, or `decided` and "
             "no code changed,",
             "On an optional thread, `evidence` and `decided` need neither "
@@ -3856,21 +3909,79 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
         self.assertIn(
             "`same_head_requires_no_fix` (unless `task_amended`)",
             section(self.spec, "### 8.3 ", "### 8.4 "))
+
+    def test_the_specification_gives_each_role_its_rules(self) -> None:
         self.assert_each((
             "a finding answered with evidence supplied after it, without a "
-            "commit, gets `--disposition evidence`,",
-            "it posts no other disposition in its place on its own:",
-        ), section(self.spec, "### 12.2 ", "### 12.3 "))
+            "commit, gets `--disposition evidence`, and the body states what "
+            "was supplied and where; a finding that a Developer decision or "
+            "a Task amendment settles without a fix in this PR gets "
+            "`--disposition decided --decision <id>`, with the `id` of that "
+            "decision under `decisions` in `status --json`, and the body "
+            "says how it settles the finding (#225);",
+            "records the decision on the finding and then replies "
+            "`--disposition decided --decision <id>`, citing it, and when "
+            "the decision asks for a follow-up issue, the finding goes into "
+            "the PR's follow-up issue as rule 6 states, and the reply names "
+            "that issue in its text (#205); after a Task amendment that "
+            "settles the finding, it replies `--disposition decided "
+            "--decision <id>` with the amendment's ID; when the Developer "
+            "ruled on a finding in another general decision, such as a "
+            "`continuation` after a stop, it first records that ruling as a "
+            "decision on the finding with `decision post --finding REV-<n>`, "
+            "quoting the Developer as §7.6 allows, and then replies "
+            "`decided`, citing it; when `thread reply` refuses `decided` "
+            "with exit 1, it posts no other disposition in its place on its "
+            "own: when the Developer has ruled on the finding and the ruling "
+            "is not recorded as a decision on the finding, it records it in "
+            "that way and replies `decided` again, citing that decision, and "
+            "when the Developer has not ruled on it, it replies "
+            "`--disposition needs-human` (#225); a same-head review is "
+            "allowed when every unsettled blocking disposition is "
+            "`rejected`, `evidence`, or `decided`, or after a Task amendment "
+            "(§7.5);",
+        ), section(self.spec, "5. **Handling review feedback [adapted].**",
+                   "6. **Non-blocking and optional findings"))
         self.assert_each((
+            "`thread reply --verification fixed|rejection-accepted|"
+            "evidence-accepted|decision-applied|not-fixed` and what was run "
+            "as the body; never accept a reply on trust; `fixed` answers "
+            "`fixed`, `rejection-accepted` answers `rejected`, "
             "`evidence-accepted` answers `evidence`, `decision-applied` "
             "answers `decided`, and `not-fixed` answers any of them that "
             "does not hold, a match that the CLI does not check (#225);",
-            "the Reviewer accepts `evidence` only when the evidence exists "
-            "where the reply says, the Reviewer has checked it by "
-            "execution, and it meets what the finding asked for;",
-            "The Implementer answers such a finding with `evidence` "
-            "(rule 4).",
-        ), section(self.spec, "### 12.3 ", "## 13. "))
+            "the Reviewer accepts a rejection of a blocking finding only "
+            "when its evidence shows that the finding is wrong or already "
+            "satisfied, and a reply that grants the defect is verified as "
+            "`not-fixed`, whatever it says about how seldom the defect is "
+            "reached or how little it matters, because a disagreement about "
+            "severity is the Developer's to decide; a `rejected` reply on a "
+            "blocking thread that rests only on a Developer decision, or on "
+            "evidence produced after the finding, is answered `not-fixed`, "
+            "and the body names the disposition to use, `decided` or "
+            "`evidence` (#225); the Reviewer accepts `evidence` only when "
+            "the evidence exists where the reply says, the Reviewer has "
+            "checked it by execution, and it meets what the finding asked "
+            "for; when a Developer decision on the finding says that it is "
+            "not fixed in this PR, the Implementer answers with `decided`, "
+            "which the Reviewer verifies as `decision-applied`, and it "
+            "accepts `decided` only when the cited decision is the latest "
+            "decision that names the finding, or a Task amendment that "
+            "removed or changed the requirement the finding rests on, and "
+            "the PR complies with it; when a decision on the finding is "
+            "newer than the cited decision or Task amendment, the newer one "
+            "governs, and a reply that does not comply with it is answered "
+            "`not-fixed` (§7.6: the latest decision that names a finding is "
+            "authoritative for it, #205);",
+        ), section(self.spec, "4. **Verify dispositions by execution [new].**",
+                   "5. **Two-axis review [adapted].**"))
+        self.assert_each((
+            "Evidence the Implementer can supply (a test list, a duration, "
+            "an earlier run) is requested through a finding, blocking when "
+            "an acceptance criterion depends on it. The Implementer answers "
+            "such a finding with `evidence` (rule 4).",
+        ), section(self.spec, "5. **Two-axis review [adapted].**",
+                   "6. **Severity and follow-up policy [adapted]:**"))
 
     def test_the_other_documents_state_the_new_words(self) -> None:
         rules = flat((PROJECT_ROOT / "AGENTS.md").read_text())
