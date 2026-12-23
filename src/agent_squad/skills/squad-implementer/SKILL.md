@@ -426,10 +426,9 @@ writes the protocol text and refuses a body that begins with it. Choose:
 - `--disposition fixed --sha <full-sha>`: explain the fix and give the exact
   verification command. The commit must be reachable from the new head and not
   from the head where the finding was raised.
-- `--disposition rejected`: for a blocking thread, cite concrete evidence: the
-  existing code or test that already satisfied the finding when it was raised,
-  or the reason the finding is wrong. On an optional thread, add
-  `--not-pursued` and start the body with the reason, or add
+- `--disposition rejected`: for a blocking thread, cite concrete existing code,
+  tests, or evidence that demonstrates the finding is wrong. On an optional
+  thread, add `--not-pursued` and start the body with the reason, or add
   `--deferred-to <issue>` naming an open issue of the same repository.
   `thread reply` refuses an optional rejection without one of them and reads
   the referenced issue to reject a missing or closed issue or a pull request.

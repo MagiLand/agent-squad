@@ -1962,6 +1962,22 @@ class DerivedStateTests(unittest.TestCase):
         self.assertEqual(
             state["findings"][0]["latest_disposition"]["value"], "rejected")
 
+    def test_an_ignored_decided_line_is_reported_once(self) -> None:
+        # An approval looks at the threads as they were when it was posted;
+        # that look repeats no diagnostic.
+        state = derive_state(snapshot(
+            reviews=(review(10, "changes_requested",
+                            findings="REV-1 [blocking] Finding"),
+                     review(16)),
+            comments=(root(), reply(12, "DISPOSITION rejected"),
+                      reply(13, "DISPOSITION decided 99"),
+                      reply(14, "VERIFIED rejection accepted",
+                            author="reviewer")),
+        ))
+        self.assertEqual(
+            [d["id"] for d in state["diagnostics"]
+             if d["kind"] == "invalid_disposition"], [13])
+
     def test_equal_instants_order_a_cited_decision_by_id(self) -> None:
         # §7.1: equal instants are ordered by ascending forge ID.
         opening = review(10, "changes_requested",

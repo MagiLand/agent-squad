@@ -2215,9 +2215,8 @@ class SeverityRuleSkillTests(unittest.TestCase):
         # which `decided` answers (#225).
         self.assertIn(
             "- `--disposition rejected`: for a blocking thread, cite concrete "
-            "evidence: the existing code or test that already satisfied the "
-            "finding when it was raised, or the reason the finding is wrong. "
-            "On an optional thread,",
+            "existing code, tests, or evidence that demonstrates the finding "
+            "is wrong. On an optional thread,",
             section(self.implementer, "## 5. Consume feedback", "## 6."))
         self.assertIn(
             "- `rejected`, on a blocking thread, is followed by concrete "
