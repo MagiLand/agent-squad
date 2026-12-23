@@ -298,7 +298,7 @@ class LocalCIContract:
         code = (
             "import sys\n"
             "for n in range(150): print('line', n)\n"
-            "print('\\x1b[31mred')\n"
+            "print('\\x1b[31m\\rred\\r')\n"
             "print('`' * 30)\n"
             "print('~~~')\n"
             "print('x' * 100_000)\n"
@@ -319,7 +319,7 @@ class LocalCIContract:
         shown = block.split("\n")[:-1]
         self.assertEqual(shown[:95], [f"line {n}" for n in range(55, 150)])
         self.assertEqual(shown[95:], [
-            "\\x1b[31mred", "`" * 30, "~~~", "x" * 400 + " [cut]",
+            "\\x1b[31m\\x0dred", "`" * 30, "~~~", "x" * 400 + " [cut]",
             "\ufffd no line end",
         ])
 
@@ -491,6 +491,9 @@ class LocalCIContract:
                             f'case $0 in *git) exec {real} "$@";; esac\n')
             path.chmod(0o755)
         self.amend(".")
+        # One more that the change does not hold, in a worktree not clean.
+        (f.worktree / "extra").mkdir()
+        shutil.copy2(f.worktree / "git", f.worktree / "extra/git")
         # An absolute entry that records what each call of Git is given.
         record = f.root / "record"
         record.mkdir()
@@ -501,7 +504,7 @@ class LocalCIContract:
         f.env["TOKENS"] = "^(" + "|".join(TOKENS) + ")="
         self.plan(f"{real} remote > \"$OUT/remotes\"\n"
                   'echo "$PATH" > "$OUT/path"')
-        for first in ("tools", "", "./tools", "."):
+        for first in ("tools", "", "./tools", ".", "extra"):
             with self.subTest(first=first):
                 search = os.pathsep.join(
                     (first, str(record), f.env["PATH"]))
@@ -569,12 +572,14 @@ class LocalCIContract:
             grafts = f.repo / ".git/info/grafts"
             grafts.parent.mkdir(exist_ok=True)
             grafts.write_text(f"{tip} {changed}\n")
-            self.assertEqual(f.git("merge-base", tip, self.head), changed)
+            if f.git("merge-base", tip, self.head) != changed:
+                self.skipTest("this Git reads no grafts")
             self.assertIn(SCRIPT, self.refused("excluded_path"))
 
     def test_output_after_the_end_changes_no_log(self) -> None:
         # REV-4 of PR #239: a process that the script left keeps its output.
-        self.plan('{ while [ ! -e "$OUT/go" ]; do sleep 0.05; done\n'
+        self.plan("{ n=0; while [ ! -e \"$OUT/go\" ] && [ $n -lt 1200 ]; do"
+                  " sleep 0.05; n=$((n + 1)); done\n"
                   '  echo late; : > "$OUT/wrote"; } &\n'
                   "echo in time")
         result = self.local_ci()
@@ -588,7 +593,11 @@ class LocalCIContract:
         self.assertEqual(result["log"]["sha256"],
                          hashlib.sha256(log.read_bytes()).hexdigest())
         self.assertIn(result["log"]["sha256"], self.comments()[-1])
-        self.assertEqual(self.logs(), [log])
+        self.plan("echo another run")
+        self.assertNotEqual(self.local_ci()["log"]["path"], str(log))
+        self.assertEqual(result["log"]["sha256"],
+                         hashlib.sha256(log.read_bytes()).hexdigest())
+        self.assertEqual(len(self.logs()), 2)
 
     def test_an_answer_about_another_pr_starts_and_posts_nothing(
         self,
@@ -827,6 +836,7 @@ class LocalCIContract:
         (self.out / "go").touch()
         self.assertTrue(self.checkout.exists())
         self.assertEqual(len(self.writes()), before)
+        self.assertEqual(self.logs(), [])
         (self.checkout / "stray").write_text("left\n")
         self.assertEqual(self.kinds(), [])
         self.plan('ls > "$OUT/files"')
@@ -854,6 +864,7 @@ class LocalCIContract:
         process.communicate(timeout=60)
         # The interrupt ends the command as it ends any Python program.
         self.assertIn(process.returncode, (130, -signal.SIGINT))
+        self.assertEqual(self.logs(), [])
         self.assertEqual(len(self.writes()), before)
         self.assertFalse(self.checkout.exists())
         self.assertEqual(self.kinds(), [])

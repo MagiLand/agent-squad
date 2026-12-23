@@ -4551,6 +4551,9 @@ class LocalCISkillTests(unittest.TestCase):
             "the time of each rerun in the line that rule 8 above asks for;",
             "- before a merge, and before a report that the head is ready to "
             "merge: the approving review says `Local CI: accepted`.",
+            "It needs the pull request, so run it after `pr create` and "
+            "after every push, and correct the line with `pr report` when it "
+            "names one of them.",
             "Before a launch, launch the Reviewer as after `passed`. This "
             "also ends the wait that an early start keeps after a rerun.",
             "whatever the local result.",
@@ -4582,7 +4585,9 @@ class LocalCISkillTests(unittest.TestCase):
             "Exit 1 after the script ran: read `local_ci` in `status --json` "
             "first. When the result is there, use it. When it is not, you "
             "may run the command once more. - Exit 1 because the script "
-            "could not be started,",
+            "could not be started, or because its checkout could not be "
+            "made: treat it as a local run that failed for a reason outside "
+            "the change, unless the change caused it.",
             "- Exit 3: the result counts. Report the path that was left,",
             "The ready-to-merge report and the final report say that a local "
             "result was used, for which checks, and on which operating "
@@ -4662,7 +4667,9 @@ class LocalCISkillTests(unittest.TestCase):
             "yet, and it covers what the pending checks test, as far as the "
             "change can affect it. - When a local pass exists at `head`: the "
             "full log in the PR's scratch directory (`paths.scratch`) has "
-            "the SHA-256 that the comment gives.",
+            "the SHA-256 that the comment gives. Read the comment, which "
+            "also names the log, with `agent-squad forge get --as reviewer "
+            "issues/comments/<id>`.",
             "In every other case write `not accepted`. A disagreement about "
             "this line is never a finding. Whenever `local_ci` is not "
             "`null`, whichever of the two lines you write, the CI rules "
@@ -4674,7 +4681,8 @@ class LocalCISkillTests(unittest.TestCase):
             "**A test you cannot run** may rest on an accepted local pass "
             "when the script runs that test. Evidence then names the "
             "comment, the script, and the operating system.",
-            "is not a failed check and prevents nothing by itself.",
+            "is not a failed check and prevents nothing by itself. Judge "
+            "what it shows about the change like any other evidence.",
             "A failed check of the forge keeps its rule. A finding that asks "
             "for the result of a forge check is not satisfied by a local "
             "pass, also not through a reply with `evidence` (section 4).",
@@ -4764,7 +4772,7 @@ class LocalCISkillTests(unittest.TestCase):
                     "not_waiting", "already_running",
                 )) + (
                     "`error: not yet:` and gives the longest wait.",
-                    "ignore replacement refs and grafts,",
+                    "ignores replacement refs and grafts,",
                     "a process that the script leaves running changes no "
                     "log;",
                 )),
