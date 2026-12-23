@@ -192,6 +192,16 @@ of files, in the local event store; a match holds nothing, refuses nothing,
 and is shown to no agent. See the path check in
 [spec §6.6](docs/agent-squad-spec.md#66-path-check).
 
+By default the Implementer requests a review only once the head's CI checks
+have passed. To let each review start while they are still pending, add
+`"review_start": "checks_not_failed"` to `.agent-squad/config.json` by hand;
+the default is `"checks_passed"`. A check that failed before the review is
+still handled first, and the review names each check that must still pass
+before the merge. The Implementer still waits for them before it merges, but
+no command refuses a merge because of them: if you want the CI result
+enforced, make the checks required on the forge. Every review counts towards
+`max_review_passes`, also one of a head that later fails its checks.
+
 ## Work through an issue
 
 Invoke `$squad-implementer` in Codex or `/squad-implementer` in Claude Code and
@@ -206,10 +216,12 @@ say “Let's start on issue #42” (use your issue number).
    opens a PR with the copied issue (or approved drafted Task) and report.
    Unless you said “don't merge”, kept the merge, or a hold applies, it records
    your start instruction as a standing instruction to merge when approved.
-   Before each review request it waits for the head's checks with
+   By default it waits before each review request for the head's checks with
    `pr checks --wait` and fixes a failed check first, or reruns it with
    `pr rerun` when the evidence shows that the change did not cause the
-   failure.
+   failure. With `review_start` set to `checks_not_failed`, or with your
+   permission for one review of that head, it requests the review while the
+   checks are still pending.
 3. A fresh Reviewer checks the full PR HEAD SHA against repository standards
    and the effective Task, then publishes its review and inline findings.
    Where the PR changes an instruction file, such as `AGENTS.md`,
@@ -230,8 +242,10 @@ say “Let's start on issue #42” (use your issue number).
    CI passed at that exact head, merges, waits for configured base-push CI,
    and reports the result, cleanup, and optional dispositions. You review
    routine work after merge. A hold or absence of an instruction makes it
-   report approval and wait for you. Only your merge instruction after seeing
-   a hold releases it.
+   report approval and wait for you. While checks at that head are still
+   pending, it reports “approved, checks still pending” at once, and “ready to
+   merge” only after they pass. Only your merge instruction after seeing a
+   hold releases it.
 
 When a PR uses up its review budget, the loop stops and you choose how it
 continues: a continuation with a larger budget, after which every pass reviews
@@ -289,9 +303,13 @@ reason there is none. On GitHub a workflow run that has not completed keeps
 the result `pending` unless a check failed, even when every check it has
 created so far has finished, and `unfinished_runs` names it. The skills
 act on them: a failed check is a defect unless the evidence shows that the
-change did not cause it, the Implementer waits for a head's
-checks before requesting review and for the push run after a merge, and the Reviewer does
-not approve a head with a failed check.
+change did not cause it, the Implementer waits for the push run after a merge,
+and by default it waits for a head's checks before requesting review and the
+Reviewer does not approve a head with a failed check. In an early start, by the
+`review_start` setting or your permission, the review may begin while checks
+are pending, and neither a pending check nor a failure that the change is shown
+not to have caused holds back the approval; the merge still waits until the
+checks pass.
 
 When a check failed for a reason outside the change, such as a job that no
 runner took, a runner that stopped, a time limit on a slow machine, or a failed

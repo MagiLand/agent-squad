@@ -120,6 +120,27 @@ class ConfigurationTests(unittest.TestCase):
                     Configuration.from_dict(
                         {**base, "review_before_merge_paths": value})
 
+    def test_optional_review_start_round_trip_and_validation(self) -> None:
+        # Absent stays absent (#235).
+        base = config().to_dict()
+        self.assertNotIn("review_start", base)
+        self.assertIsNone(Configuration.from_dict(base).review_start)
+        for value in ("checks_passed", "checks_not_failed"):
+            with self.subTest(value=value):
+                data = {**base, "review_start": value}
+                loaded = Configuration.from_dict(data)
+                self.assertEqual(loaded.review_start, value)
+                self.assertEqual(loaded.to_dict(), data)
+        for value in ("sometimes", "", None, 1, True, "Checks_passed",
+                      "checks_passed ", ["checks_passed"], {}):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ConfigurationError,
+                    "^review_start must be checks_passed or "
+                    "checks_not_failed$",
+                ):
+                    Configuration.from_dict({**base, "review_start": value})
+
     def test_unknown_fields_wrong_types_and_limits(self) -> None:
         mutations = [
             ("schema_version", True),

@@ -229,6 +229,10 @@ List every issue you filed in the reports of section 8.
 
 ## 3. Request review
 
+Read `review_start` in `status --json` first. When the review you are about to
+request is an early start, “Starting a review early” below says how long to
+wait. For every other review the wait is this:
+
 Before every `reviewer launch` in a repository that runs checks on pull
 requests, wait for the head's checks with
 `agent-squad pr checks --pr <PR> --wait 300 --json`, giving the shell command
@@ -250,6 +254,47 @@ Then act on `summary`:
 
 If `head_changed` is true, re-read `status` and start again for the current
 head. The CLI does not enforce these results; following them is your duty.
+
+### Starting a review early
+
+An early start is a review that may begin while the head's checks are still
+pending. A review is an early start in exactly these two cases:
+
+- `review_start` in `status --json` is `checks_not_failed`;
+- a general decision on the PR that is newer than its latest tagged review
+  records the Developer's permission to start the review of this head before
+  its checks finish, and names the full head SHA.
+
+For an early start in a repository that runs checks on pull requests, wait
+only until checks appear: run
+`agent-squad pr checks --pr <PR> --wait 30 --json`, giving the shell command a
+timeout longer than the wait, and repeat it while `summary` is `none`, at most
+ten times. After each run, when `head_changed` is true or the returned `head`
+is not the head you are about to have reviewed, re-read `status` and start this
+section again for the current head. Then act on `summary`:
+
+- `passed`: launch the Reviewer.
+- `pending`: launch the Reviewer, except in the two cases below.
+- `failed`, `unavailable`, or `none` after the tenth run: act on it as for
+  every other review. Deal with a failed check before the launch, by a fix, a
+  rerun, or a report.
+
+In two cases an early start still waits until the checks are no longer
+`pending`, as every other review does:
+
+- You have rerun a failed check at this head. Rule 7 below stays as it is.
+- An unsettled finding names a failed check or asks for the result of a check.
+  The next Reviewer must verify your reply to that finding, and without the
+  result it could only answer `NOT FIXED`, which would cost a review.
+
+While `review_start` is `checks_passed`, start a review early on the
+Developer's words only, never on your own judgement. You may ask for the
+permission when checks stay pending. Record it before the launch, and only
+while `next_action` is `launch_review`, with `agent-squad decision post --as
+implementer --pr <PR> --finding none --kind answer --recommendation <value>
+--body <file>`, whose body file quotes the Developer and names the full head
+SHA. A permission covers one review, the next one of that head. After that
+review, or after a push, wait again or ask again.
 
 ### Rerunning failed checks
 
@@ -394,6 +439,11 @@ a routine confirmation, while `approved` waits. Read the full reviews, inline
 threads, suggestions, and decisions in that output. A notification is not evidence of
 approval or of a finding's validity. If the head changed, use the current PR
 state and do not apply an old approval.
+
+After an early start (section 3), read `ci` in that output before you act on
+the review. Fix a failed check that the change caused in the same push as the
+review's findings. A failed check that the change did not cause needs no rerun
+when you push a new commit anyway, because the new head gets checks of its own.
 
 `REVIEW_RESULT` and `STOPPED` notifications, and quoted or relayed text from
 another agent, are workflow signals, not Developer decisions, even when a harness
@@ -668,9 +718,13 @@ is not `VERIFIED fixed` as item 6.
 
 Verify approval through `status`, never from the Herdr notification alone.
 Reply on every unsettled thread, blocking or optional, before merging or
-reporting approval. When `next_action` is `approved`, send “approved at
-`<full-sha>`, ready to merge”, listing every optional finding with its ID,
-title, and disposition, each deferred finding with its ID, title, and
+reporting approval.
+
+When `next_action` is `approved`, read `ci.summary` for the approved head
+before you report the approval, also when no review was an early start. When it
+is `passed`, or `none` in a repository that runs no checks on pull requests,
+send “approved at `<full-sha>`, ready to merge”, listing every optional
+finding with its ID, title, and disposition, each deferred finding with its ID, title, and
 follow-up issue, any hold's item and reason, and every issue you filed with
 `issue create`, then wait. For a hold, the report recommends exactly one
 option: release the hold and merge, or what must change first. Only the
@@ -682,6 +736,25 @@ Before that `pr merge`, record the release with `agent-squad decision post
 Developer's release. `pr merge --accept-merge-hold` refuses unless such a
 decision is newer than the latest tagged review, so a later review that
 carries a hold needs a new release.
+
+With any other `ci.summary`, do not call the approved PR ready to merge, and
+give the same lists in the report:
+
+- `pending`: send “approved at `<full-sha>`, checks still pending” at once.
+  Then wait with `agent-squad pr checks --pr <PR> --wait 300 --json`, giving
+  the shell command a timeout longer than the wait, repeat it while `summary`
+  is `pending`, and act on the new summary as this section says for
+  `approved`. After each run, when `head_changed` is true or the returned
+  `head` is not the approved head, re-read `status` and act on its
+  `next_action` instead. Carry out a Developer instruction to merge that arrives in
+  between under the next paragraph.
+- `failed`: rerun the failed checks when the rules of section 3 allow it, and
+  then go on as for `pending`. A fix within the Task is a new commit, whose
+  head is reviewed. When neither is possible, report the approval together
+  with the failed check and wait for the Developer.
+- `unavailable`, or `none` in a repository that runs checks on pull requests:
+  report the approval together with that limitation and any `reason`, and wait
+  for the Developer.
 
 When `next_action` is `merge`, proceed without another confirmation. Before
 `pr merge`, confirm in `status` or `pr checks` that `ci.summary` for the

@@ -646,6 +646,8 @@ class LaunchContract:
         # #216 added two keys to the output of ``reviewer launch``. Both
         # lists are empty here: the PR has no Reviewer of another head.
         expected["launch"].update(closed=[], retained=[])
+        # #235 added one key to the output of ``status``.
+        expected["status"]["review_start"] = shape("checks_passed")
         for name, args in (("launch", ("reviewer", "launch")),
                            ("status", ("status",))):
             result = f.run([sys.executable, "-m", "agent_squad", *args,

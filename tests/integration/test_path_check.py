@@ -609,6 +609,9 @@ class ReviewPostContract:
         # lists are empty here, and the forge and Herdr calls are still
         # those of the recorded run.
         expected["outputs"]["reviewer launch"].update(closed=[], retained=[])
+        # #235 added one key to the output of ``status``.
+        expected["outputs"]["status --pr"]["review_start"] = shape(
+            "checks_passed")
         self.assertEqual(result, expected)
 
     def test_no_event_holds_a_path_a_pattern_or_the_hold_text(self) -> None:

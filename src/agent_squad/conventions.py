@@ -1414,6 +1414,7 @@ def derive(
         "merge_instruction": merge_instruction,
         "merge_hold": merge_hold,
         "closing_pass": closing_pass,
+        "review_start": config.review_start or "checks_passed",
         "task_body_stale": task_stale,
         "reviews": reviews,
         "current_review_unacted": (

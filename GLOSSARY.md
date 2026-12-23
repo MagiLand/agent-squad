@@ -23,6 +23,10 @@ _Avoid_: forge data, forge state
 A request that makes the forge run failed jobs again at the same commit, without a new push. The Implementer sends one only when the evidence shows that the change did not cause the failure.
 _Avoid_: retry, re-trigger
 
+**Early start**:
+A review that may begin while the head's checks are still pending, by the repository's setting or by the Developer's recorded permission for that head. The merge still waits for the checks.
+_Avoid_: parallel review, optimistic review
+
 **Disposition**:
 The Implementer's recorded answer to a finding: fixed by a commit, rejected as wrong or already satisfied, answered with evidence supplied afterwards, settled by a Developer decision, or sent to the Developer.
 _Avoid_: response, resolution
