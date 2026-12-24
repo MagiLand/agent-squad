@@ -723,6 +723,9 @@ def clone(checkout: Checkout, head: str) -> None:
         (path, ("checkout", "--quiet", "--detach", head)),
         (path, ("remote", "remove", "origin")),
     ):
+        if root == path:
+            # A conditional include can define a hook for the clone alone.
+            environment.update(without_hooks(Path(path)))
         try:
             result = subprocess.run(
                 ["git", *arguments], cwd=root, shell=False,

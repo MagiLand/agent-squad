@@ -831,6 +831,10 @@ class LocalCIContract:
         (tools / "git").chmod(0o755)
         outside = f.root / "outside"
         outside.mkdir()
+        # REV-22: the command would work on a repository around it, with that
+        # one's account.
+        if next(local_ci.common_directories(outside), None) is not None:
+            self.skipTest("the temporary directory is inside a checkout")
         with patch.dict(f.env, {
             "GIT_DIR": f.git("rev-parse", "--absolute-git-dir",
                              cwd=f.worktree),
@@ -844,6 +848,21 @@ class LocalCIContract:
                     *option, cwd=outside, expected=1)["error"])
         self.assertFalse((self.out / "used").exists())
         self.assertEqual(len(self.writes()), before)
+
+    def test_a_hook_that_only_the_clone_has_does_not_run(self) -> None:
+        # REV-23 of PR #239: Git has such hooks since 2.54.
+        include = self.f.root / "include"
+        include.write_text('[hook "one"]\n event = post-checkout\n'
+                           ' command = echo x >> \\"$OUT/used\\"\n')
+        key = "includeIf.gitdir:**/local-ci-checkout*/.git.path"
+        self.plan('git config hook.one.command > "$OUT/kept"')
+        with patch.dict(self.f.env, {
+            "GIT_CONFIG_PARAMETERS": f"'{key}'='{include}'",
+        }):
+            self.assertEqual(self.local_ci()["result"], "passed")
+        self.assertFalse((self.out / "used").exists())
+        # The script has the Developer's own settings.
+        self.assertIn("echo x", (self.out / "kept").read_text())
 
     def test_a_search_path_never_means_a_checkout(self) -> None:
         # REV-16 of PR #239, by directory and without a call of Git.
