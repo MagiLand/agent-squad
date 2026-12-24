@@ -136,7 +136,7 @@ def without_hooks(start: Path) -> dict[str, str]:
 
 def git_quoted(text: str) -> str:
     """``text`` as Git quotes it in GIT_CONFIG_PARAMETERS."""
-    return "'" + text.replace("'", "'\\''").replace("!", "'\\!'") + "'"
+    return "'" + text.replace("'", "'\\''") + "'"
 
 
 def search_path(start: Path) -> str:
