@@ -395,10 +395,12 @@ def take_lock(scratch: Path) -> int | None:
 class Checkout:
     """The clone a run works in, which only a run may delete.
 
-    Each run draws a random mark, writes it to the lock file, whose held
-    descriptor is ``lock``, and has Git put it into the clone. Anything else
-    at this path lacks the mark. The directory's inode number would not do:
-    Linux gives the number of a deleted directory to the next one.
+    Each run draws a random mark and writes it to the lock file, whose held
+    descriptor is ``lock``. A clone is made, and deleted, under a name that
+    holds the mark. Only a complete one, with the mark in its ``.git``, is
+    ever moved to ``path``. So wherever a run is killed, the next one knows
+    what it left, and anything else at ``path`` lacks the mark. An inode
+    number would not do: Linux gives that of a deleted directory to the next.
     """
 
     path: Path
@@ -411,58 +413,92 @@ class Checkout:
         os.pwrite(self.lock, mark.encode("ascii"), 0)
         return mark
 
-    def is_marked(self) -> bool:
-        """Whether the last run that held the lock made what is here."""
+    def mark(self) -> str | None:
+        """The mark of the latest run; None when there is none."""
+        # The script can reach this file, and the mark becomes part of a path.
+        content = os.pread(self.lock, 64, 0)
+        return (content.decode("ascii")
+                if re.fullmatch(rb"[0-9a-f]{32}", content) else None)
+
+    def aside(self, mark: str) -> Path:
+        return self.path.with_name(f"{self.path.name}-{mark}")
+
+    def is_marked(self, mark: str) -> bool:
         git = self.path / ".git"
         try:
-            # Behind a link, a removal would reach what is not in the clone.
-            if not all(stat.S_ISDIR(os.lstat(directory).st_mode)
-                       for directory in (self.path, git)):
-                return False
-            mark = (git / MARK_NAME).read_bytes()
+            return (
+                all(stat.S_ISDIR(os.lstat(directory).st_mode)
+                    for directory in (self.path, git))
+                and (git / MARK_NAME).read_bytes() == mark.encode("ascii")
+            )
         except OSError:
             return False
-        return mark != b"" and mark == os.pread(self.lock, 64, 0)
+
+    def put_in_place(self, mark: str) -> None:
+        """Move the complete clone from its name with ``mark`` to ``path``."""
+        aside = self.aside(mark)
+        (aside / ".git" / MARK_NAME).write_text(mark, encoding="ascii")
+        os.rename(aside, self.path)
 
     def remove(self) -> str | None:
-        """Remove the clone if there is one; the reason when it stays."""
+        """Remove what a run left; the reason when something stays."""
+        place = self.path
         try:
+            mark = self.mark()
+            if mark is not None and os.path.lexists(self.aside(mark)):
+                place = self.aside(mark)
+                self.discard(place)
+                place = self.path
             if not os.path.lexists(self.path):
                 return None
-            if not self.is_marked():
-                try:
-                    # Nothing is lost with an empty directory.
-                    self.path.rmdir()
-                except OSError:
-                    return (f"{self.path} was not made by this command, so"
-                            " it was not removed")
+            if mark is not None and self.is_marked(mark):
+                # Before the move, because Git knows a worktree by its path.
+                self.refuse_worktrees(self.path)
+                os.rename(self.path, self.aside(mark))
+                place = self.aside(mark)
+                self.discard(place)
                 return None
-            inside = [
-                str(w.root) for w in list_worktrees(self.primary)
-                if w.root.is_relative_to(self.path.resolve())
-            ]
-            if inside:
-                return (f"the checkout {self.path} was not removed, because"
-                        f" it holds a worktree: {', '.join(inside)}")
-            # The mark goes last, so that the next run still knows a clone
-            # that could be removed only in part.
-            remove_entries(self.path, ".git")
-            remove_entries(self.path / ".git", MARK_NAME)
-            shutil.rmtree(self.path)
+            try:
+                # Nothing is lost with an empty directory.
+                self.path.rmdir()
+            except OSError:
+                return (f"{self.path} was not made by this command, so it was"
+                        " not removed")
         # A very deep tree exhausts the recursion of ``rmtree``.
         except (AgentSquadError, OSError, RecursionError) as error:
-            return f"the checkout {self.path} could not be removed: {error}"
+            return f"the checkout {place} could not be removed: {error}"
         return None
 
+    def discard(self, directory: Path) -> None:
+        self.refuse_worktrees(directory)
+        shutil.rmtree(directory)
 
-def remove_entries(directory: Path, kept: str) -> None:
-    for path in list(directory.iterdir()):
-        if path.name == kept:
+    def refuse_worktrees(self, directory: Path) -> None:
+        inside = [str(w.root) for w in list_worktrees(self.primary)
+                  if contains(directory, w.root)]
+        if inside:
+            raise AgentSquadError(
+                f"{directory} holds a worktree: {', '.join(inside)}"
+            )
+
+
+def contains(directory: Path, path: Path) -> bool:
+    """Whether ``path`` is ``directory`` or lies in it, however it is spelled.
+
+    On a file system that ignores letter case Git keeps the spelling that a
+    worktree was registered with. A directory that cannot be read raises, so
+    that nothing is deleted on a guess.
+    """
+    if path.is_relative_to(directory.resolve()):
+        return True
+    own = os.stat(directory)
+    for parent in (path, *path.parents):
+        try:
+            if os.path.samestat(own, os.stat(parent)):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
+    return False
 
 
 def run_locked(
@@ -558,39 +594,39 @@ def clone(checkout: Checkout, head: str, environment: dict[str, str]) -> None:
     environment = {
         **environment, **{name: os.environ[name] for name in PLAIN_GIT},
     }
-    path, primary = str(checkout.path), str(checkout.primary)
-    # Git copies its template when it creates ``.git``, before the objects,
-    # so a clone that is cut short later has the mark. One that is cut short
-    # at that very moment lacks it and stays.
-    with tempfile.TemporaryDirectory(
-        prefix="local-ci-template-", dir=checkout.path.parent,
-    ) as template:
-        (Path(template) / MARK_NAME).write_text(checkout.new_mark())
-        for root, arguments in (
-            (primary, (
-                "clone", "--quiet", "--no-checkout", f"--template={template}",
-                "--origin", "origin", "--", primary, path,
-            )),
-            (path, ("checkout", "--quiet", "--detach", head)),
-            (path, ("remote", "remove", "origin")),
-        ):
-            try:
-                result = subprocess.run(
-                    ["git", *CLONE_OPTIONS, *arguments], cwd=root,
-                    shell=False, stdin=subprocess.DEVNULL,
-                    capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=CLONE_TIMEOUT, env=environment,
-                )
-            except (OSError, subprocess.TimeoutExpired) as error:
-                raise AgentSquadError(
-                    f"git {arguments[0]} failed: {error}"
-                ) from None
-            if result.returncode:
-                raise AgentSquadError(
-                    f"cannot make a checkout of {head}: "
-                    + (result.stderr.strip() or f"git {arguments[0]} exited"
-                       f" {result.returncode}")
-                )
+    mark, primary = checkout.new_mark(), str(checkout.primary)
+    path = str(checkout.aside(mark))
+    for root, arguments in (
+        (primary, (
+            "clone", "--quiet", "--no-checkout", "--origin", "origin", "--",
+            primary, path,
+        )),
+        (path, ("checkout", "--quiet", "--detach", head)),
+        (path, ("remote", "remove", "origin")),
+    ):
+        try:
+            result = subprocess.run(
+                ["git", *CLONE_OPTIONS, *arguments], cwd=root, shell=False,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=CLONE_TIMEOUT,
+                env=environment,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AgentSquadError(
+                f"git {arguments[0]} failed: {error}"
+            ) from None
+        if result.returncode:
+            raise AgentSquadError(
+                f"cannot make a checkout of {head}: "
+                + (result.stderr.strip() or f"git {arguments[0]} exited"
+                   f" {result.returncode}")
+            )
+    try:
+        checkout.put_in_place(mark)
+    except OSError as error:
+        raise AgentSquadError(
+            f"cannot make a checkout of {head}: {error}"
+        ) from None
 
 
 def run_script(

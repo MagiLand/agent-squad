@@ -32,7 +32,7 @@ add_src_to_path()
 from agent_squad import local_ci  # noqa: E402
 from agent_squad.forge import make_forge  # noqa: E402
 from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError, load_initialized_repository,
+    AgentSquadError, Worktree, load_initialized_repository,
 )
 
 SCRIPT = "scripts/Check"
@@ -115,7 +115,9 @@ class LocalCIContract:
     def start(self) -> subprocess.Popen:
         """Start a run whose script waits for the file ``go``."""
         self.plan(': > "$OUT/started"\n'
-                  'while [ ! -e "$OUT/go" ]; do sleep 0.05; done')
+                  # It ends with the test's directory as well.
+                  'while [ -d "$OUT" ] && [ ! -e "$OUT/go" ]; do sleep 0.05;'
+                  " done")
         process = subprocess.Popen(
             [sys.executable, "-m", "agent_squad", "pr", "local-ci", "--as",
              "implementer", "--pr", "1", "--json"],
@@ -504,39 +506,139 @@ class LocalCIContract:
         self.assertEqual(self.local_ci()["result"], "passed")
         self.assertFalse(self.checkout.exists())
 
-    def test_a_clone_that_was_cut_short_is_removed(self) -> None:
-        # REV-1 of PR #239: a run may be killed while Git makes the clone,
-        # and a removal while it takes the clone away.
-        for name, code in (
-            ("while cloning", "import os, signal\nfrom agent_squad import"
-             " local_ci\nreal = local_ci.subprocess.run\n"
-             "def run(arguments, **options):\n"
-             "    if 'checkout' in arguments:\n"
-             "        os.kill(os.getpid(), signal.SIGKILL)\n"
-             "    return real(arguments, **options)\n"
-             "local_ci.subprocess.run = run\n"),
-            ("while removing", "import os, signal\nfrom agent_squad import"
-             " local_ci\nreal = local_ci.remove_entries\n"
-             "def remove(directory, kept):\n"
-             "    real(directory, kept)\n"
-             "    if directory.name == '.git':\n"
-             "        os.kill(os.getpid(), signal.SIGKILL)\n"
-             "local_ci.remove_entries = remove\n"),
+    def test_a_run_killed_at_any_point_of_its_checkout_is_followed(
+        self,
+    ) -> None:
+        # REV-1 and REV-13 of PR #239: making and removing the checkout.
+        # Each case replaces one function in the command's own process.
+        begin = ("import os, pathlib, signal\n"
+                 "from agent_squad import local_ci\n"
+                 "die = lambda: os.kill(os.getpid(), signal.SIGKILL)\n")
+        end = ("from agent_squad.cli import main\n"
+               "main(['pr', 'local-ci', '--as', 'implementer',"
+               " '--pr', '1'])\n")
+        git = ("real = local_ci.subprocess.run\n"
+               "def run(arguments, **options):\n"
+               "    if 'clone' in arguments:\n        {}\n        die()\n"
+               "    return real(arguments, **options)\n"
+               "local_ci.subprocess.run = run\n")
+        rename = ("real, calls = os.rename, []\n"
+                  "def rename(source, target):\n"
+                  "    calls.append(source)\n"
+                  "    if len(calls) == {0} and {1}: die()\n"
+                  "    real(source, target)\n"
+                  "    if len(calls) == {0}: die()\n"
+                  "os.rename = rename\n")
+        unlink = ("real = os.unlink\n"
+                  "def unlink(path, **options):\n"
+                  "    real(path, **options)\n"
+                  "    if str(path).endswith(local_ci.MARK_NAME): die()\n"
+                  "os.unlink = unlink\n")
+        for name, code, at_path in (
+            ("Git made only .git",
+             git.format("pathlib.Path(arguments[-1], '.git').mkdir("
+                        "parents=True)"), False),
+            ("clone without a checkout",
+             git.format("real(arguments, **options)"), False),
+            ("before the move to the path", rename.format(1, True), False),
+            ("after the move to the path", rename.format(1, False), True),
+            ("before the move from the path", rename.format(2, True), True),
+            ("after the move from the path", rename.format(2, False), False),
+            ("after the mark was removed", unlink, False),
         ):
             with self.subTest(name=name):
                 before = len(self.writes())
-                path = self.f.write("cut.py", code + (
-                    "from agent_squad.cli import main\nmain(['pr',"
-                    " 'local-ci', '--as', 'implementer', '--pr', '1'])\n"))
                 self.plan("exit 0")
-                result = self.f.run([sys.executable, path],
+                program = self.f.write("die.py", begin + code + end)
+                result = self.f.run([sys.executable, program],
                                     cwd=self.f.worktree)
                 self.assertEqual(result.returncode, -signal.SIGKILL,
                                  result.stderr)
-                self.assertTrue(any(self.checkout.iterdir()))
+                [left] = self.checkouts()
+                self.assertEqual(left == self.checkout, at_path)
+                self.assertTrue(any(left.iterdir()))
                 self.assertEqual(len(self.writes()), before)
                 self.assertEqual(self.local_ci()["result"], "passed")
-                self.assertFalse(self.checkout.exists())
+                self.assertEqual(self.checkouts(), [])
+                self.assertEqual(len(self.writes()), before + 1)
+
+    def checkouts(self) -> list[Path]:
+        """The checkout, and one under the name a run moves it to."""
+        return sorted(self.scratch.glob("local-ci-checkout*"))
+
+    def test_a_worktree_under_another_spelling_is_kept(self) -> None:
+        # REV-12 of PR #239: Git keeps the letter case of a registration.
+        f = self.f
+        self.scratch.mkdir(parents=True)
+        (self.scratch / "case").touch()
+        if not (self.scratch / "CASE").exists():
+            self.skipTest("this file system respects letter case")
+        other = self.scratch / "LOCAL-CI-CHECKOUT/inner"
+        add = ("git -C " + shlex.quote(str(f.repo))
+               + " worktree add -q --detach " + shlex.quote(str(other)))
+        self.plan(add)
+        result = self.exit_three()
+        self.assertEqual(result["result"], "passed")
+        self.assertIn("holds a worktree", result["checkout_left"])
+        self.assertIn("LOCAL-CI-CHECKOUT", f.git("worktree", "list"))
+        marker = self.checkout / "inner/unsaved"
+        marker.write_text("work\n")
+        before = len(self.writes())
+        self.assertIn("holds a worktree", self.local_ci(expected=1)["error"])
+        self.assertEqual(marker.read_text(), "work\n")
+        self.assertEqual(len(self.writes()), before)
+
+    def test_a_worktree_is_compared_by_identity(self) -> None:
+        # REV-12 of PR #239, on every file system: a link in place of the
+        # other spelling, and a path that cannot be compared.
+        f = self.f
+        alias = f.root / "alias"
+        alias.symlink_to(self.checkout)
+        with self.in_process() as (repository, forge):
+            for name, root, expected in (
+                ("at the checkout", alias, "holds a worktree"),
+                ("below it", alias / "scripts", "holds a worktree"),
+                ("gone from below it", alias / "none/inner",
+                 "holds a worktree"),
+                ("not comparable", f.root / ("x" * 5000), "too long"),
+                ("elsewhere", f.worktree, None),
+                ("gone from elsewhere", f.root / "none/inner", None),
+            ):
+                with self.subTest(name=name):
+                    with patch("agent_squad.local_ci.list_worktrees",
+                               return_value=(Worktree(root, "", None),)):
+                        left = self.direct(
+                            repository, forge)["checkout_left"]
+                        if expected is None:
+                            self.assertIsNone(left)
+                            continue
+                        self.assertIn(expected, left)
+                        self.assertTrue(
+                            (self.checkout / SCRIPT).exists())
+                        with self.assertRaisesRegex(
+                            AgentSquadError, "cannot make a new checkout",
+                        ):
+                            self.direct(repository, forge)
+                        self.assertTrue(
+                            (self.checkout / SCRIPT).exists())
+                    self.direct(repository, forge)
+                    self.assertEqual(self.checkouts(), [])
+
+    def test_a_lock_file_that_the_script_wrote_names_no_path(self) -> None:
+        # The mark becomes part of the path that is deleted.
+        victim = self.f.root / "victim"
+        victim.mkdir()
+        (victim / "file").touch()
+        up = "/.." * 6 + "/" + str(self.f.root.resolve()).lstrip("/")
+        for content in ("x" + up + "/victim", "", "A" * 32, "a" * 33):
+            with self.subTest(content=content):
+                self.plan(f"printf %s {shlex.quote(content)}"
+                          " > ../local-ci.lock")
+                self.assertIn("was not made by this command",
+                              self.exit_three()["checkout_left"])
+                self.assertTrue((victim / "file").exists())
+                self.assertTrue((self.checkout / SCRIPT).exists())
+                shutil.rmtree(self.checkout)
 
     def test_a_removal_follows_no_link(self) -> None:
         # REV-1 of PR #239: the mark is there, but outside the checkout.
@@ -731,7 +833,7 @@ class LocalCIContract:
             with self.subTest(error=type(error).__name__), \
                     self.in_process() as (repository, forge):
                 before = len(self.writes())
-                with patch("agent_squad.local_ci.remove_entries",
+                with patch("agent_squad.local_ci.shutil.rmtree",
                            side_effect=error):
                     result = self.direct(repository, forge)
                     self.assertEqual(result["exit_code"], 3)
@@ -869,10 +971,13 @@ class LocalCIContract:
     def test_a_checkout_that_stays_is_named_and_the_result_counts(
         self,
     ) -> None:
-        locked = self.checkout / "locked"
         self.plan("mkdir locked && : > locked/file && chmod 500 locked")
-        self.addCleanup(lambda: locked.exists() and locked.chmod(0o700))
+        self.addCleanup(lambda: [
+            path.chmod(0o700) for path in self.scratch.glob("*/locked")])
         result = self.exit_three()
+        [left] = self.checkouts()
+        locked = left / "locked"
+        self.assertIn(str(left), result["checkout_left"])
         self.assertEqual(result["result"], "passed")
         self.assertIn(str(self.checkout), result["checkout_left"])
         self.assertIn("result=passed", self.comments()[-1])
@@ -883,14 +988,10 @@ class LocalCIContract:
         self.assertIn("cannot make a new checkout: ", error)
         self.assertFalse((self.out / "ran").exists())
         self.assertEqual(len(self.writes()), before)
-        # What could be removed is gone, and the rest is still known.
-        self.assertEqual(
-            {str(p.relative_to(self.checkout))
-             for p in self.checkout.rglob("agent-squad-local-ci")},
-            {".git/agent-squad-local-ci"})
+        self.assertEqual(self.checkouts(), [left])
         locked.chmod(0o700)
         self.assertEqual(self.local_ci()["result"], "passed")
-        self.assertFalse(self.checkout.exists())
+        self.assertEqual(self.checkouts(), [])
 
     def exit_three(self) -> dict:
         result = self.f.run(

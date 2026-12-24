@@ -4740,10 +4740,11 @@ class LocalCISkillTests(unittest.TestCase):
                 "The script of `local_ci` (§9) runs the pull request's code "
                 "on the Developer's machine with the Developer's access,",)),
             ("### 5.3 Scratch root", "### 5.4", (
-                "A run deletes a directory at the checkout's path only when "
-                "a file in its `.git` directory has the mark that the lock "
-                "file holds and no registered worktree lies at or below it, "
-                "or when it is empty;",
+                "A run deletes nothing but this: a directory whose name has "
+                "the mark that the lock file holds, a directory "
+                "`local-ci-checkout` whose `.git` directory has that mark, "
+                "and an empty directory `local-ci-checkout`.",
+                "a directory that cannot be compared counts as inside.",
                 "The checkout is a separate clone and not a registered "
                 "worktree,",)),
             ("### 6.6 Path check", "### 6.7", (
@@ -4778,6 +4779,8 @@ class LocalCISkillTests(unittest.TestCase):
                 )),
             ("## 14. Failure", "## 15.", (
                 "| Local CI run interrupted or killed (#236) |",
+                "a run killed later can leave a partial or complete log that "
+                "no comment names.",
                 "| Local CI comment not confirmed by the forge (#236) |")),
             ("### 18.2 Non-guarantees", "### 18.3", (
                 "- that a local CI run tests what the forge's checks "
