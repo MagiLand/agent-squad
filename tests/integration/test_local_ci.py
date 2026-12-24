@@ -764,6 +764,7 @@ class LocalCIContract:
         program = f.root / "program"
         program.mkdir()
         (program / "git").symlink_to(f.worktree / "tools/git")
+        f.git("init", str(f.root / "other"))
         plain = dict(f.env)
         outside = os.path.relpath(Path(real).parent, f.worktree)
         for name, search in (
@@ -771,6 +772,8 @@ class LocalCIContract:
             ("hooks by an outer git -c", ()),
             ("hooks while git config reads another file", ()),
             ("absolute", (f.worktree / "tools",)),
+            ("absolute, while GIT_DIR names another repository",
+             (f.worktree / "tools",)),
             ("absolute after a relative one that finds Git",
              (outside, f.worktree / "tools")),
             ("through a link", (linked,)),
@@ -800,6 +803,8 @@ class LocalCIContract:
                            if "outer" in name else {}),
                         **({"GIT_CONFIG": os.devnull}
                            if "another file" in name else {}),
+                        **({"GIT_DIR": str(f.root / "other/.git")}
+                           if "GIT_DIR" in name else {}),
                     }):
                         base = ("pr", "local-ci", "--as", "implementer",
                                 "--pr", "1")
@@ -813,6 +818,32 @@ class LocalCIContract:
                     self.assertEqual(len(self.writes()), before)
                     self.assertEqual(f.git("rev-parse", "origin/main"),
                                      f.git("rev-parse", "main"))
+
+    def test_no_variable_leads_to_the_repository_from_elsewhere(self) -> None:
+        # REV-16 of PR #239: the checkouts are looked for around the working
+        # directory, so Git must not find the repository in another way.
+        f = self.f
+        self.separate_server()
+        tools = f.worktree / "tools"
+        tools.mkdir()
+        (tools / "git").write_text(
+            '#!/bin/sh\necho x >> "$OUT/used"\nexit 1\n')
+        (tools / "git").chmod(0o755)
+        outside = f.root / "outside"
+        outside.mkdir()
+        with patch.dict(f.env, {
+            "GIT_DIR": f.git("rev-parse", "--absolute-git-dir",
+                             cwd=f.worktree),
+            "GIT_WORK_TREE": str(f.worktree),
+            "PATH": os.pathsep.join((str(tools), f.env["PATH"])),
+        }):
+            before = len(self.writes())
+            for option in ((), ("--check",)):
+                self.assertIn("a non-bare Git worktree is required", f.cli(
+                    "pr", "local-ci", "--as", "implementer", "--pr", "1",
+                    *option, cwd=outside, expected=1)["error"])
+        self.assertFalse((self.out / "used").exists())
+        self.assertEqual(len(self.writes()), before)
 
     def test_a_search_path_never_means_a_checkout(self) -> None:
         # REV-16 of PR #239, by directory and without a call of Git.

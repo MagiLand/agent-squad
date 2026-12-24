@@ -57,7 +57,8 @@ TOKEN_VARIABLES = (
 )
 # The variables that point Git at a repository other than the one of its
 # working directory. With one of them set, the clone's checkout or the
-# script's own Git commands would act on the Developer's repository.
+# script's own Git commands would act on the Developer's repository, and
+# ``search_path`` would look at another repository than Git does.
 REPOSITORY_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -81,9 +82,10 @@ def plain_git(start: Path) -> Iterator[dict[str, str]]:
     before = dict(os.environ)
     script = script_environment()
     try:
-        # Only ``git config`` obeys it, so ``without_hooks`` would read other
-        # settings than the Git calls after it.
-        os.environ.pop("GIT_CONFIG", None)
+        # Only ``git config`` obeys GIT_CONFIG, so ``without_hooks`` would
+        # read other settings than the Git calls after it.
+        for name in (*REPOSITORY_VARIABLES, "GIT_CONFIG"):
+            os.environ.pop(name, None)
         os.environ.update({
             "PATH": search_path(start),
             "GIT_NO_REPLACE_OBJECTS": "1",
@@ -148,6 +150,9 @@ def search_path(start: Path) -> str:
     except (OSError, RuntimeError, ValueError) as error:
         raise AgentSquadError(
             f"cannot read the Git directory of {start}: {error}") from None
+    if own is None:
+        # Then no entry can be told from a checkout, and nothing can be done.
+        raise AgentSquadError("a non-bare Git worktree is required")
     # An empty value would mean the current directory.
     return os.pathsep.join(
         entry for entry in os.get_exec_path()
@@ -156,14 +161,14 @@ def search_path(start: Path) -> str:
     ) or os.defpath
 
 
-def in_checkout(path: Path, own: Path | None) -> bool:
+def in_checkout(path: Path, own: Path) -> bool:
     """Whether ``path`` lies in a checkout of the repository ``own``, or
     in one that a local CI run made. When that cannot be told, it does."""
     try:
         path = path.resolve()
         return any(
             part.casefold().startswith(CHECKOUT_NAME) for part in path.parts
-        ) or own is not None and any(
+        ) or any(
             common.samefile(own) for common in common_directories(path)
         )
     # Python before 3.13 raises RuntimeError for a link to itself.
