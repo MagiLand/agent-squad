@@ -464,8 +464,9 @@ class Checkout:
             except OSError:
                 return (f"{self.path} was not made by this command, so it was"
                         " not removed")
-        # A very deep tree exhausts the recursion of ``rmtree``.
-        except (AgentSquadError, OSError, RecursionError) as error:
+        # A very deep tree exhausts the recursion of ``rmtree``, and Python
+        # before 3.13 raises RuntimeError itself for a link to itself.
+        except (AgentSquadError, OSError, RuntimeError) as error:
             return f"the checkout {place} could not be removed: {error}"
         return None
 

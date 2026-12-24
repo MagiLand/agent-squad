@@ -17,7 +17,6 @@
   ],
   "forge-commands": [
     "tests/integration/test_forge_commands.py",
-    "tests/integration/test_forgejo_mutations.py",
     "tests/integration/test_issue_labels.py",
     "tests/integration/test_issue_list.py",
     "tests/integration/test_ci_checks.py",
@@ -55,6 +54,7 @@
     "tests/integration/test_decision_records.py",
     "tests/integration/test_evidence_and_decided.py",
     "tests/integration/test_review_start.py",
+    "tests/integration/test_forgejo_mutations.py",
     "tests/integration/test_init_doctor.py",
     "tests/unit/test_forgejo.py",
     "tests/integration/test_path_check.py",

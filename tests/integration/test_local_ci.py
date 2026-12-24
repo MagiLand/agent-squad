@@ -655,6 +655,25 @@ class LocalCIContract:
         self.assertIsNone(self.local_ci()["checkout_left"])
         self.assertTrue((self.out / "kept/file").exists())
 
+    def test_a_link_at_the_marked_name_is_reported(self) -> None:
+        # Nothing is deleted through it, and a loop is no crash.
+        name = 'local-ci-checkout-$(cat ../local-ci.lock)'
+        for target in (name, "$OUT"):
+            with self.subTest(target=target):
+                self.plan(f'ln -s "{target}" "../{name}"')
+                result = self.exit_three()
+                self.assertEqual(result["result"], "passed")
+                self.assertIn("could not be removed",
+                              result["checkout_left"])
+                self.assertTrue((self.checkout / SCRIPT).exists())
+                self.assertTrue(self.out.is_dir())
+                [link] = [p for p in self.checkouts() if p.is_symlink()]
+                link.unlink()
+                self.assertEqual(self.kinds(), [])
+                self.plan("exit 0")
+                self.assertEqual(self.local_ci()["result"], "passed")
+                self.assertEqual(self.checkouts(), [])
+
     def test_a_worktree_the_script_put_in_place_is_kept(self) -> None:
         # REV-1 of PR #239: the same guard holds after the script ran.
         repo = shlex.quote(str(self.f.repo))
