@@ -243,7 +243,10 @@ say “Let's start on issue #42” (use your issue number).
    issue with acceptance criteria and no blocking triage labels becomes the
    Task unchanged, unless your start instruction changes scope or requests a
    Task. Otherwise it drafts a Task and asks for approval once. It asks about
-   unresolved questions only when the answer would change the result.
+   unresolved questions only when the answer would change the result. It also
+   asks when a criterion limits existing code, for example by a deadline, and
+   it cannot list the places covered or cannot meet the criterion there; a
+   wording you approve makes the Task a drafted one.
 2. It creates the issue worktree, implements, validates, commits, pushes, and
    opens a PR with the copied issue (or approved drafted Task) and report.
    Unless you said “don't merge”, kept the merge, or a hold applies, it records
@@ -262,7 +265,9 @@ say “Let's start on issue #42” (use your issue number).
    through Git.
 4. The Implementer evaluates findings, records dispositions, fixes valid
    problems, validates, and requests a fresh review. Optional suggestions
-   remain advisory; each receives a disposition.
+   remain advisory; each receives a disposition. At the second `NOT FIXED` on a
+   fix for the same blocking finding it asks you, before another fix, whether to
+   change the criterion, accept what remains, or go on.
 5. Decisions and stops come back to you and your answer is recorded on the PR.
    The Implementer and Reviewer apply the
    [review-before-merge rule](docs/agent-squad-spec.md#122-squad-implementer-mandatory-rules)
@@ -282,7 +287,8 @@ say “Let's start on issue #42” (use your issue number).
 
 When a PR uses up its review budget, the loop stops and you choose how it
 continues: a continuation with a larger budget, after which every pass reviews
-the whole PR again, or a closing pass, which the Implementer recommends unless
+the whole PR again; a changed Task with a larger budget, which takes the place
+of a closing pass; or a closing pass, which the Implementer recommends unless
 it gives a reason not to. In a closing pass the Reviewer verifies the fixes and
 reviews only the changes since the previous reviewed head. A finding outside
 them that would otherwise block stays blocking only when its evidence shows the

@@ -31,6 +31,10 @@ _Avoid_: parallel review, optimistic review
 A run of the repository's own check script on the Developer's machine, at the exact head of a pull request, which may stand in for checks that no runner has taken.
 _Avoid_: local tests, CI bypass
 
+**Reach**:
+The functions, loops, or steps that a limit in an acceptance criterion binds, and what may still happen outside them.
+_Avoid_: scope (which is what the Task covers), coverage
+
 **Disposition**:
 The Implementer's recorded answer to a finding: fixed by a commit, rejected as wrong or already satisfied, answered with evidence supplied afterwards, settled by a Developer decision, or sent to the Developer.
 _Avoid_: response, resolution

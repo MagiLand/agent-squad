@@ -98,7 +98,8 @@ its acceptance criteria, carries none of `needs-triage`, `needs-info`,
 `ready-for-human`, or `wontfix`, no later Developer comment changes it, and the
 Developer's start instruction neither changes the scope nor asks to see the
 Task. In that case do not draft or present a Task; start the work and let
-`pr create` copy the issue without rewording.
+`pr create` copy the issue without rewording. The one exception is a wording
+that the Developer approves under the check of its criteria below.
 
 A comment whose first line is `AGENT_SQUAD/0.5.0 NOTE role=implementer`
 (`agent_note: true` in `issue view --json`) is a note the Implementer agent
@@ -119,6 +120,29 @@ criterion that must also hold outside ordinary use describes that very input,
 fault, or sequence of events. A criterion that need not hold on a described
 fault path says that best effort is enough there.
 
+A criterion that puts a limit on code that already exists, such as a deadline,
+a cancellation, or a lock that the code must respect, also states its reach:
+the functions, loops, or steps that must respect the limit, and what may still
+happen outside them, for example that work already running may finish. “All”
+or “every” states no reach by itself: the criterion also gives the list, or a
+rule or a command that yields a finite one. This holds for a Task you draft
+and for an amended one (section 7).
+
+When the issue is the Task, its criteria stay as they are, but check each one
+of that kind. Read the code that the limit covers and list the places that
+must respect it; where the criterion states its reach, those are the places it
+names. When the list is finite and this PR can meet the criterion at each
+place, put the list under “Design decisions” in the report and ask nothing.
+Otherwise ask the Developer before the first `reviewer launch`, and before
+coding when you see it by then, and propose a wording that states a reach this
+PR can meet. Before the PR exists, an approved wording gives a drafted Task:
+write the whole Task with it and go on as section 2 says for a Task the
+Developer approved, without asking again. Once the PR exists, record it as a
+Task amendment (section 7). When the Developer keeps the criterion, go on, and
+say under “Known limitations” where the PR does not meet it and which part of
+the code you could not list. This check is no ground for a question about any
+other criterion.
+
 Deliver an issue in stages, one PR each, when the issue itself schedules its
 delivery in more than one PR or the Developer approves a staged delivery. A
 stage delivers only part of the issue, so draft its Task as above: which part
@@ -130,7 +154,8 @@ file it as a new issue, and do not start the next stage without the
 Developer's instruction.
 
 Before coding ask only about a question the issue leaves open that would
-change the result. Record interpretations that do not change it under
+change the result. The one exception is the question about a criterion that
+the check above calls for. Record interpretations that do not change it under
 “Design decisions” in the report, where the Reviewer checks them. Create the
 issue scratch directory when needed for reports and other file inputs.
 
@@ -624,7 +649,32 @@ and `pr merge` until it carries a disposition newer than its latest
 verification, unless it is settled. The existing rules for `--disposition
 fixed`, `evidence`, `decided`, and `needs-human` apply to every thread.
 
-After `NOT FIXED`, supply a new disposition. After fixes, run relevant tests,
+After `NOT FIXED`, supply a new disposition. For each blocking finding, count
+the `NOT FIXED` replies that answer a `fixed` disposition, in the finding's
+`replies` in `status --json`. After the first one, go on as above. At the
+second one, and at each later one, change no code for that finding and launch
+no Reviewer before the Developer has answered this question:
+
+1. List the places where the finding's rule still fails: those that the
+   replies name, and those that you find when you read the code under that
+   rule.
+2. Give the Developer the list and recommend exactly one of these:
+   - change the criterion, only when the finding rests on a criterion of the
+     Task: propose a wording that says which cases it covers and, for a
+     criterion of the kind that section 1 names, its reach. When
+     `closing_pass` in `status --json` is not `null`, say that this ends the
+     closing pass;
+   - accept what remains: the finding is not fixed in this PR for the places
+     you name;
+   - go on, and fix every place on the list.
+3. Record the answer as section 7 says: a changed criterion as a Task
+   amendment, any other answer as a decision on the finding.
+
+Ask about all such findings in one message. While the PR is not stopped, you
+may fix other findings meanwhile. When it is stopped, the question belongs to
+the report of section 9.
+
+After fixes, run relevant tests,
 commit, push, and update `pr report`. Reapply the hold rule to the whole PR
 and withdraw the standing instruction if a hold now applies. Then run
 `reviewer launch --pr <PR>` after section 3's wait for checks; at a new head
@@ -781,13 +831,17 @@ decision naming it. Do not invent a decision or extend the review budget
 yourself. An authorized extension uses `--budget <n>` greater than the
 reviews already used, with `--kind budget`, or `--kind continuation` when it
 continues a stopped PR, or `--kind closing-pass` when the Developer continues
-a budget stop with a closing pass (section 9).
+a budget stop with a closing pass (section 9), or `--kind task-amendment` when
+the Developer also changes the Task.
 
-When the Developer changes the Task, write the complete amended `## Task`
-section and run `agent-squad decision post --as implementer --pr <PR>
+When the Developer changes the Task (at a stop, section 9 says when to post
+it), write the complete amended `## Task` section and run
+`agent-squad decision post --as implementer --pr <PR>
 --finding none --kind task-amendment --recommendation <value> --task
-<task-file> --body <decision-file>`. This posts the
-amendment before mirroring it to the PR body. If status reports
+<task-file> --body <decision-file>`, adding `--budget <n>` when the answer
+also extends the budget. This posts the amendment before mirroring it to the PR
+body. An amended criterion that puts a limit on code that already exists states
+its reach, as section 1 says. If status reports
 `task_body_stale`, re-run the same command. Launch a fresh Reviewer for the
 current head, even if no code changed; an earlier approval no longer covers
 the Task. When the head is still the one that the finished Reviewer reviewed,
@@ -994,13 +1048,31 @@ another option, and say why, only when one of these holds:
 2. a fix needs a design change or leaves the Task;
 3. you can state why another review of the whole PR is needed.
 
+When section 5 makes you ask about findings of a stopped PR, the report also
+holds the list and your recommendation for each of them. That question alone
+is not one of the three conditions above: at a stop with `reason=budget` you
+still recommend a closing pass, unless you recommend changing a criterion.
+
+A Task amendment lifts any stop by itself, and it ends a closing pass. So at a
+stop, post a `task-amendment` only when the Developer has answered for every
+such finding and has said that the loop goes on, and put every changed
+criterion into that one amendment. When you recommend changing a criterion at
+a stop with `reason=budget`, recommend the amendment instead of a closing
+pass, with a budget of the reviews used plus two. Post it there only from an
+answer that names a budget, with `--budget <n>`; naming one says that the loop
+goes on. When an answer asks for a changed criterion and a closing pass, post
+neither: tell the Developer that the two exclude each other, and ask which one
+holds.
+
 A decision on a finding lifts no stop. You may record a decision on a
 finding before or after the decision that continues the loop. When the
 Developer's answer at a stop rules on a finding, record that decision on the
 finding.
 
 When the same answer also tells you to do further work on the PR, such as a
-fix, and the stop's reason is not `budget`, also record a `continuation`.
+fix, and the stop's reason is not `budget`, also record a `continuation`,
+unless the answer changes the Task: then the `task-amendment` is the decision
+that continues the loop.
 Both decisions quote that answer. The decision on the finding is not the
 continuation, so the continuation is still exactly one decision. Such an
 answer is the Developer's continuation, so recording it is not inventing a
@@ -1014,7 +1086,8 @@ on, the PR stays stopped: ask the Developer whether and how to continue.
 
 At a stop with `reason=budget`, record the decision that continues the loop
 only from an answer that names a closing pass or a budget: kind
-`closing-pass` for a closing pass, otherwise kind `continuation`. After an
+`closing-pass` for a closing pass, `task-amendment` for a changed Task,
+otherwise kind `continuation`. After an
 answer that rules on a finding and names neither, the PR stays stopped, even
 when the answer asks for a fix; ask the Developer for that choice, with the
 recommendation that this section requires.
@@ -1022,11 +1095,13 @@ recommendation that this section requires.
 Record the Developer's continuation with exactly one decision whose body
 file quotes the Developer: when the Developer chooses a closing pass,
 `agent-squad decision post --as implementer --pr <PR> --finding none --kind
-closing-pass --budget <n> --recommendation <value> --body <file>`; otherwise
-`decision post --finding none --kind continuation`. Never record both: a
-`continuation` lifts the stop, after which `closing-pass` is refused. After
-either, record the standing instruction again unless the Developer said
-otherwise or a hold applies. A standing instruction, a
+closing-pass --budget <n> --recommendation <value> --body <file>`; when the
+Developer changes the Task, the `task-amendment` of section 7; otherwise
+`decision post --finding none --kind continuation`. Never record two of them
+for one answer: a `continuation` or a `task-amendment` lifts the stop, after
+which `closing-pass` is refused, and a `task-amendment` ends a closing pass.
+After any of them, record the standing instruction again unless the Developer
+said otherwise or a hold applies. A standing instruction, a
 `task-approval`, and a `hold-release` never authorize continuation. Optional
 findings alone do not justify stopping the loop.
 

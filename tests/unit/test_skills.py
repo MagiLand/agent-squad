@@ -402,6 +402,17 @@ def local_ci_link(destination: str) -> str:
     return ", [#236](https://github.com/MagiLand/agent-squad/issues/236)"
 
 
+# #234: the rows of the specification's section 2.1 that end with its link.
+REACH_ROWS = ("§7.2", "§7.7", "§7.8", "§12.2", "§16.1", "§20")
+
+
+def reach_link(destination: str) -> str:
+    """What #234 added at the end of a row, before its closing bar."""
+    if destination not in REACH_ROWS:
+        return ""
+    return ", [#234](https://github.com/MagiLand/agent-squad/issues/234)"
+
+
 # #205: paragraphs 2 to 6 of the severity block, word for word.
 SEVERITY_WEIGH = (
     "A finding is blocking when it would be wrong to merge the reviewed "
@@ -746,7 +757,8 @@ class CiResultSkillTests(unittest.TestCase):
                         "issues/235)" if destination in (
                             "§7.10", "§10.2", "§12.2", "§16.1", "§16.2",
                             "§20")
-                        else "") + local_ci_link(destination) + " |"))
+                        else "") + local_ci_link(destination)
+                    + reach_link(destination) + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
         entry = section(
@@ -1975,20 +1987,23 @@ class ClosingPassSkillTests(unittest.TestCase):
             "whose body file quotes the Developer: when the Developer "
             "chooses a closing pass, `agent-squad decision post --as "
             "implementer --pr <PR> --finding none --kind closing-pass "
-            "--budget <n> --recommendation <value> --body <file>`; otherwise "
-            "`decision post --finding none --kind continuation`. Never "
-            "record both: a `continuation` lifts the stop, after which "
-            "`closing-pass` is refused. After either, record the standing "
-            "instruction again unless the Developer said otherwise or a hold "
-            "applies.",
+            "--budget <n> --recommendation <value> --body <file>`; when the "
+            "Developer changes the Task, the `task-amendment` of section 7; "
+            "otherwise `decision post --finding none --kind continuation`. "
+            "Never record two of them for one answer: a `continuation` or a "
+            "`task-amendment` lifts the stop, after which `closing-pass` is "
+            "refused, and a `task-amendment` ends a closing pass. After any "
+            "of them, record the standing instruction again unless the "
+            "Developer said otherwise or a hold applies.",
         ), stop)
         self.assertNotIn("Record any continuation with", stop)
         self.assertIn(
             "Open a deferred one before you reply on it or report approval, "
             "even when `next_action` is `approved`.", self.implementer)
         self.assertIn(
-            "never both, because a `continuation` lifts the stop and "
-            "`closing-pass` is then refused.",
+            "and never two of them for one answer, because a `continuation` "
+            "or a `task-amendment` lifts the stop, `closing-pass` is then "
+            "refused, and a `task-amendment` ends a closing pass.",
             section(self.spec_implementer, "9. **Manual-intervention guard",
                     "10. **Handoff"))
         self.assertIn(
@@ -2572,12 +2587,12 @@ class FollowUpTitleSkillTests(unittest.TestCase):
                 ("§4.2", "[#144], [#207], [#203], [#216], [#236] |"),
                 ("§7.5", "[#197], [#205], [#225] |"),
                 ("§12.2", "[#197], [#205], [#207], [#203], [#214], [#216],"
-                 " [#225], [#235], [#236] |"),
+                 " [#225], [#235], [#236], [#234] |"),
                 ("§12.3", "[#197], [#205], [#202], [#195], [#225],"
                  " [#235], [#236] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
                  " [#198], [#214], [#211], [#216], [#228], [#195],"
-                 " [#225], [#235], [#236] |")):
+                 " [#225], [#235], [#236], [#234] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -2702,7 +2717,9 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             # 3. One answer, two decisions.
             "When the same answer also tells you to do further work on the "
             "PR, such as a fix, and the stop's reason is not `budget`, also "
-            "record a `continuation`. Both decisions quote that answer. The "
+            "record a `continuation`, unless the answer changes the Task: "
+            "then the `task-amendment` is the decision that continues the "
+            "loop. Both decisions quote that answer. The "
             "decision on the finding is not the continuation, so the "
             "continuation is still exactly one decision. Such an answer is "
             "the Developer's continuation, so recording it is not inventing "
@@ -2718,7 +2735,8 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             "At a stop with `reason=budget`, record the decision that "
             "continues the loop only from an answer that names a closing "
             "pass or a budget: kind `closing-pass` for a closing pass, "
-            "otherwise kind `continuation`. After an answer that rules on a "
+            "`task-amendment` for a changed Task, otherwise kind "
+            "`continuation`. After an answer that rules on a "
             "finding and names neither, the PR stays stopped, even when the "
             "answer asks for a fix; ask the Developer for that choice, with "
             "the recommendation that this section requires.",
@@ -2742,7 +2760,7 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
         spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
         for destination, tail in (
                 ("§7.6", "[#147], [#197], [#214] |"),
-                ("§7.7", "[#147], [#197], [#214] |"),
+                ("§7.7", "[#147], [#197], [#214], [#234] |"),
                 ("§7.9", "[#180], [#197], [#214], [#225], [#235], [#236] |"),
                 ("§18.1", "[#114], [#202], [#214] |")):
             with self.subTest(destination=destination):
@@ -2757,8 +2775,9 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
         self.assert_in_order((
             "Neither standing line, `task-approval`, nor `hold-release` lifts "
             "a stop. Nor does a decision on a finding (#214).",
-            "never both, because a `continuation` lifts the stop and "
-            "`closing-pass` is then refused.",
+            "and never two of them for one answer, because a `continuation` "
+            "or a `task-amendment` lifts the stop, `closing-pass` is then "
+            "refused, and a `task-amendment` ends a closing pass.",
             "The Implementer may record a decision on a finding before or "
             "after the decision that continues the loop, because that "
             "decision lifts no stop (#214).",
@@ -2766,8 +2785,10 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             "Implementer records that decision on the finding.",
             "When the same answer also tells the Implementer to do further "
             "work on the PR, such as a fix, and the stop's reason is not "
-            "`budget`, the Implementer also records a `continuation`; both "
-            "decisions quote that answer. The decision on the finding is not "
+            "`budget`, the Implementer also records a `continuation`, unless "
+            "the answer changes the Task: then the `task-amendment` is the "
+            "decision that continues the loop; both decisions quote that "
+            "answer. The decision on the finding is not "
             "the continuation, so the continuation is still exactly one "
             "decision; such an answer is the Developer's continuation, so "
             "recording it is not inventing a decision (rule 7). Each of the "
@@ -2780,7 +2801,8 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
             "At a stop with `reason=budget`, the Implementer records the "
             "decision that continues the loop only from an answer that names "
             "a closing pass or a budget: kind `closing-pass` for a closing "
-            "pass, otherwise kind `continuation`; after an answer that rules "
+            "pass, `task-amendment` for a changed Task, otherwise kind "
+            "`continuation`; after an answer that rules "
             "on a finding and names neither, the PR stays stopped, even when "
             "the answer asks for a fix, and the Implementer asks for that "
             "choice with the recommendation that this rule requires.",
@@ -3159,7 +3181,8 @@ class OtherHeadsSkillTests(unittest.TestCase):
                         ", [#235](https://github.com/MagiLand/agent-squad/"
                         "issues/235)" if destination in (
                             "§7.10", "§12.2", "§16.1", "§16.2", "§20")
-                        else "") + local_ci_link(destination) + " |"))
+                        else "") + local_ci_link(destination)
+                    + reach_link(destination) + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/216)" in line for line in self.spec_raw.splitlines()
@@ -3720,7 +3743,8 @@ class ReaderSkillTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertTrue(rows[0].endswith(link + (
                     later if destination in ("§7.3", "§12.3", "§20")
-                    else "") + local_ci_link(destination) + " |"))
+                    else "") + local_ci_link(destination)
+                    + reach_link(destination) + " |"))
         self.assertEqual(sum(
             "issues/195)" in line for line in self.spec_raw.splitlines()
             if line.startswith("| [§")), 7)
@@ -4047,7 +4071,8 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertTrue(rows[0].endswith(link + (
                     "" if destination in ("§7.5", "§8.3") else later)
-                    + local_ci_link(destination) + " |"))
+                    + local_ci_link(destination)
+                    + reach_link(destination) + " |"))
         self.assertEqual(raw.count(
             "\n**Dispositions `evidence` and `decided` in v1.0.0.** "), 1)
 
@@ -4442,7 +4467,8 @@ class EarlyStartSkillTests(unittest.TestCase):
                         if line.startswith(f"| [{destination}](")]
                 self.assertEqual(len(rows), 1)
                 self.assertTrue(rows[0].endswith(
-                    link + local_ci_link(destination) + " |"))
+                    link + local_ci_link(destination)
+                    + reach_link(destination) + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/235)" in line for line in self.spec_raw.splitlines()
@@ -4832,7 +4858,10 @@ class LocalCISkillTests(unittest.TestCase):
             LOCAL_CI_ROWS)
         for row in rows:
             with self.subTest(row=row[:20]):
-                self.assertTrue(row.endswith(local_ci_link("§9") + " |"))
+                self.assertTrue(row.endswith(
+                    local_ci_link("§9")
+                    + reach_link(re.match(r"\| \[(§[0-9.]+)\]", row)[1])
+                    + " |"))
         entry = section(
             section(self.spec, "## 20. Decision History", "# Appendix A"),
             "**A local CI run may stand in for waiting checks in v1.0.0.**",
@@ -4844,3 +4873,325 @@ class LocalCISkillTests(unittest.TestCase):
             "`local_ci`",
             "under items 1, 2, 3, and 5 of the review-before-merge rule",
         ), entry)
+
+
+# #234: the paragraphs of the Implementer skill, word for word as the issue
+# gives them, one string for each paragraph.
+REACH_RULE = (
+    "A criterion that puts a limit on code that already exists, such as a "
+    "deadline, a cancellation, or a lock that the code must respect, also "
+    "states its reach: the functions, loops, or steps that must respect the "
+    "limit, and what may still happen outside them, for example that work "
+    "already running may finish. “All” or “every” states no reach by itself: "
+    "the criterion also gives the list, or a rule or a command that yields a "
+    "finite one."
+)
+REACH_HOLDS_FOR = (
+    " This holds for a Task you draft and for an amended one (section 7)."
+)
+COPIED_TASK_CHECK = (
+    "When the issue is the Task, its criteria stay as they are, but check "
+    "each one of that kind. Read the code that the limit covers and list the "
+    "places that must respect it; where the criterion states its reach, those "
+    "are the places it names. When the list is finite and this PR can meet "
+    "the criterion at each place, put the list under “Design decisions” in "
+    "the report and ask nothing. Otherwise ask the Developer before the first "
+    "`reviewer launch`, and before coding when you see it by then, and "
+    "propose a wording that states a reach this PR can meet. Before the PR "
+    "exists, an approved wording gives a drafted Task: write the whole Task "
+    "with it and go on as section 2 says for a Task the Developer approved, "
+    "without asking again. Once the PR exists, record it as a Task amendment "
+    "(section 7). When the Developer keeps the criterion, go on, and say "
+    "under “Known limitations” where the PR does not meet it and which part "
+    "of the code you could not list. This check is no ground for a question "
+    "about any other criterion."
+)
+SECOND_NOT_FIXED = (
+    "After `NOT FIXED`, supply a new disposition. For each blocking finding, "
+    "count the `NOT FIXED` replies that answer a `fixed` disposition, in the "
+    "finding's `replies` in `status --json`. After the first one, go on as "
+    "above. At the second one, and at each later one, change no code for that "
+    "finding and launch no Reviewer before the Developer has answered this "
+    "question:",
+    "1. List the places where the finding's rule still fails: those that the "
+    "replies name, and those that you find when you read the code under that "
+    "rule. 2. Give the Developer the list and recommend exactly one of these: "
+    "- change the criterion, only when the finding rests on a criterion of "
+    "the Task: propose a wording that says which cases it covers and, for a "
+    "criterion of the kind that section 1 names, its reach. When "
+    "`closing_pass` in `status --json` is not `null`, say that this ends the "
+    "closing pass; - accept what remains: the finding is not fixed in this PR "
+    "for the places you name; - go on, and fix every place on the list. 3. "
+    "Record the answer as section 7 says: a changed criterion as a Task "
+    "amendment, any other answer as a decision on the finding.",
+    "Ask about all such findings in one message. While the PR is not stopped, "
+    "you may fix other findings meanwhile. When it is stopped, the question "
+    "belongs to the report of section 9.",
+)
+STOPPED_QUESTION = (
+    "When section 5 makes you ask about findings of a stopped PR, the report "
+    "also holds the list and your recommendation for each of them. That "
+    "question alone is not one of the three conditions above: at a stop with "
+    "`reason=budget` you still recommend a closing pass, unless you recommend "
+    "changing a criterion.",
+    "A Task amendment lifts any stop by itself, and it ends a closing pass. "
+    "So at a stop, post a `task-amendment` only when the Developer has "
+    "answered for every such finding and has said that the loop goes on, and "
+    "put every changed criterion into that one amendment. When you recommend "
+    "changing a criterion at a stop with `reason=budget`, recommend the "
+    "amendment instead of a closing pass, with a budget of the reviews used "
+    "plus two. Post it there only from an answer that names a budget, with "
+    "`--budget <n>`; naming one says that the loop goes on. When an answer "
+    "asks for a changed criterion and a closing pass, post neither: tell the "
+    "Developer that the two exclude each other, and ask which one holds.",
+)
+
+
+class CriterionReachSkillTests(unittest.TestCase):
+    """#234: a criterion states its reach, and the question at the second
+    `NOT FIXED`."""
+
+    def setUp(self) -> None:
+        self.spec_raw = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        self.spec = flat(self.spec_raw)
+        self.implementer_raw = packaged_skill("squad-implementer").decode()
+        self.implementer = flat(self.implementer_raw)
+        self.rules = section(
+            self.spec, "### 12.2 `squad-implementer`: mandatory rules",
+            "### 12.3")
+
+    def assert_each(self, rules: tuple[str, ...], text: str) -> None:
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
+    def paragraphs(self, start: str, end: str) -> list[str]:
+        """The paragraphs of one section of the skill, each flattened."""
+        return [flat(paragraph) for paragraph in
+                section(self.implementer_raw, start, end).split("\n\n")]
+
+    def assert_follow(self, expected: tuple[str, ...], first: str,
+                      after: str, paragraphs: list[str]) -> None:
+        """`expected` stands whole between two paragraphs, given by how the
+        one before ends and how the one after begins."""
+        at = [index for index, paragraph in enumerate(paragraphs)
+              if paragraph.endswith(first)]
+        self.assertEqual(len(at), 1)
+        begin = at[0] + 1
+        self.assertEqual(
+            tuple(paragraphs[begin:begin + len(expected)]), expected)
+        self.assertTrue(
+            paragraphs[begin + len(expected)].startswith(after))
+
+    def test_section_1_states_the_reach_and_checks_a_copied_task(
+        self,
+    ) -> None:
+        paragraphs = self.paragraphs("## 1. Read the issue as the Task",
+                                     "## 2.")
+        self.assert_follow(
+            (REACH_RULE + REACH_HOLDS_FOR, COPIED_TASK_CHECK),
+            "says that best effort is enough there.",
+            "Deliver an issue in stages, one PR each,", paragraphs)
+        self.assert_each((
+            "In that case do not draft or present a Task; start the work and "
+            "let `pr create` copy the issue without rewording. The one "
+            "exception is a wording that the Developer approves under the "
+            "check of its criteria below.",
+            "Before coding ask only about a question the issue leaves open "
+            "that would change the result. The one exception is the question "
+            "about a criterion that the check above calls for.",
+        ), " ".join(paragraphs))
+
+    def test_section_5_asks_at_the_second_not_fixed(self) -> None:
+        self.assert_follow(
+            SECOND_NOT_FIXED,
+            "`decided`, and `needs-human` apply to every thread.",
+            "After fixes, run relevant tests, commit, push, and update "
+            "`pr report`. Reapply the hold rule to the whole PR",
+            self.paragraphs("## 5. Consume feedback", "## 6."))
+
+    def test_section_7_records_an_amended_task(self) -> None:
+        self.assert_each((
+            "An authorized extension uses `--budget <n>` greater than the "
+            "reviews already used, with `--kind budget`, or `--kind "
+            "continuation` when it continues a stopped PR, or `--kind "
+            "closing-pass` when the Developer continues a budget stop with a "
+            "closing pass (section 9), or `--kind task-amendment` when the "
+            "Developer also changes the Task.",
+            "When the Developer changes the Task (at a stop, section 9 says "
+            "when to post it), write the complete amended `## Task` section "
+            "and run `agent-squad decision post --as implementer --pr <PR> "
+            "--finding none --kind task-amendment --recommendation <value> "
+            "--task <task-file> --body <decision-file>`, adding `--budget "
+            "<n>` when the answer also extends the budget.",
+            "An amended criterion that puts a limit on code that already "
+            "exists states its reach, as section 1 says.",
+        ), section(self.implementer, "## 7. Human decisions", "## 8."))
+
+    def test_section_9_covers_the_question_at_a_stop(self) -> None:
+        # The three passages that name the `task-amendment` are pinned in
+        # FindingDecisionStopSkillTests and ClosingPassSkillTests.
+        self.assert_follow(
+            STOPPED_QUESTION,
+            "3. you can state why another review of the whole PR is needed.",
+            "A decision on a finding lifts no stop.",
+            self.paragraphs("## 9. Manual intervention", "## 10."))
+
+    def test_the_specification_restates_the_rules(self) -> None:
+        rule_1 = section(self.rules, "1. **Task statement",
+                         "2. **Implementation workflow")
+        self.assert_each((
+            "the issue is the Task: do not draft or present one, with one "
+            "exception, a wording that the Developer approves under the "
+            "check of its criteria below (#234).",
+            "best effort is enough there. " + REACH_RULE + " This holds for "
+            "a drafted Task and for an amended one (rule 7, #234). "
+            + COPIED_TASK_CHECK.replace("section 2", "rule 2").replace(
+                "section 7", "rule 7")
+            + " Ask only about unanswered questions changing the result, "
+            "with one exception, the question about a criterion that this "
+            "check calls for;",
+        ), rule_1)
+        self.assertIn(
+            "after `NOT FIXED`, the Implementer supplies a new disposition; "
+            "for each blocking finding, it counts the `NOT FIXED` replies "
+            "that answer a `fixed` disposition, in the finding's `replies` in "
+            "`status --json`: after the first one, it goes on as above, and "
+            "at the second one, and at each later one, it changes no code for "
+            "that finding and launches no Reviewer before the Developer has "
+            "answered this question: (1) it lists the places where the "
+            "finding's rule still fails, those that the replies name and "
+            "those that it finds when it reads the code under that rule; (2) "
+            "it gives the Developer the list and recommends exactly one of "
+            "three: to change the criterion, only when the finding rests on a "
+            "criterion of the Task, with a proposed wording that says which "
+            "cases it covers and, for a criterion of the kind that rule 1 "
+            "names, its reach, and, when `closing_pass` in `status --json` is "
+            "not `null`, with the statement that this ends the closing pass; "
+            "to accept what remains, so that the finding is not fixed in this "
+            "PR for the places it names; or to go on and fix every place on "
+            "the list; (3) it records the answer as rule 7 says, a changed "
+            "criterion as a Task amendment and any other answer as a decision "
+            "on the finding; it asks about all such findings in one message, "
+            "may fix other findings meanwhile while the PR is not stopped, "
+            "and, when the PR is stopped, puts the question into the report "
+            "of rule 9 (#234);",
+            section(self.rules, "5. **Handling review feedback",
+                    "6. **Non-blocking"))
+        self.assert_each((
+            "An authorized extension of the budget is recorded with `--kind "
+            "task-amendment` when the Developer also changes the Task "
+            "(#234).",
+            "When the Developer amends the Task (at a stop, rule 9 says when "
+            "to post it), record it with `decision post --finding none "
+            "--kind task-amendment --task <file>`, adding `--budget <n>` "
+            "when the answer also extends the budget,",
+            "an amended criterion that puts a limit on code that already "
+            "exists states its reach, as rule 1 says (#234);",
+        ), section(self.rules, "7. **Needs-human", "8. **Approval"))
+        self.assert_each((
+            "When rule 5 makes the Implementer ask about findings of a "
+            "stopped PR, the report also holds the list and its "
+            "recommendation for each of them; that question alone is none of "
+            "the reasons above for another option, so at a stop with "
+            "`reason=budget` it still recommends a closing pass, unless it "
+            "recommends changing a criterion. A Task amendment lifts any stop "
+            "by itself, and it ends a closing pass, so at a stop the "
+            "Implementer posts a `task-amendment` only when the Developer has "
+            "answered for every such finding and has said that the loop goes "
+            "on, and puts every changed criterion into that one amendment. "
+            "When it recommends changing a criterion at a stop with "
+            "`reason=budget`, it recommends the amendment instead of a "
+            "closing pass, with a budget of the reviews used plus two, and it "
+            "posts the amendment there only from an answer that names a "
+            "budget, with `--budget <n>`; naming one says that the loop goes "
+            "on. When an answer asks for a changed criterion and a closing "
+            "pass, it posts neither, tells the Developer that the two exclude "
+            "each other, and asks which one holds (#234).",
+            "`decision post --finding none --kind closing-pass --budget <n> "
+            "--recommendation <value>` for a closing pass, the "
+            "`task-amendment` of rule 7 when the Developer changes the Task, "
+            "otherwise one of kind `continuation`, and never two of them for "
+            "one answer,",
+            "After any of them, it records the standing instruction again "
+            "unless the Developer said otherwise or a hold applies.",
+        ), section(self.rules, "9. **Manual-intervention guard",
+                   "10. **Handoff"))
+
+    def test_the_other_sections_name_the_exception_and_the_amendment(
+        self,
+    ) -> None:
+        self.assert_each((
+            "The Implementer then does not draft or present a Task, with one "
+            "exception: a wording that the Developer approves under the "
+            "check of its criteria (§12.2 rule 1, #234).",
+            "Ask only about an open question that would change the result, "
+            "with one exception: the question about a criterion that this "
+            "check calls for;",
+        ), section(self.spec, "### 7.2 PR body", "### 7.3 Formal review"))
+        self.assertIn(
+            "as kind `closing-pass` when the Developer chooses a closing "
+            "pass (§7.6, #197), or as kind `task-amendment` when the "
+            "Developer changes the Task (#234).",
+            section(self.spec, "### 7.7 Stop", "### 7.8 Budget"))
+        self.assertIn(
+            "- A budget stop is continued by a `continuation`, a "
+            "`closing-pass`, or a `task-amendment` decision with `budget=` "
+            "(§7.6, #234);",
+            section(self.spec, "### 7.8 Budget", "### 7.9 Derived state"))
+
+    def test_triage_states_the_reach(self) -> None:
+        triage = flat(
+            (PROJECT_ROOT / "docs/agents/issue-tracker.md").read_text())
+        self.assertIn(
+            "says that best effort is enough there. " + REACH_RULE
+            + " 3. **The triage comment holds evidence only.**", triage)
+
+    def test_the_other_documents_state_the_change(self) -> None:
+        self.assert_each((
+            "It also asks when a criterion limits existing code, for example "
+            "by a deadline, and it cannot list the places covered or cannot "
+            "meet the criterion there; a wording you approve makes the Task "
+            "a drafted one.",
+            "At the second `NOT FIXED` on a fix for the same blocking "
+            "finding it asks you, before another fix, whether to change the "
+            "criterion, accept what remains, or go on.",
+            "a changed Task with a larger budget, which takes the place of a "
+            "closing pass;",
+        ), section(flat((PROJECT_ROOT / "README.md").read_text()),
+                   "## Work through an issue", "\0"))
+        self.assertIn(
+            "\n**Reach**:\nThe functions, loops, or steps that a limit in "
+            "an acceptance criterion binds, and what may still happen "
+            "outside them.\n_Avoid_: scope (which is what the Task covers), "
+            "coverage\n", (PROJECT_ROOT / "GLOSSARY.md").read_text())
+
+    def test_the_provenance_map_and_the_history_record_it(self) -> None:
+        rows = [line for line in self.spec_raw.splitlines()
+                if line.startswith("| [§") and "issues/234)" in line]
+        self.assertEqual(
+            tuple(re.match(r"\| \[(§[0-9.]+)\]", row)[1] for row in rows),
+            REACH_ROWS)
+        for row in rows:
+            with self.subTest(row=row[:20]):
+                self.assertTrue(row.endswith(reach_link("§20") + " |"))
+        entry = section(
+            section(self.spec, "## 20. Decision History", "# Appendix A"),
+            "**A criterion states its reach, and a second `NOT FIXED` asks "
+            "the Developer, in v1.0.0.**", "\0")
+        self.assert_each((
+            "([#234](https://github.com/MagiLand/agent-squad/issues/234))",
+            "On 2026-12-22 the Developer made two decisions.",
+            "Three alternatives were not chosen: the issue as filed, which "
+            "asks at the first `NOT FIXED` that names new sites and checks "
+            "every criterion that says \"all\" or \"every\"; only the "
+            "rule for writing criteria; and deferring the issue.",
+            "The second decision is the release, v1.0.0, after #235.",
+            "the CLI enforces none of them,",
+            "under item 3 of the review-before-merge rule",
+        ), entry)
+        self.assertIn(
+            "- the reach of a criterion and the question at the second `NOT "
+            "FIXED` (#234): the skill tests check",
+            section(self.spec, "### 16.1 Unit tests",
+                    "### 16.2 Integration tests"))
