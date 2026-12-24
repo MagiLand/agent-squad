@@ -101,7 +101,8 @@ def without_hooks(start: Path) -> dict[str, str]:
 
     A setting may name either by a path that leads into a checkout of the
     change, as Husky's does. Since 2.54 Git also has hooks that its settings
-    define, which ``core.hooksPath`` leaves on; each is turned off by name.
+    define, which ``core.hooksPath`` leaves on; each that the settings in
+    ``start`` define is turned off by name.
     """
     result = run_git(
         start, "config", "-z", "--name-only", "--get-regexp",
@@ -167,6 +168,8 @@ def common_directories(directory: Path) -> Iterator[Path]:
         except (FileNotFoundError, NotADirectoryError):
             continue
         if not stat.S_ISDIR(found.st_mode):
+            if not stat.S_ISREG(found.st_mode):
+                raise OSError(f"{git} is no regular file")
             # A linked worktree has a file that names its own directory.
             git = parent / os.fsdecode(git.read_bytes()).removeprefix(
                 "gitdir:").strip()

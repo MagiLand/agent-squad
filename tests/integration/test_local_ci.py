@@ -822,6 +822,9 @@ class LocalCIContract:
         broken = f.root / "broken"
         broken.mkdir()
         (broken / ".git").write_text("gitdir: \0\n")
+        pipe = f.root / "pipe"
+        pipe.mkdir()
+        os.mkfifo(pipe / ".git")
         review = f.repo / ".agent-squad/worktrees/another"
         f.git("worktree", "add", "--detach", str(review))
         external = f.root / "external"
@@ -838,7 +841,7 @@ class LocalCIContract:
                     (f.worktree / "none/yet", False), (review, False),
                     (external, False), (f.repo / "scripts", False),
                     (self.checkout / "tools", False), (run, False),
-                    (loop, False), (broken, False),
+                    (loop, False), (broken, False), (pipe, False),
                 ):
                     with self.subTest(start=start.name, entry=str(entry)), \
                             patch.dict(os.environ, {"PATH": str(entry)}):

@@ -29,6 +29,7 @@
     "tests/integration/test_events.py",
     "tests/integration/test_base_copies.py",
     "tests/integration/test_events_report.py",
+    "tests/integration/test_decision_records.py",
     "tests/integration/test_launch_closes_reviewers.py"
   ],
   "rest": [
@@ -51,7 +52,6 @@
     "tests/unit/test_skills.py",
     "tests/unit/test_validation.py",
     "tests/integration/test_merge.py",
-    "tests/integration/test_decision_records.py",
     "tests/integration/test_evidence_and_decided.py",
     "tests/integration/test_review_start.py",
     "tests/integration/test_forgejo_mutations.py",
