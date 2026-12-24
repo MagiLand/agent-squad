@@ -264,7 +264,7 @@ def execute(
 
         # Loading the repository already runs Git, in a checkout of the
         # change when the command is called there.
-        with plain_git() as environment:
+        with plain_git(cwd) as environment:
             return execute(args, environment)
     repository = load_initialized_repository(cwd)
     if args.group == "events":

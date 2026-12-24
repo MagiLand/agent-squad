@@ -32,7 +32,7 @@ add_src_to_path()
 from agent_squad import local_ci  # noqa: E402
 from agent_squad.forge import make_forge  # noqa: E402
 from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError, Worktree, load_initialized_repository,
+    AgentSquadError, GateError, Worktree, load_initialized_repository,
 )
 
 SCRIPT = "scripts/Check"
@@ -412,9 +412,10 @@ class LocalCIContract:
             repository = load_initialized_repository(self.f.worktree)
             yield repository, make_forge(repository, "implementer")
 
-    @staticmethod
-    def direct(repository: object, forge: object, **options: bool) -> dict:
-        with local_ci.plain_git() as environment:
+    def direct(
+        self, repository: object, forge: object, **options: bool,
+    ) -> dict:
+        with local_ci.plain_git(self.f.worktree) as environment:
             return local_ci.pr_local_ci(
                 repository, forge, 1, environment, **options)
 
@@ -729,22 +730,199 @@ class LocalCIContract:
                 setup = [
                     (call, tokens) for call, tokens
                     in zip(lines[::2], lines[1::2])
-                    if " clone " in call or " checkout " in call
-                    or " remote remove " in call
+                    if call.startswith(
+                        ("clone ", "checkout ", "remote remove "))
                 ]
                 self.assertEqual([tokens for _, tokens in setup],
                                  ["0", "0", "0"], lines)
 
+    def separate_server(self) -> None:
+        """Keep the fake Forgejo's own Git calls out of what is counted."""
+        server = getattr(self.f, "server", None)
+        if server is not None:
+            server.server.git_env = dict(self.f.env)
+
+    def test_no_program_of_the_change_runs_in_a_refusal(self) -> None:
+        # REV-16 of PR #239: both forms run Git before they refuse.
+        f = self.f
+        self.separate_server()
+        real = shutil.which("git", path=f.env["PATH"])
+        for name in ("hooks/reference-transaction", "tools/git"):
+            path = f.worktree / name
+            path.parent.mkdir()
+            path.write_text(f'#!/bin/sh\necho "$0" >> "$OUT/used"\n'
+                            f'case $0 in *git) exec {real} "$@";; esac\n')
+            path.chmod(0o755)
+        # A hook that a setting defines, which Git has since 2.54.
+        f.git("config", "hook.one's own.event", "reference-transaction")
+        f.git("config", "hook.one's own.command",
+              str(f.worktree / "hooks/reference-transaction"))
+        (f.worktree / "build/settings").write_text("two\n")
+        self.amend(".")
+        linked = f.root / "linked"
+        linked.symlink_to(f.worktree / "tools")
+        plain = dict(f.env)
+        outside = os.path.relpath(Path(real).parent, f.worktree)
+        for name, search in (
+            ("hooks", ()),
+            ("hooks by an outer git -c", ()),
+            ("absolute", (f.worktree / "tools",)),
+            ("absolute after a relative one that finds Git",
+             (outside, f.worktree / "tools")),
+            ("through a link", (linked,)),
+            ("through a parent", (f.repo / "build/.."
+                                  / f.worktree.relative_to(f.repo)
+                                  / "tools",)),
+        ):
+            for cwd in (f.worktree, f.repo):
+                with self.subTest(name=name, cwd=cwd.name):
+                    # The fetch then moves a ref, which calls the hook.
+                    f.git("commit", "--allow-empty", "-m", "test: advance")
+                    f.git("push", str(f.origin), "main")
+                    before = len(self.writes())
+                    self.plan(': > "$OUT/ran"')
+                    # The Git calls above ran the hook of the setting.
+                    (self.out / "used").unlink(missing_ok=True)
+                    with patch.dict(f.env, {
+                        "PATH": os.pathsep.join(
+                            (*map(str, search), plain["PATH"])),
+                        "GIT_CONFIG_COUNT": "1",
+                        "GIT_CONFIG_KEY_0": "core.hooksPath",
+                        "GIT_CONFIG_VALUE_0": str(f.worktree / "hooks")
+                        if cwd == f.repo else "hooks",
+                        **({"GIT_CONFIG_PARAMETERS":
+                            f"'core.hooksPath'='{f.worktree}/hooks'"}
+                           if "outer" in name else {}),
+                    }):
+                        base = ("pr", "local-ci", "--as", "implementer",
+                                "--pr", "1")
+                        report = f.cli(*base, "--check", cwd=cwd)
+                        f.cli(*base, cwd=cwd, expected=4)
+                    self.assertEqual(
+                        [r["kind"] for r in report["reasons"]],
+                        ["excluded_path"])
+                    self.assertFalse((self.out / "used").exists())
+                    self.assertFalse((self.out / "ran").exists())
+                    self.assertEqual(len(self.writes()), before)
+                    self.assertEqual(f.git("rev-parse", "origin/main"),
+                                     f.git("rev-parse", "main"))
+
+    def test_a_search_path_never_means_a_checkout(self) -> None:
+        # REV-16 of PR #239, by directory and without a call of Git.
+        f = self.f
+        outside = f.root / "outside"
+        outside.mkdir()
+        other = f.root / "other"
+        f.git("init", str(other))
+        (other / "tools").mkdir()
+        bare = f.root / "separate"
+        f.git("init", "--separate-git-dir", str(f.root / "git"), str(bare))
+        loop = f.root / "loop"
+        loop.symlink_to(loop)
+        broken = f.root / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: \0\n")
+        review = f.repo / ".agent-squad/worktrees/another"
+        f.git("worktree", "add", "--detach", str(review))
+        external = f.root / "external"
+        f.git("worktree", "add", "--detach", str(external))
+        run = f.root / "scratch/Local-CI-Checkout/tools"
+        with patch.dict(os.environ, f.env, clear=True), patch(
+            "subprocess.run", side_effect=AssertionError("a program ran"),
+        ):
+            for start in (f.repo, f.worktree, f.worktree / "scripts"):
+                for entry, kept in (
+                    (outside, True), (other / "tools", True), (bare, True),
+                    (f.root / "missing", True),
+                    (f.worktree, False), (f.worktree / "scripts", False),
+                    (f.worktree / "none/yet", False), (review, False),
+                    (external, False), (f.repo / "scripts", False),
+                    (self.checkout / "tools", False), (run, False),
+                    (loop, False), (broken, False),
+                ):
+                    with self.subTest(start=start.name, entry=str(entry)), \
+                            patch.dict(os.environ, {"PATH": str(entry)}):
+                        self.assertEqual(
+                            local_ci.search_path(start),
+                            str(entry) if kept else os.defpath)
+            with self.assertRaisesRegex(AgentSquadError, "Git directory of"):
+                local_ci.search_path(broken)
+
+    def test_git_settings_are_added_to_those_that_are_there(self) -> None:
+        with patch.dict(os.environ, {
+            **self.f.env, "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "Someone",
+            "GIT_CONFIG_PARAMETERS": "'core.hooksPath'='hooks'",
+        }, clear=True):
+            self.f.git("config", "hook.A b.c.command", "hooks/one")
+            with local_ci.plain_git(self.f.worktree) as environment:
+                for key, value in (("user.name", "Someone"),
+                                   ("core.hooksPath", os.devnull),
+                                   ("core.fsmonitor", "false"),
+                                   ("hook.A b.c.enabled", "false")):
+                    result = subprocess.run(
+                        ["git", "config", key], capture_output=True,
+                        text=True, shell=False)
+                    self.assertEqual(result.stdout.strip(), value)
+                self.assertEqual(environment["GIT_CONFIG_COUNT"], "1")
+                self.assertNotIn("GIT_CONFIG_KEY_1", environment)
+                self.assertEqual(environment["GIT_CONFIG_PARAMETERS"],
+                                 "'core.hooksPath'='hooks'")
+            with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "many"}), \
+                    self.assertRaisesRegex(AgentSquadError, "Git's settings"):
+                with local_ci.plain_git(self.f.worktree):
+                    pass
+
+    def test_only_a_regular_file_is_a_mark(self) -> None:
+        # REV-17 of PR #239: a link to the lock file, which has the mark, and
+        # a pipe, which nobody writes to.
+        for name, make in (
+            ("link", lambda path: path.symlink_to("../../local-ci.lock")),
+            ("pipe", os.mkfifo), ("directory", os.mkdir),
+        ):
+            with self.subTest(name=name):
+                self.plan("exit 0")
+                process = self.start()
+                process.kill()
+                process.communicate()
+                (self.out / "go").touch()
+                shutil.rmtree(self.checkout)
+                (self.checkout / ".git").mkdir(parents=True)
+                make(self.checkout / ".git/agent-squad-local-ci")
+                unsaved = self.checkout / "unsaved"
+                unsaved.touch()
+                self.assertIn("was not made by this command",
+                              self.local_ci(expected=1)["error"])
+                self.assertTrue(unsaved.exists())
+                shutil.rmtree(self.checkout)
+                for file in ("started", "go"):
+                    (self.out / file).unlink()
+
+    def test_no_template_reaches_the_clone(self) -> None:
+        # REV-17 of PR #239: its link would let the mark overwrite a file.
+        template = self.f.root / "template"
+        template.mkdir()
+        other = Path(self.f.write("other", "kept\n"))
+        (template / "agent-squad-local-ci").symlink_to(other)
+        self.plan('ls .git > "$OUT/git"')
+        with patch.dict(self.f.env, GIT_TEMPLATE_DIR=str(template)):
+            self.assertEqual(self.local_ci()["result"], "passed")
+        self.assertEqual(other.read_text(), "kept\n")
+        self.assertIn("agent-squad-local-ci",
+                      (self.out / "git").read_text().split())
+
     def test_a_search_path_never_means_the_current_directory(self) -> None:
+        git = shutil.which("git", path=self.f.env["PATH"])
+        search = f"/a:{Path(git).parent}"
         for given, expected in (
             ("", os.defpath), ("tools::.", os.defpath),
-            (f"tools:/a:.:/b{os.pathsep}", "/a:/b"),
+            (f"tools:{search.replace(':', ':.:')}{os.pathsep}", search),
         ):
             with self.subTest(given=given), patch.dict(
                 os.environ, {**self.f.env, "PATH": given}, clear=True,
             ):
                 before = dict(os.environ)
-                with local_ci.plain_git() as environment:
+                with local_ci.plain_git(self.f.worktree) as environment:
                     self.assertEqual(os.environ["PATH"], expected)
                     self.assertEqual(environment["PATH"], given)
                     self.assertNotIn("GIT_GRAFT_FILE", environment)
@@ -987,6 +1165,7 @@ class LocalCIContract:
         self.assertEqual(log.read_text(), "kept\n")
         self.assertIn(str(log), error)
 
+    @unittest.skipIf(os.geteuid() == 0, "root removes the locked directory")
     def test_a_checkout_that_stays_is_named_and_the_result_counts(
         self,
     ) -> None:
@@ -1025,6 +1204,13 @@ class LocalCIContract:
         self.assertTrue(marker.exists())
         self.assertEqual(self.kinds(), ["already_running"])
         self.assertIn("already_running", self.local_ci(expected=4)["error"])
+        # REV-18 of PR #239: both runs passed the first look at the lock.
+        before = len(self.writes())
+        with self.in_process() as (repository, forge), patch(
+            "agent_squad.local_ci.lock_is_held", return_value=False,
+        ), self.assertRaisesRegex(GateError, "already_running"):
+            self.direct(repository, forge)
+        self.assertEqual(len(self.writes()), before)
         self.assertTrue(marker.exists())
         (self.out / "go").touch()
         output, error = process.communicate(timeout=60)
@@ -1089,13 +1275,13 @@ class LocalCIContract:
                 "GIT_WORK_TREE": str(f.repo),
                 "GIT_INDEX_FILE": str(f.repo / ".git/index"),
             }):
-                with local_ci.plain_git() as environment:
+                with local_ci.plain_git(f.worktree) as environment:
                     lock = local_ci.take_lock(self.scratch)
                     self.addCleanup(os.close, lock)
                     local_ci.clone(
                         local_ci.Checkout(
                             self.checkout, repository.primary, lock),
-                        self.head, environment)
+                        self.head)
                     run = local_ci.run_script(
                         SCRIPT, self.checkout, self.head, environment)
         self.assertEqual(run.status, 0, run.log.read_text())

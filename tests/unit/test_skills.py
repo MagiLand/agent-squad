@@ -4742,8 +4742,9 @@ class LocalCISkillTests(unittest.TestCase):
             ("### 5.3 Scratch root", "### 5.4", (
                 "A run deletes nothing but this: a directory whose name has "
                 "the mark that the lock file holds, a directory "
-                "`local-ci-checkout` whose `.git` directory has that mark, "
-                "and an empty directory `local-ci-checkout`.",
+                "`local-ci-checkout` whose `.git` directory has that mark "
+                "in a regular file, and an empty directory "
+                "`local-ci-checkout`.",
                 "a directory that cannot be compared counts as inside.",
                 "The checkout is a separate clone and not a registered "
                 "worktree,",)),
@@ -4774,6 +4775,11 @@ class LocalCISkillTests(unittest.TestCase):
                 )) + (
                     "`error: not yet:` and gives the longest wait.",
                     "ignores replacement refs and grafts,",
+                    "and none runs a program of the change, also not with "
+                    "`--check` or before a refusal:",
+                    "Git runs neither a hook, from a directory or from a "
+                    "setting `hook.<name>.command`, nor a file-system "
+                    "monitor,",
                     "a process that the script leaves running changes no "
                     "log;",
                 )),

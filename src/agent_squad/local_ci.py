@@ -38,7 +38,7 @@ from .conventions import render_line
 from .forge import Check, Forge, PullRequest, visible
 from .initialization import (
     AgentSquadError, GateError, LocalCIConfiguration, Repository,
-    list_worktrees,
+    list_worktrees, run_git,
 )
 from .merging import owned_implementation
 
@@ -63,44 +63,119 @@ REPOSITORY_VARIABLES = (
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE", "GIT_PREFIX",
 )
-# What ``plain_git`` sets.
-PLAIN_GIT = ("PATH", "GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE")
-# Git runs no hook and no monitor while the clone is made: a user's setting
-# may name either by a path that leads into the checkout.
-CLONE_OPTIONS = (
-    "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
-)
 
 
 @contextmanager
-def plain_git() -> Iterator[dict[str, str]]:
-    """Let this command's own Git calls read the commits the clone will hold.
+def plain_git(start: Path) -> Iterator[dict[str, str]]:
+    """Keep this command's own Git calls apart from the change.
 
-    It covers the whole command, and gives the environment for the script:
-    the Developer's own, less the tokens.
+    It covers the whole command, which is called in ``start``, and gives the
+    environment for the script: the Developer's own, less the tokens.
 
-    A replacement ref or a graft of the Developer's repository shows Git
-    another commit than the one an ID names, and the clone has neither: a
-    change to the script could be hidden from the refusals and still run. A
-    relative PATH entry leads into whatever directory Git runs in, so into a
-    program of the change.
+    Git, and every other program, is looked for outside the checkouts of the
+    repository, and Git runs no hook. A replacement ref or a graft of the
+    Developer's repository shows Git another commit than the one an ID names,
+    and the clone has neither: a change to the script could be hidden from
+    the refusals and still run.
     """
     before = dict(os.environ)
     script = script_environment()
-    os.environ.update({
-        "GIT_NO_REPLACE_OBJECTS": "1",
-        # A path that cannot exist: Git comments on a file that does.
-        "GIT_GRAFT_FILE": f"{os.devnull}/none",
-        # An empty value would mean the current directory.
-        "PATH": os.pathsep.join(
-            entry for entry in os.get_exec_path() if os.path.isabs(entry)
-        ) or os.defpath,
-    })
     try:
+        # The settings of an outer ``git -c`` would win over those below.
+        os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+        os.environ.update({
+            "PATH": search_path(start),
+            "GIT_NO_REPLACE_OBJECTS": "1",
+            # A path that cannot exist: Git comments on a file that does.
+            "GIT_GRAFT_FILE": f"{os.devnull}/none",
+        })
+        os.environ.update(without_hooks(start))
         yield script
     finally:
         os.environ.clear()
         os.environ.update(before)
+
+
+def without_hooks(start: Path) -> dict[str, str]:
+    """The variables with which Git runs no hook and no monitor.
+
+    A setting may name either by a path that leads into a checkout of the
+    change, as Husky's does. Since 2.54 Git also has hooks that its settings
+    define, which ``core.hooksPath`` leaves on; each is turned off by name.
+    """
+    result = run_git(
+        start, "config", "-z", "--name-only", "--get-regexp",
+        r"^hook\..*\.command$",
+    )
+    # 1: no such setting.
+    if result.returncode not in (0, 1):
+        raise AgentSquadError(
+            "cannot read Git's settings: " + result.stderr.strip())
+    settings = [("core.hooksPath", os.devnull), ("core.fsmonitor", "false")]
+    settings += [
+        (key.removesuffix("command") + "enabled", "false")
+        for key in sorted(set(result.stdout.split("\0")) - {""})
+    ]
+    # Git has just read the number.
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    variables = {"GIT_CONFIG_COUNT": str(count + len(settings))}
+    for number, (key, value) in enumerate(settings, count):
+        variables[f"GIT_CONFIG_KEY_{number}"] = key
+        variables[f"GIT_CONFIG_VALUE_{number}"] = value
+    return variables
+
+
+def search_path(start: Path) -> str:
+    """PATH without its relative entries and without the checkouts of the
+    repository around ``start``, which can hold programs of the change."""
+    try:
+        own = next(common_directories(start), None)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise AgentSquadError(
+            f"cannot read the Git directory of {start}: {error}") from None
+    # An empty value would mean the current directory.
+    return os.pathsep.join(
+        entry for entry in os.get_exec_path()
+        if os.path.isabs(entry) and not in_checkout(Path(entry), own)
+    ) or os.defpath
+
+
+def in_checkout(directory: Path, own: Path | None) -> bool:
+    """Whether ``directory`` lies in a checkout of the repository ``own``, or
+    in one that a local CI run made. When that cannot be told, it does."""
+    try:
+        directory = directory.resolve()
+        return any(
+            part.casefold().startswith(CHECKOUT_NAME)
+            for part in directory.parts
+        ) or own is not None and any(
+            common.samefile(own) for common in common_directories(directory)
+        )
+    # Python before 3.13 raises RuntimeError for a link to itself.
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def common_directories(directory: Path) -> Iterator[Path]:
+    """The Git common directory of each checkout around ``directory``, the
+    innermost first, read without Git: which Git to run depends on it."""
+    directory = directory.resolve()
+    for parent in (directory, *directory.parents):
+        git = parent / ".git"
+        try:
+            found = os.stat(git)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if not stat.S_ISDIR(found.st_mode):
+            # A linked worktree has a file that names its own directory.
+            git = parent / os.fsdecode(git.read_bytes()).removeprefix(
+                "gitdir:").strip()
+            try:
+                git /= os.fsdecode((git / "commondir").read_bytes()).strip()
+            except FileNotFoundError:
+                # A submodule, or a directory given by --separate-git-dir.
+                pass
+        yield git
 
 
 @dataclass(frozen=True)
@@ -429,7 +504,7 @@ class Checkout:
             return (
                 all(stat.S_ISDIR(os.lstat(directory).st_mode)
                     for directory in (self.path, git))
-                and (git / MARK_NAME).read_bytes() == mark.encode("ascii")
+                and read_plain(git / MARK_NAME, 64) == mark.encode("ascii")
             )
         except OSError:
             return False
@@ -437,7 +512,8 @@ class Checkout:
     def put_in_place(self, mark: str) -> None:
         """Move the complete clone from its name with ``mark`` to ``path``."""
         aside = self.aside(mark)
-        (aside / ".git" / MARK_NAME).write_text(mark, encoding="ascii")
+        with open(aside / ".git" / MARK_NAME, "x", encoding="ascii") as file:
+            file.write(mark)
         os.rename(aside, self.path)
 
     def remove(self) -> str | None:
@@ -483,6 +559,20 @@ class Checkout:
             )
 
 
+def read_plain(path: Path, limit: int) -> bytes | None:
+    """The start of a regular file; None for a link and for anything else,
+    which could name another file or never answer."""
+    descriptor = os.open(
+        path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    )
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        return os.read(descriptor, limit)
+    finally:
+        os.close(descriptor)
+
+
 def contains(directory: Path, path: Path) -> bool:
     """Whether ``path`` is ``directory`` or lies in it, however it is spelled.
 
@@ -512,7 +602,7 @@ def run_locked(
     if problem is not None:
         raise AgentSquadError(f"cannot make a new checkout: {problem}")
     try:
-        clone(checkout, pr.head, environment)
+        clone(checkout, pr.head)
         run = run_script(config.script, checkout.path, pr.head, environment)
     except AgentSquadError as error:
         problem = checkout.remove()
@@ -577,13 +667,14 @@ def run_locked(
 
 
 def script_environment() -> dict[str, str]:
+    """The environment without the tokens and Git's own repository."""
     return {
         key: value for key, value in os.environ.items()
         if key not in TOKEN_VARIABLES + REPOSITORY_VARIABLES
     }
 
 
-def clone(checkout: Checkout, head: str, environment: dict[str, str]) -> None:
+def clone(checkout: Checkout, head: str) -> None:
     """Make a repository of its own, detached at ``head``, with a new mark.
 
     A linked worktree would share the Developer's branches, and the cleanup
@@ -591,23 +682,23 @@ def clone(checkout: Checkout, head: str, environment: dict[str, str]) -> None:
     clone's remote is removed for the same reason: it is the Developer's
     repository, which a push would reach.
     """
-    # As ``plain_git`` sets them: two of these calls run in the checkout.
-    environment = {
-        **environment, **{name: os.environ[name] for name in PLAIN_GIT},
-    }
+    # As ``plain_git`` has it, but without the tokens: two of these calls run
+    # in the checkout.
+    environment = script_environment()
     mark, primary = checkout.new_mark(), str(checkout.primary)
     path = str(checkout.aside(mark))
     for root, arguments in (
         (primary, (
-            "clone", "--quiet", "--no-checkout", "--origin", "origin", "--",
-            primary, path,
+            # Without a template, which could bring a file with the mark.
+            "clone", "--quiet", "--no-checkout", "--template=",
+            "--origin", "origin", "--", primary, path,
         )),
         (path, ("checkout", "--quiet", "--detach", head)),
         (path, ("remote", "remove", "origin")),
     ):
         try:
             result = subprocess.run(
-                ["git", *CLONE_OPTIONS, *arguments], cwd=root, shell=False,
+                ["git", *arguments], cwd=root, shell=False,
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=CLONE_TIMEOUT,
                 env=environment,
