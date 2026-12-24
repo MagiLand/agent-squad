@@ -18,8 +18,9 @@ from agent_squad.initialization import (  # noqa: E402
     AgentSquadError, LocalCIConfiguration,
 )
 from agent_squad.local_ci import (  # noqa: E402
-    Log, Reason, Run, code, comment_body, duration, excluded_files,
-    is_executable, read_log, refusal_text, shown, system_text,
+    MARK_NAME, Checkout, Log, Reason, Run, code, comment_body, duration,
+    excluded_files, is_executable, read_log, read_plain, refusal_text, shown,
+    system_text,
 )
 from tests.integration.test_path_check import (  # noqa: E402
     LINK, Repository,
@@ -196,6 +197,28 @@ class CommentTests(unittest.TestCase):
             refusal_text([Reason("check_failed", "x failed"), waiting]),
             "no local CI run: check_failed: x failed; not_waiting: no check"
             " waits")
+
+    def test_the_mark_is_a_new_and_regular_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mark = "0" * 32
+            pipe = root / "pipe"
+            os.mkfifo(pipe)
+            # Open for both, so the pipe holds the mark and never ends.
+            descriptor = os.open(pipe, os.O_RDWR)
+            self.addCleanup(os.close, descriptor)
+            os.write(descriptor, mark.encode())
+            self.assertIsNone(read_plain(pipe, 64))
+            checkout = Checkout(root / "checkout", root, root / "lock")
+            git = checkout.aside(mark) / ".git"
+            git.mkdir(parents=True)
+            other = root / "other"
+            other.write_text("kept")
+            (git / MARK_NAME).symlink_to(other)
+            with self.assertRaises(FileExistsError):
+                checkout.put_in_place(mark)
+            self.assertEqual(other.read_text(), "kept")
+            self.assertFalse(checkout.path.exists())
 
     def test_the_system_is_named_with_version_and_machine(self) -> None:
         with patch("agent_squad.local_ci.platform") as platform:
