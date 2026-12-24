@@ -245,6 +245,11 @@ def parse_check_run(value: object, events: dict[int, str]) -> Check:
         optional_text(data.get("html_url"), "check_run.html_url"),
         timestamps["started_at"],
         timestamps["completed_at"],
+        # A queued check run's start is the time its job was created, and
+        # an attempt started by a rerun has a new one (#236).
+        waiting_since=(
+            timestamps["started_at"] if status == "queued" else None),
+        running=status == "in_progress",
         check_run=True,
         # Only the log lookup uses the ID, so one it cannot use leaves that
         # check without a log instead of failing the read (REV-8).
@@ -269,6 +274,9 @@ def parse_commit_status(value: object) -> Check:
         optional_text(data.get("target_url"), "status.target_url"),
         None,
         None,
+        # A status does not say what it waits for, so a pending one counts
+        # as running (#236).
+        running=state == "pending",
     )
 
 

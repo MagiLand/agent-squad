@@ -202,6 +202,38 @@ no command refuses a merge because of them: if you want the CI result
 enforced, make the checks required on the forge. Every review counts towards
 `max_review_passes`, also one of a head that later fails its checks.
 
+If jobs of your CI can wait a long time for a runner, a run of your own check
+script on your machine can stand in for them. Commit an executable script that
+runs what your CI runs, and add `local_ci` to `.agent-squad/config.json` by
+hand, after every machine that uses this file has the new CLI, because an
+older one refuses the file:
+
+```json
+"local_ci": {
+  "wait_minutes": 5,
+  "script": "scripts/ci-local.sh",
+  "excluded_paths": ["Dockerfile", "docker/**"]
+}
+```
+
+When a check has waited for a runner for `wait_minutes`, the Implementer runs
+the script with `pr local-ci` on a clean checkout of the exact head, without
+asking you each time, and the result goes into a comment on the pull request.
+A local pass covers only checks that have not finished: a check that fails on
+the forge before the merge still wins. The Implementer says before each review
+whether a local run is acceptable for the change, and the Reviewer checks
+that. It is ruled out when the change touches the script, a CI workflow file,
+or a file that `excluded_paths` matches, and when the result depends on the
+runner's environment. Keep three things in mind:
+
+- The script runs the pull request's code on your machine with your access.
+  The CLI removes the variables `GH_TOKEN`, `GITHUB_TOKEN`,
+  `GH_ENTERPRISE_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN` from its environment,
+  and nothing else keeps it from credentials on the machine.
+- The last 100 lines of its output are published on the pull request, so it
+  must print no secret. The full log stays on your machine until the merge.
+- A forge that requires passing checks still refuses the merge.
+
 ## Work through an issue
 
 Invoke `$squad-implementer` in Codex or `/squad-implementer` in Claude Code and
@@ -238,14 +270,15 @@ say “Let's start on issue #42” (use your issue number).
    dependencies or CI authority, publication or incompatible interfaces, and
    unresolved scope or design choices require your review before merging.
    The Reviewer records a `## Merge hold` with the applicable item and reason.
-6. With approval and a standing instruction, the Implementer confirms that
-   CI passed at that exact head, merges, waits for configured base-push CI,
-   and reports the result, cleanup, and optional dispositions. You review
-   routine work after merge. A hold or absence of an instruction makes it
-   report approval and wait for you. While checks at that head are still
-   pending, it reports “approved, checks still pending” at once, and “ready to
-   merge” only after they pass. Only your merge instruction after seeing a
-   hold releases it.
+6. With approval and a standing instruction, the Implementer confirms that CI
+   passed at that exact head, or, where `local_ci` is set, that an accepted
+   local pass stands in for its pending checks, merges, waits for configured
+   base-push CI, and reports the result, cleanup, and optional dispositions.
+   You review routine work after merge. A hold or absence of an instruction
+   makes it report approval and wait for you. While checks at that head are
+   still pending, it reports “approved, checks still pending” at once, and
+   “ready to merge” only after they pass or such a local pass stands in for
+   them. Only your merge instruction after seeing a hold releases it.
 
 When a PR uses up its review budget, the loop stops and you choose how it
 continues: a continuation with a larger budget, after which every pass reviews
@@ -292,8 +325,9 @@ A successful Herdr handoff ends the sending agent's step. It becomes idle;
 there is no polling of the receiving agent. The Reviewer posts on the configured forge
 before notifying the Implementer, so a missing notification loses no review.
 The CLI reads CI results on both forges but does not orchestrate CI, gate on
-its results, or certify that the checks a repository expects ran; the one
-exception is `pr rerun`, which runs the failed jobs at a commit again. `status`
+its results, or certify that the checks a repository expects ran; the two
+exceptions are `pr rerun`, which runs the failed jobs at a commit again, and
+`pr local-ci`, which runs your own check script on your machine. `status`
 reports them under `ci` for the current head, and `pr checks` prints the same
 result and can wait for pending checks. With `--merge-commit`, `pr checks`
 reads a merged PR's merge commit instead, which is how the Implementer reads
@@ -309,7 +343,8 @@ Reviewer does not approve a head with a failed check. In an early start, by the
 `review_start` setting or your permission, the review may begin while checks
 are pending, and neither a pending check nor a failure that the change is shown
 not to have caused holds back the approval; the merge still waits until the
-checks pass.
+checks pass. With `local_ci` set, an accepted local pass may stand in for
+checks that no runner has taken, before a review and before the merge.
 
 When a check failed for a reason outside the change, such as a job that no
 runner took, a runner that stopped, a time limit on a slow machine, or a failed
@@ -441,7 +476,7 @@ The flag is unsupported on GitHub. Never discard a person's work implicitly.
 | 1 | Validation, Git, forge, or Herdr failure | Read the error and recheck state before retrying. |
 | 2 | Command usage error | Correct the arguments. |
 | 3 | Resources retained or a partial step needs attention | Inspect the reported paths/pane; preserve them until resolved. |
-| 4 | Protocol gate refused the action, or `pr rerun` refused a rerun | Address the stated decision, budget, disposition, or approval gate; for `pr rerun`, an error that begins `not yet:` means wait and run it again, and any other names why no rerun may be sent. |
+| 4 | Protocol gate refused the action, `pr rerun` refused a rerun, or `pr local-ci` refused a local run or posted no result because the head moved or the PR was closed | Address the stated decision, budget, disposition, or approval gate; for `pr rerun`, an error that begins `not yet:` means wait and run it again, and any other names why no rerun may be sent; for `pr local-ci`, `not yet:` means that no check has waited long enough, and any other error names each reason. |
 
 ## Command reference
 
@@ -457,6 +492,7 @@ shipped command path.
 | `pr create`, `pr report` | Publish the Task and implementation report, ending with `Closes #<issue>`, or with `Ref #<issue>` under `pr create --partial --task <file>` for a PR that delivers part of an issue and leaves it open; update the report on an open PR, keeping that footer. |
 | `pr head`, `pr reviews`, `pr checks`, `status` | Read exact revision identities, reviews, CI results at the PR head or a merged PR's merge commit, and derived workflow state. |
 | `pr rerun` | Run the failed CI jobs at a PR's head or a merged PR's merge commit again, at most three times per unit at one commit and only after the waits after a failed attempt; Implementer only. |
+| `pr local-ci` | Run the repository's own check script (`local_ci`) on a clean checkout of a PR's exact head, once a check has waited long enough for a runner, and post the result as a comment; `--check` only says whether a run is possible and why not; Implementer only. |
 | `forge get` | Read one path below the configured repository's API root as forge evidence, as the named role, printing JSON or text with control characters made visible or writing the answer's bytes to a file inside `scratch_root`. |
 | `pr merge`, `pr cleanup` | Merge an approved revision and verify integration and owned cleanup; finish a merge that `pr merge` started but could not complete, or one the forge made without `pr merge`. |
 | `review-worktree create`, `review-worktree remove` | Manage the detached checkout for one exact revision. |
@@ -473,7 +509,8 @@ approval, recovery, and merge.
 ## Merge and cleanup
 
 Under your standing instruction or a later merge instruction, the Implementer
-checks CI at the approved head and runs this from the primary checkout:
+checks CI at the approved head, or an accepted local pass where `local_ci` is
+set, and runs this from the primary checkout:
 
 ```bash
 agent-squad pr merge --as implementer --pr 43

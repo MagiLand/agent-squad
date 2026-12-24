@@ -1291,7 +1291,8 @@ class ForgejoRerunTests(RerunMixin, unittest.TestCase):
         self.assertEqual(
             [(c["started_at"], c["completed_at"], sorted(c)) for c in checks],
             [(None, None, ["completed_at", "event", "name", "result",
-                           "source", "started_at", "state", "url"])],
+                           "running", "source", "started_at", "state",
+                           "url", "waiting_since"])],
         )
 
 

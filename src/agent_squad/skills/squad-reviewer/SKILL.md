@@ -383,7 +383,8 @@ in Evidence. `unfinished_runs` in `ci` lists each Actions workflow run at
 that head that has not completed, with its `id` and `status`. Such a run
 may still add checks, so while the list is not empty `summary` is `pending`
 unless a check failed; list those runs in Evidence too. On Forgejo the list
-is always empty. Then, with the changes below for an early start:
+is always empty. Then, with the changes below for an early start and for a
+local CI run:
 
 - A `failed` check prevents approval. Raise a blocking finding naming the
   check, unless another blocking finding already covers its cause. To name
@@ -446,6 +447,51 @@ stay as they are, also for a summary of `none` or `unavailable`:
 Name every pending and exempted check, and every run still in
 `unfinished_runs`, in the `Required before merge:` line of Evidence
 (section 7).
+
+**A local CI run.** This part applies only when `local_ci` in `status --json`
+is not `null`. The Implementer may then run the repository's own `script` on a
+clean checkout of the head on its machine, with `agent-squad pr local-ci`, and
+the command posts the result as a comment on the pull request.
+`local_ci.result` is the newest such result for the current head, with its
+`result` and the comment's `id`, or `null` when there is none. A result of
+`passed` is a local pass. It may stand in for checks that no runner has taken,
+at the merge too, and a run that comes after your review is read by no
+Reviewer. So decide in every review whether a local result is acceptable for
+this change, and write one line in Evidence: `Local CI: accepted, <reason>` or
+`Local CI: not accepted, <reason>`. Write `accepted` only when all of these
+hold:
+
+- The line `Local CI:` under `Validation performed` in the report says
+  `acceptable`.
+- You agree with it: no result depends on the operating system, the processor,
+  the services, or the settings of the forge's runner.
+- You have read the script at `head`, also when no local result exists yet, and
+  it covers what the pending checks test, as far as the change can affect it.
+- When a local pass exists at `head`: the full log in the PR's scratch
+  directory (`paths.scratch`) has the SHA-256 that the comment gives. Read the
+  comment, which also names the log, with `agent-squad forge get --as reviewer
+  issues/comments/<id>`.
+
+In every other case write `not accepted`. A disagreement about this line is
+never a finding.
+
+Whenever `local_ci` is not `null`, whichever of the two lines you write, the CI
+rules above change in these points, and otherwise stay as they are:
+
+- **Pending checks.** When a local pass exists at `head`, treat a pending check
+  as in an early start, also when this review is not one: do not wait the 540
+  seconds, the check is no finding, and the `Required before merge:` line of
+  Evidence names it (section 7).
+- **A test you cannot run** may rest on an accepted local pass when the script
+  runs that test. Evidence then names the comment, the script, and the
+  operating system.
+- **A failed local result** is not a failed check and prevents nothing by
+  itself. Judge what it shows about the change like any other evidence.
+- **What a local result never changes.** A failed check of the forge keeps its
+  rule. A finding that asks for the result of a forge check is not satisfied by
+  a local pass, also not through a reply with `evidence` (section 4). The rule
+  above on a result whose `source` is the Implementer's or the Reviewer's forge
+  account is about check records, and it stays.
 
 ## 6. Severity and follow-up policy
 
@@ -568,11 +614,11 @@ directory. A section file holds that section's text only, without a heading.
 thread verified in this pass with its verification, or says `none`. Supply
 `--merge-hold` only when section 6 requires a hold. Supply `--standards`,
 `--spec`, and `--evidence` with the two axes and, in Evidence, the commands you
-ran, the reader lines below, and in an early start the line
-`Required before merge:` below; the CLI writes `none` for an omitted one. The
-CLI writes the REVIEW header, every heading in the required order, and the
-Findings list from the threads. For `needs_human`, the summary must name the
-Developer decision required.
+ran, the reader lines below, the line `Local CI:` when section 5 asks for it,
+and the line `Required before merge:` when the rules below ask for it; the CLI
+writes `none` for an omitted one. The CLI writes the REVIEW header, every
+heading in the required order, and the Findings list from the threads. For
+`needs_human`, the summary must name the Developer decision required.
 
 On every pass, Evidence holds these reader lines (section 5):
 
@@ -616,6 +662,15 @@ criterion or the guidance, when one does), and, for an exempted failure, what
 shows that the change did not cause it. When there is no such check or run, the
 line says `none`. An approving review with such a check or run says in its
 summary that the checks and runs named in Evidence must pass before the merge.
+
+When `local_ci` in `status --json` is not `null` (section 5), every review's
+Evidence holds the line `Local CI: accepted, <reason>` or `Local CI: not
+accepted, <reason>`. When a local pass exists at `head`, Evidence holds the
+line `Required before merge:` also outside an early start, for the checks and
+runs that are still pending. With `Local CI: accepted`, that line says of each
+pending check that it must pass or be covered by a local pass, and the summary
+of an approving review says the same. With `not accepted`, both stay as the
+paragraph above has them.
 
 Each threads-array entry contains `severity` (`blocking` or `optional`),
 `category` (`correctness`, `regression`, `tests`, `security`, `maintainability`,

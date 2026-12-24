@@ -81,6 +81,11 @@ PATTERNS = {
         rf"{re.escape(TAG)} STOPPED head=(?P<head>{SHA})"
         r" reason=(?P<reason>budget|repeat|scope|design|ambiguity|judgement)"
     ),
+    # The result of a local CI run at one head (§7.1, #236).
+    "local_ci": re.compile(
+        rf"{re.escape(TAG)} LOCAL_CI head=(?P<head>{SHA})"
+        r" result=(?P<result>passed|failed)"
+    ),
     "note": re.compile(rf"{re.escape(TAG)} NOTE role=(?P<role>implementer)"),
     "finding": re.compile(
         rf"\[(?P<finding>{FINDING_ID})\]"
@@ -141,6 +146,11 @@ def render_line(kind: str, **fields: object) -> str:
             line += f' budget={fields["budget"]}'
     elif kind == "stop":
         line = f'{TAG} STOPPED head={fields["head"]} reason={fields["reason"]}'
+    elif kind == "local_ci":
+        line = (
+            f'{TAG} LOCAL_CI head={fields["head"]}'
+            f' result={fields["result"]}'
+        )
     elif kind == "note":
         line = f'{TAG} NOTE role={fields["role"]}'
     elif kind == "finding":
@@ -843,6 +853,9 @@ def derive(
             "verification": {reviewer},
             "decision": developers,
             "stop": {reviewer, implementer},
+            # The Implementer identity alone, whatever developer_accounts
+            # says: the line reports what its command did (#236).
+            "local_ci": {implementer},
         }
         if (
             parsed.kind not in kinds
@@ -858,9 +871,19 @@ def derive(
 
     decisions = []
     stops = []
+    local_result = None
     for comment in sorted(snapshot.conversation, key=order):
-        parsed = tagged(comment, {"decision", "stop"})
-        if parsed:
+        parsed = tagged(comment, {"decision", "stop", "local_ci"})
+        if parsed and parsed.kind == "local_ci":
+            # Reported only: no gate, next action, approval condition, or
+            # budget reads it (§7.9, #236).
+            if parsed.fields["head"] == pr.head:
+                local_result = {
+                    "id": comment.id,
+                    "created_at": comment.created_at,
+                    "result": parsed.fields["result"],
+                }
+        elif parsed:
             entry = {**evidence_dict(comment), **parsed.fields}
             if parsed.kind == "decision":
                 if "budget" in entry:
@@ -1415,6 +1438,11 @@ def derive(
         "merge_hold": merge_hold,
         "closing_pass": closing_pass,
         "review_start": config.review_start or "checks_passed",
+        "local_ci": None if config.local_ci is None else {
+            "wait_minutes": config.local_ci.wait_minutes,
+            "script": config.local_ci.script,
+            "result": local_result,
+        },
         "task_body_stale": task_stale,
         "reviews": reviews,
         "current_review_unacted": (

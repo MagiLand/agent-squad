@@ -436,6 +436,25 @@ STATUS_RESULTS: dict[str, CheckResult] = {
 }
 
 
+# The descriptions Forgejo Actions writes on the pending status of a job that
+# stands still. Any other pending status counts as running (#236).
+WAITING = "Waiting to run"
+BLOCKED = "Blocked by required conditions"
+
+
+def waiting_since(data: dict) -> str | None:
+    """When a waiting job's status was written; None when it is unusable.
+
+    A rerun writes a new status, so the wait starts again (#236).
+    """
+    created = data.get("created_at")
+    try:
+        instant(created, "status.created_at")
+    except ForgeError:
+        return None
+    return created
+
+
 def parse_status(value: object) -> Check:
     data = object_value(value, "commit status")
     state = text_value(data.get("status"), "status.status")
@@ -443,6 +462,8 @@ def parse_status(value: object) -> Check:
     creator = data.get("creator")
     url = data.get("target_url")
     updated = data.get("updated_at")
+    description = data.get("description")
+    pending = state == "pending"
     return Check(
         # Forgejo Actions names a status "<workflow> / <job> (<event>)"; the
         # event is never parsed out of it.
@@ -457,6 +478,9 @@ def parse_status(value: object) -> Check:
         None if url in (None, "") else text_value(url, "status.target_url"),
         None,
         None,
+        waiting_since=(waiting_since(data)
+                       if pending and description == WAITING else None),
+        running=pending and description not in (WAITING, BLOCKED),
         updated_at=(None if updated in (None, "")
                     else text_value(updated, "status.updated_at")),
     )

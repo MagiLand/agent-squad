@@ -129,14 +129,8 @@ def is_ancestor(root: Path, earlier: str, later: str) -> bool:
     )
 
 
-def state_for(
-    repository: Repository,
-    snapshot: Snapshot,
-    *,
-    herdr_client: HerdrClient | None = None,
-    include_reviewer: bool = False,
-) -> dict:
-    pr = snapshot.pr
+def review_base(repository: Repository, pr: PullRequest) -> tuple[str, str]:
+    """The fetched base tip and the review base of the PR's head (§6.1)."""
     # Fetch the exact branches without updating any checked-out branch.
     git_output(
         repository.root,
@@ -148,6 +142,26 @@ def state_for(
         repository.root, "cat-file", "-e", f"{pr.head}^{{commit}}"
     ).returncode:
         git_output(repository.root, "fetch", "origin", pr.head)
+    tip = git_output(
+        repository.root,
+        "rev-parse",
+        "--verify",
+        f"refs/remotes/origin/{pr.base_branch}^{{commit}}",
+    )
+    # The forge's PR base SHA can lag behind the branch. Ancestry and the
+    # review target use the fetched tip, not that informational snapshot.
+    return tip, git_output(repository.root, "merge-base", tip, pr.head)
+
+
+def state_for(
+    repository: Repository,
+    snapshot: Snapshot,
+    *,
+    herdr_client: HerdrClient | None = None,
+    include_reviewer: bool = False,
+) -> dict:
+    pr = snapshot.pr
+    tip, base = review_base(repository, pr)
     # Replaced heads still count toward the budget, even in a fresh clone.
     for review in snapshot.reviews:
         try:
@@ -166,15 +180,6 @@ def state_for(
                 repository.root, "cat-file", "-e", f"{revision}^{{commit}}"
             ).returncode:
                 git_output(repository.root, "fetch", "origin", revision)
-    tip = git_output(
-        repository.root,
-        "rev-parse",
-        "--verify",
-        f"refs/remotes/origin/{pr.base_branch}^{{commit}}",
-    )
-    # The forge's PR base SHA can lag behind the branch. Ancestry and the
-    # review target use the fetched tip, not that informational snapshot.
-    base = git_output(repository.root, "merge-base", tip, pr.head)
     worktrees = list_worktrees(repository.root)
     implementation = next(
         (w for w in worktrees if w.branch == f"refs/heads/{pr.head_branch}"),

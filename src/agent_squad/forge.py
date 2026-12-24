@@ -296,6 +296,11 @@ class Check:
     url: str | None
     started_at: str | None
     completed_at: str | None
+    # Since when the check has waited for a runner; None when it does not
+    # wait for one, or when the forge does not say (#236).
+    waiting_since: str | None = None
+    # Whether a pending check is not known to be standing still (#236).
+    running: bool = False
     # True only for a GitHub check run, whatever its app: a commit status
     # can carry any creator login, ``github-actions`` included, so only
     # this says that ``url`` names a job (#176). Not in the public record.

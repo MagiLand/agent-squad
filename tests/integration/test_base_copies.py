@@ -648,6 +648,8 @@ class LaunchContract:
         expected["launch"].update(closed=[], retained=[])
         # #235 added one key to the output of ``status``.
         expected["status"]["review_start"] = shape("checks_passed")
+        # #236 added another, null without its configuration object.
+        expected["status"]["local_ci"] = shape(None)
         for name, args in (("launch", ("reviewer", "launch")),
                            ("status", ("status",))):
             result = f.run([sys.executable, "-m", "agent_squad", *args,

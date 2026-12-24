@@ -5,6 +5,7 @@ no review state is stored locally.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 import json
@@ -91,6 +92,17 @@ class ReviewerConfiguration:
 
 
 @dataclass(frozen=True)
+class LocalCIConfiguration:
+    """The fallback for checks that no runner takes (spec §9, #236)."""
+
+    wait_minutes: int
+    # A path from the top of the repository.
+    script: str
+    # Patterns of the kind review_before_merge_paths holds; None: absent.
+    excluded_paths: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
 class Configuration:
     schema_version: int
     forge: ForgeConfiguration
@@ -108,6 +120,8 @@ class Configuration:
     review_before_merge_paths: tuple[str, ...] | None = None
     # When a review may start (spec §9, #235); None: field absent.
     review_start: str | None = None
+    # When a local run may stand in for the forge's CI; None: field absent.
+    local_ci: LocalCIConfiguration | None = None
 
     @classmethod
     def from_dict(cls, value: object) -> Configuration:
@@ -133,7 +147,7 @@ class Configuration:
             optional={
                 "developer_accounts", "identity_mode", "approver_accounts",
                 "pr_hold_label", "review_before_merge_paths",
-                "review_start",
+                "review_start", "local_ci",
             },
             path="configuration",
         )
@@ -262,6 +276,10 @@ class Configuration:
             raise ConfigurationError(
                 "review_start must be checks_passed or checks_not_failed"
             )
+        local = (
+            validate_local_ci(data["local_ci"]) if "local_ci" in data
+            else None
+        )
         return cls(
             2,
             ForgeConfiguration(**forge),
@@ -279,6 +297,7 @@ class Configuration:
             hold,
             paths,
             start,
+            local,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -293,15 +312,42 @@ class Configuration:
         # earlier shape (#174).
         for field in (
             "pr_hold_label", "review_before_merge_paths", "review_start",
+            "local_ci",
         ):
             if value[field] is None:
                 del value[field]
+        if self.local_ci is not None and self.local_ci.excluded_paths is None:
+            del value["local_ci"]["excluded_paths"]
         return value
 
     def account(self, role: str) -> str:
         if role not in ("implementer", "reviewer"):
             raise ConfigurationError(f"unknown role: {role}")
         return getattr(self, role).forge_account
+
+
+def validate_local_ci(value: object) -> LocalCIConfiguration:
+    """The object ``local_ci`` (spec §9, #236)."""
+    data = V.require_object(value, "local_ci")
+    V.check_fields(
+        data, required={"wait_minutes", "script"},
+        optional={"excluded_paths"}, path="local_ci",
+    )
+    minutes = V.require_int(data["wait_minutes"], "local_ci.wait_minutes")
+    if minutes < 1:
+        raise ConfigurationError("local_ci.wait_minutes must be at least 1")
+    script = V.require_string(data["script"], "local_ci.script")
+    if script.startswith(("/", "./")) or ".." in script.split("/"):
+        raise ConfigurationError(
+            "local_ci.script must be a path from the top of the repository,"
+            " which does not begin with / or ./ and has no .. part"
+        )
+    label = "local_ci.excluded_paths"
+    return LocalCIConfiguration(
+        minutes, script,
+        validate_path_patterns(data["excluded_paths"], label)
+        if "excluded_paths" in data else None,
+    )
 
 
 def validate_label_name(value: object, label: str) -> str:
@@ -382,9 +428,11 @@ def local_git_environment() -> dict[str, str]:
 
 
 def run_git(
-    root: Path, *arguments: str, local: bool = False
+    root: Path, *arguments: str, local: bool = False,
+    environment: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run Git; with ``local`` it never fetches a missing object."""
+    """Run Git; with ``local`` it never fetches a missing object. Without
+    ``environment`` it gets that of this process."""
     try:
         return subprocess.run(
             ["git", *arguments],
@@ -395,7 +443,7 @@ def run_git(
             encoding="utf-8",
             errors="replace",
             timeout=45,
-            env=local_git_environment() if local else None,
+            env=local_git_environment() if local else environment,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
