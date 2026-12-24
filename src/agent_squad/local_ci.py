@@ -8,7 +8,7 @@ is the pull request's code, run with the Developer's access (spec §4.4).
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -92,15 +92,17 @@ def plain_git(start: Path) -> Iterator[dict[str, str]]:
             # A path that cannot exist: Git comments on a file that does.
             "GIT_GRAFT_FILE": f"{os.devnull}/none",
         })
-        os.environ.update(without_hooks(start))
+        os.environ.update(without_hooks(start, os.environ))
         yield script
     finally:
         os.environ.clear()
         os.environ.update(before)
 
 
-def without_hooks(start: Path) -> dict[str, str]:
-    """The variables with which Git runs no hook and no monitor.
+def without_hooks(
+    start: Path, environment: Mapping[str, str],
+) -> dict[str, str]:
+    """What ``environment`` needs so that Git runs no hook and no monitor.
 
     A setting may name either by a path that leads into a checkout of the
     change, as Husky's does. Since 2.54 Git also has hooks that its settings
@@ -109,7 +111,7 @@ def without_hooks(start: Path) -> dict[str, str]:
     """
     result = run_git(
         start, "config", "-z", "--name-only", "--get-regexp",
-        r"^hook\..*\.command$",
+        r"^hook\..*\.command$", environment=environment,
     )
     # 1: no such setting.
     if result.returncode not in (0, 1):
@@ -121,13 +123,13 @@ def without_hooks(start: Path) -> dict[str, str]:
         for key in sorted(set(result.stdout.split("\0")) - {""})
     ]
     # Git has just read the number.
-    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    count = int(environment.get("GIT_CONFIG_COUNT") or 0)
     variables = {"GIT_CONFIG_COUNT": str(count + len(settings))}
     for number, (key, value) in enumerate(settings, count):
         variables[f"GIT_CONFIG_KEY_{number}"] = key
         variables[f"GIT_CONFIG_VALUE_{number}"] = value
     # The settings of an outer ``git -c`` win over those variables.
-    outer = os.environ.get("GIT_CONFIG_PARAMETERS")
+    outer = environment.get("GIT_CONFIG_PARAMETERS")
     if outer:
         variables["GIT_CONFIG_PARAMETERS"] = " ".join((outer, *(
             f"{git_quoted(key)}={git_quoted(value)}"
@@ -725,7 +727,7 @@ def clone(checkout: Checkout, head: str) -> None:
     ):
         if root == path:
             # A conditional include can define a hook for the clone alone.
-            environment.update(without_hooks(Path(path)))
+            environment.update(without_hooks(Path(path), environment))
         try:
             result = subprocess.run(
                 ["git", *arguments], cwd=root, shell=False,

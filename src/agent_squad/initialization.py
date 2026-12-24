@@ -5,6 +5,7 @@ no review state is stored locally.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 import json
@@ -427,9 +428,11 @@ def local_git_environment() -> dict[str, str]:
 
 
 def run_git(
-    root: Path, *arguments: str, local: bool = False
+    root: Path, *arguments: str, local: bool = False,
+    environment: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run Git; with ``local`` it never fetches a missing object."""
+    """Run Git; with ``local`` it never fetches a missing object. Without
+    ``environment`` it gets that of this process."""
     try:
         return subprocess.run(
             ["git", *arguments],
@@ -440,7 +443,7 @@ def run_git(
             encoding="utf-8",
             errors="replace",
             timeout=45,
-            env=local_git_environment() if local else None,
+            env=local_git_environment() if local else environment,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None

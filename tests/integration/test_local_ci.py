@@ -702,7 +702,7 @@ class LocalCIContract:
         record = f.root / "record"
         record.mkdir()
         (record / "git").write_text(
-            f'#!/bin/sh\n{{ echo "$@"; env | grep -cE "$TOKENS"; }}'
+            f'#!/bin/sh\n{{ pwd; echo "$@"; env | grep -cE "$TOKENS"; }}'
             f' >> "$OUT/calls"\nexec {real} "$@"\n')
         (record / "git").chmod(0o755)
         f.env["TOKENS"] = "^(" + "|".join(TOKENS) + ")="
@@ -727,14 +727,17 @@ class LocalCIContract:
                 self.assertEqual((self.out / "path").read_text().strip(),
                                  search)
                 lines = (self.out / "calls").read_text().splitlines()
+                # Every call that makes the clone or runs in it (REV-24).
                 setup = [
-                    (call, tokens) for call, tokens
-                    in zip(lines[::2], lines[1::2])
-                    if call.startswith(
-                        ("clone ", "checkout ", "remote remove "))
+                    (call.split()[0], tokens) for place, call, tokens
+                    in zip(lines[::3], lines[1::3], lines[2::3])
+                    if call.startswith("clone ")
+                    or "local-ci-checkout" in place
                 ]
-                self.assertEqual([tokens for _, tokens in setup],
-                                 ["0", "0", "0"], lines)
+                self.assertEqual(setup, [
+                    ("clone", "0"), ("config", "0"), ("checkout", "0"),
+                    ("config", "0"), ("remote", "0"),
+                ], lines)
 
     def separate_server(self) -> None:
         """Keep the fake Forgejo's own Git calls out of what is counted."""
