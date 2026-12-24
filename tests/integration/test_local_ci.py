@@ -761,15 +761,20 @@ class LocalCIContract:
         self.amend(".")
         linked = f.root / "linked"
         linked.symlink_to(f.worktree / "tools")
+        program = f.root / "program"
+        program.mkdir()
+        (program / "git").symlink_to(f.worktree / "tools/git")
         plain = dict(f.env)
         outside = os.path.relpath(Path(real).parent, f.worktree)
         for name, search in (
             ("hooks", ()),
             ("hooks by an outer git -c", ()),
+            ("hooks while git config reads another file", ()),
             ("absolute", (f.worktree / "tools",)),
             ("absolute after a relative one that finds Git",
              (outside, f.worktree / "tools")),
             ("through a link", (linked,)),
+            ("through a link to the program", (program,)),
             ("through a parent", (f.repo / "build/.."
                                   / f.worktree.relative_to(f.repo)
                                   / "tools",)),
@@ -793,6 +798,8 @@ class LocalCIContract:
                         **({"GIT_CONFIG_PARAMETERS":
                             f"'core.hooksPath'='{f.worktree}/hooks'"}
                            if "outer" in name else {}),
+                        **({"GIT_CONFIG": os.devnull}
+                           if "another file" in name else {}),
                     }):
                         base = ("pr", "local-ci", "--as", "implementer",
                                 "--pr", "1")
@@ -825,6 +832,20 @@ class LocalCIContract:
         pipe = f.root / "pipe"
         pipe.mkdir()
         os.mkfifo(pipe / ".git")
+        pointer = f.root / "pointer"
+        pointer.mkdir()
+        (pointer / ".git").write_text("gitdir: ../metadata\n")
+        (f.root / "metadata").mkdir()
+        os.mkfifo(f.root / "metadata/commondir")
+        # Git follows a link to such a file.
+        followed = f.root / "followed"
+        followed.mkdir()
+        (followed / ".git").symlink_to(bare / ".git")
+        programs = []
+        for name in ("git", "gh"):
+            programs.append(f.root / f"links-{name}")
+            programs[-1].mkdir()
+            (programs[-1] / name).symlink_to(f.worktree / SCRIPT)
         review = f.repo / ".agent-squad/worktrees/another"
         f.git("worktree", "add", "--detach", str(review))
         external = f.root / "external"
@@ -842,6 +863,8 @@ class LocalCIContract:
                     (external, False), (f.repo / "scripts", False),
                     (self.checkout / "tools", False), (run, False),
                     (loop, False), (broken, False), (pipe, False),
+                    (pointer, False), (followed, True),
+                    *((directory, False) for directory in programs),
                 ):
                     with self.subTest(start=start.name, entry=str(entry)), \
                             patch.dict(os.environ, {"PATH": str(entry)}):
@@ -855,14 +878,19 @@ class LocalCIContract:
         with patch.dict(os.environ, {
             **self.f.env, "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "Someone",
-            "GIT_CONFIG_PARAMETERS": "'core.hooksPath'='hooks'",
+            "GIT_CONFIG_PARAMETERS":
+                "'core.hooksPath'='hooks' 'user.email'='some=one'",
+            "GIT_CONFIG": os.devnull,
         }, clear=True):
-            self.f.git("config", "hook.A b.c.command", "hooks/one")
+            self.f.git("config", "hook.A b'c!.d.command", "hooks/one")
             with local_ci.plain_git(self.f.worktree) as environment:
+                self.assertNotIn("GIT_CONFIG", os.environ)
+                self.assertEqual(environment["GIT_CONFIG"], os.devnull)
                 for key, value in (("user.name", "Someone"),
+                                   ("user.email", "some=one"),
                                    ("core.hooksPath", os.devnull),
                                    ("core.fsmonitor", "false"),
-                                   ("hook.A b.c.enabled", "false")):
+                                   ("hook.A b'c!.d.enabled", "false")):
                     result = subprocess.run(
                         ["git", "config", key], capture_output=True,
                         text=True, shell=False)
@@ -870,7 +898,8 @@ class LocalCIContract:
                 self.assertEqual(environment["GIT_CONFIG_COUNT"], "1")
                 self.assertNotIn("GIT_CONFIG_KEY_1", environment)
                 self.assertEqual(environment["GIT_CONFIG_PARAMETERS"],
-                                 "'core.hooksPath'='hooks'")
+                                 "'core.hooksPath'='hooks'"
+                                 " 'user.email'='some=one'")
             with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "many"}), \
                     self.assertRaisesRegex(AgentSquadError, "Git's settings"):
                 with local_ci.plain_git(self.f.worktree):

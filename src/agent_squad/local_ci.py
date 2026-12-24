@@ -81,8 +81,9 @@ def plain_git(start: Path) -> Iterator[dict[str, str]]:
     before = dict(os.environ)
     script = script_environment()
     try:
-        # The settings of an outer ``git -c`` would win over those below.
-        os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+        # Only ``git config`` obeys it, so ``without_hooks`` would read other
+        # settings than the Git calls after it.
+        os.environ.pop("GIT_CONFIG", None)
         os.environ.update({
             "PATH": search_path(start),
             "GIT_NO_REPLACE_OBJECTS": "1",
@@ -123,12 +124,25 @@ def without_hooks(start: Path) -> dict[str, str]:
     for number, (key, value) in enumerate(settings, count):
         variables[f"GIT_CONFIG_KEY_{number}"] = key
         variables[f"GIT_CONFIG_VALUE_{number}"] = value
+    # The settings of an outer ``git -c`` win over those variables.
+    outer = os.environ.get("GIT_CONFIG_PARAMETERS")
+    if outer:
+        variables["GIT_CONFIG_PARAMETERS"] = " ".join((outer, *(
+            f"{git_quoted(key)}={git_quoted(value)}"
+            for key, value in settings
+        )))
     return variables
+
+
+def git_quoted(text: str) -> str:
+    """``text`` as Git quotes it in GIT_CONFIG_PARAMETERS."""
+    return "'" + text.replace("'", "'\\''").replace("!", "'\\!'") + "'"
 
 
 def search_path(start: Path) -> str:
     """PATH without its relative entries and without the checkouts of the
-    repository around ``start``, which can hold programs of the change."""
+    repository around ``start``, which can hold programs of the change, nor
+    an entry whose ``git`` or ``gh`` is a link into one."""
     try:
         own = next(common_directories(start), None)
     except (OSError, RuntimeError, ValueError) as error:
@@ -137,44 +151,41 @@ def search_path(start: Path) -> str:
     # An empty value would mean the current directory.
     return os.pathsep.join(
         entry for entry in os.get_exec_path()
-        if os.path.isabs(entry) and not in_checkout(Path(entry), own)
+        if os.path.isabs(entry) and not any(
+            in_checkout(Path(entry, name), own) for name in ("", "git", "gh"))
     ) or os.defpath
 
 
-def in_checkout(directory: Path, own: Path | None) -> bool:
-    """Whether ``directory`` lies in a checkout of the repository ``own``, or
+def in_checkout(path: Path, own: Path | None) -> bool:
+    """Whether ``path`` lies in a checkout of the repository ``own``, or
     in one that a local CI run made. When that cannot be told, it does."""
     try:
-        directory = directory.resolve()
+        path = path.resolve()
         return any(
-            part.casefold().startswith(CHECKOUT_NAME)
-            for part in directory.parts
+            part.casefold().startswith(CHECKOUT_NAME) for part in path.parts
         ) or own is not None and any(
-            common.samefile(own) for common in common_directories(directory)
+            common.samefile(own) for common in common_directories(path)
         )
     # Python before 3.13 raises RuntimeError for a link to itself.
     except (OSError, RuntimeError, ValueError):
         return True
 
 
-def common_directories(directory: Path) -> Iterator[Path]:
-    """The Git common directory of each checkout around ``directory``, the
+def common_directories(path: Path) -> Iterator[Path]:
+    """The Git common directory of each checkout around ``path``, the
     innermost first, read without Git: which Git to run depends on it."""
-    directory = directory.resolve()
-    for parent in (directory, *directory.parents):
+    path = path.resolve()
+    for parent in (path, *path.parents):
         git = parent / ".git"
         try:
             found = os.stat(git)
         except (FileNotFoundError, NotADirectoryError):
             continue
         if not stat.S_ISDIR(found.st_mode):
-            if not stat.S_ISREG(found.st_mode):
-                raise OSError(f"{git} is no regular file")
             # A linked worktree has a file that names its own directory.
-            git = parent / os.fsdecode(git.read_bytes()).removeprefix(
-                "gitdir:").strip()
+            git = parent / read_pointer(git).removeprefix("gitdir:").strip()
             try:
-                git /= os.fsdecode((git / "commondir").read_bytes()).strip()
+                git /= read_pointer(git / "commondir").strip()
             except FileNotFoundError:
                 # A submodule, or a directory given by --separate-git-dir.
                 pass
@@ -560,6 +571,14 @@ class Checkout:
             raise AgentSquadError(
                 f"{directory} holds a worktree: {', '.join(inside)}"
             )
+
+
+def read_pointer(path: Path) -> str:
+    """The text of a small file of Git's that names a directory."""
+    data = read_plain(path.resolve(), 65536)
+    if data is None:
+        raise OSError(f"{path} is no regular file")
+    return os.fsdecode(data)
 
 
 def read_plain(path: Path, limit: int) -> bytes | None:
