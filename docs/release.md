@@ -90,6 +90,9 @@ The release Task needs an installed CLI and installed skills that include
 magi-squad issue list --help > /dev/null
 ```
 
+When the shell does not find `magi-squad` (exit 127), only the old package
+`agent-squad` is installed: upgrade, as for exit 2.
+
 When it exits 2, upgrade the installation first, on the Developer's
 instruction, with the commands of [Step 5](#step-5-upgrade-the-installed-cli-and-skills).
 The release's own tag does not exist yet, so install the newest commit of
@@ -100,7 +103,11 @@ git fetch origin main
 commit=$(git rev-parse origin/main)
 ```
 
-Then install it into the environment that holds the current installation:
+An installation named `agent-squad`, from before the project's new name, is
+removed first; see [Upgrade from Agent Squad](../README.md#upgrade-from-agent-squad).
+
+Then install the commit into the environment that holds the current
+installation:
 
 ```bash
 python -m pip install --force-reinstall \
@@ -194,7 +201,9 @@ the file has no top-level heading. It has these sections, in this order:
    including each changed command or option and each changed skill, and
    whether the protocol tag changed, stating the tag either way. To find
    them, compare the head with the previous release:
-   `git diff --stat "$(git describe --tags --abbrev=0)" HEAD -- src/magi_squad/cli.py src/magi_squad/conventions.py src/magi_squad/skills`.
+   `git diff --stat "$(git describe --tags --abbrev=0)" HEAD -- src/{magi,agent}_squad/{cli.py,conventions.py,skills}`.
+   The command names both package folders, because `src/magi_squad` was
+   `src/agent_squad` up to `v0.10.0`; run it in Bash or zsh.
 3. `## Upgrade`: how to upgrade the CLI and the skills together, with the
    commands of step 5 of "After the merge" in `docs/release.md` written out
    for `<version>`.
@@ -298,8 +307,9 @@ it.
 
 ### Step 2. Tag the merge commit
 
-Create an annotated tag on the merge commit, with the message the earlier
-tags use, and push it:
+Create an annotated tag on the merge commit, with the message
+`Magi Squad v<version>`, and push it. The tags up to `v0.10.0` have the same
+form with the project's former name, Agent Squad.
 
 ```bash
 git tag -a "v$version" -m "Magi Squad v$version" "$merge"
@@ -345,8 +355,12 @@ gh api --method PATCH \
 ### Step 5. Upgrade the installed CLI and skills
 
 Only when the Developer asks. Upgrade the CLI and the skills together,
-because a newer skill names commands that an older CLI lacks. Install the tag
-into the environment that holds the current installation:
+because a newer skill names commands that an older CLI lacks.
+
+An installation named `agent-squad`, from before the project's new name, is
+removed first; see [Upgrade from Agent Squad](../README.md#upgrade-from-agent-squad).
+
+Install the tag into the environment that holds the current installation:
 
 ```bash
 python -m pip install --force-reinstall \

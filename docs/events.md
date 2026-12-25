@@ -108,7 +108,7 @@ with different letter case yields two identifiers. For example:
 
 ```bash
 printf 'github\n\nMagiLand\nmagi-squad' | shasum -a 256 | cut -c1-16
-# bd476f319d518727
+# 827f75eaa8300826
 ```
 
 The configuration is the one the run read. `init` records the configuration
@@ -546,7 +546,8 @@ attach a pass to its Reviewer launch ([Report](#report)).
   launch`, `review post`, and `handoff` events of the same PR.
 - **Reviewer rules.** To match a `reviewer_skill` value to a commit of this
   repository, hash `src/magi_squad/skills/squad-reviewer/SKILL.md` at that
-  commit:
+  commit, or `src/agent_squad/skills/squad-reviewer/SKILL.md` at a commit from
+  before the project's new name (#245):
 
   ```bash
   git show <commit>:src/magi_squad/skills/squad-reviewer/SKILL.md \

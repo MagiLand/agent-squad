@@ -413,6 +413,17 @@ def reach_link(destination: str) -> str:
     return ", [#234](https://github.com/MagiLand/magi-squad/issues/234)"
 
 
+# #245: the rows of the specification's section 2.1 that end with its link.
+RENAME_ROWS = ("§5.6", "§10.1", "§16.1", "§16.2", "§16.7", "§20")
+
+
+def rename_link(destination: str) -> str:
+    """What #245 added at the end of a row, before its closing bar."""
+    if destination not in RENAME_ROWS:
+        return ""
+    return ", [#245](https://github.com/MagiLand/magi-squad/issues/245)"
+
+
 # #205: paragraphs 2 to 6 of the severity block, word for word.
 SEVERITY_WEIGH = (
     "A finding is blocking when it would be wrong to merge the reviewed "
@@ -758,7 +769,8 @@ class CiResultSkillTests(unittest.TestCase):
                             "§7.10", "§10.2", "§12.2", "§16.1", "§16.2",
                             "§20")
                         else "") + local_ci_link(destination)
-                    + reach_link(destination) + " |"))
+                    + reach_link(destination)
+                    + rename_link(destination) + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
         entry = section(
@@ -2592,7 +2604,7 @@ class FollowUpTitleSkillTests(unittest.TestCase):
                  " [#235], [#236] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
                  " [#198], [#214], [#211], [#216], [#228], [#195],"
-                 " [#225], [#235], [#236], [#234] |")):
+                 " [#225], [#235], [#236], [#234], [#245] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -3182,7 +3194,8 @@ class OtherHeadsSkillTests(unittest.TestCase):
                         "issues/235)" if destination in (
                             "§7.10", "§12.2", "§16.1", "§16.2", "§20")
                         else "") + local_ci_link(destination)
-                    + reach_link(destination) + " |"))
+                    + reach_link(destination)
+                    + rename_link(destination) + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/216)" in line for line in self.spec_raw.splitlines()
@@ -3744,7 +3757,8 @@ class ReaderSkillTests(unittest.TestCase):
                 self.assertTrue(rows[0].endswith(link + (
                     later if destination in ("§7.3", "§12.3", "§20")
                     else "") + local_ci_link(destination)
-                    + reach_link(destination) + " |"))
+                    + reach_link(destination)
+                    + rename_link(destination) + " |"))
         self.assertEqual(sum(
             "issues/195)" in line for line in self.spec_raw.splitlines()
             if line.startswith("| [§")), 7)
@@ -4072,7 +4086,8 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
                 self.assertTrue(rows[0].endswith(link + (
                     "" if destination in ("§7.5", "§8.3") else later)
                     + local_ci_link(destination)
-                    + reach_link(destination) + " |"))
+                    + reach_link(destination)
+                    + rename_link(destination) + " |"))
         self.assertEqual(raw.count(
             "\n**Dispositions `evidence` and `decided` in v1.0.0.** "), 1)
 
@@ -4468,7 +4483,8 @@ class EarlyStartSkillTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertTrue(rows[0].endswith(
                     link + local_ci_link(destination)
-                    + reach_link(destination) + " |"))
+                    + reach_link(destination)
+                    + rename_link(destination) + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/235)" in line for line in self.spec_raw.splitlines()
@@ -4858,10 +4874,10 @@ class LocalCISkillTests(unittest.TestCase):
             LOCAL_CI_ROWS)
         for row in rows:
             with self.subTest(row=row[:20]):
+                destination = re.match(r"\| \[(§[0-9.]+)\]", row)[1]
                 self.assertTrue(row.endswith(
-                    local_ci_link("§9")
-                    + reach_link(re.match(r"\| \[(§[0-9.]+)\]", row)[1])
-                    + " |"))
+                    local_ci_link("§9") + reach_link(destination)
+                    + rename_link(destination) + " |"))
         entry = section(
             section(self.spec, "## 20. Decision History", "# Appendix A"),
             "**A local CI run may stand in for waiting checks in v1.0.0.**",
@@ -5174,13 +5190,15 @@ class CriterionReachSkillTests(unittest.TestCase):
             REACH_ROWS)
         for row in rows:
             with self.subTest(row=row[:20]):
-                self.assertTrue(row.endswith(reach_link("§20") + " |"))
+                destination = re.match(r"\| \[(§[0-9.]+)\]", row)[1]
+                self.assertTrue(row.endswith(
+                    reach_link("§20") + rename_link(destination) + " |"))
         entry = section(
             section(self.spec, "## 20. Decision History", "# Appendix A"),
             "**A criterion states its reach, and a second `NOT FIXED` asks "
             "the Developer, in v1.0.0.**", "\0")
         self.assert_each((
-            "([#234](https://github.com/MagiLand/magi-squad/issues/234))",
+            "([#234](https://github.com/MagiLand/agent-squad/issues/234))",
             "On 2026-12-22 the Developer made two decisions.",
             "Three alternatives were not chosen: the issue as filed, which "
             "asks at the first `NOT FIXED` that names new sites and checks "
@@ -5195,3 +5213,45 @@ class CriterionReachSkillTests(unittest.TestCase):
             "FIXED` (#234): the skill tests check",
             section(self.spec, "### 16.1 Unit tests",
                     "### 16.2 Integration tests"))
+
+
+class RenameTests(unittest.TestCase):
+    """#245: the project's new name in the specification."""
+
+    def setUp(self) -> None:
+        self.spec_raw = (PROJECT_ROOT / "docs/magi-squad-spec.md").read_text()
+        self.spec = flat(self.spec_raw)
+
+    def test_the_provenance_map_and_the_history_record_it(self) -> None:
+        rows = [line for line in self.spec_raw.splitlines()
+                if line.startswith("| [§") and "issues/245)" in line]
+        self.assertEqual(
+            tuple(re.match(r"\| \[(§[0-9.]+)\]", row)[1] for row in rows),
+            RENAME_ROWS)
+        for row in rows:
+            self.assertTrue(row.endswith(rename_link("§20") + " |"))
+        entry = section(
+            section(self.spec, "## 20. Decision History", "# Appendix A"),
+            "**The project is renamed to Magi Squad in v1.0.0.**", "\0")
+        for part in (
+                "On 2026-12-24 the Developer chose the name Magi Squad,",
+                "No alias, and keeping the document file names, were not "
+                "chosen.",
+                "the tagline is \"Independent review for coding agents\"",
+                "under item 5 of the review-before-merge rule"):
+            with self.subTest(part=part):
+                self.assertIn(part, entry)
+
+    def test_the_layout_section_names_what_keeps_the_old_name(self) -> None:
+        layout = section(self.spec, "### 5.6 Implementation constraints and "
+                         "layout", "## 6. ")
+        for name in (
+                "`AGENT_SQUAD/0.5.0`", "`.agent-squad/`",
+                "`.agent-squad-review/`", "`<!-- agent-squad entry=",
+                "`<!-- agent-squad end key=",
+                "`agent-squad-implementation.json`",
+                "`agent-squad-owner.json`", "`agent-squad-merge-pr<N>.json`",
+                "`agent-squad-cleanup-`", "`agent-squad-local-ci`",
+                "`agent-squad/events/`", "`AGENT_SQUAD_EVENTS`"):
+            with self.subTest(name=name):
+                self.assertIn(name, layout)

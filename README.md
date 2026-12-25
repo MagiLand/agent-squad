@@ -1,5 +1,7 @@
 # Magi Squad
 
+Independent review for coding agents.
+
 Magi Squad coordinates an Implementer and an independent Reviewer through
 Herdr. The forge pull request carries the Task, reviews, findings, dispositions,
 Developer decisions, and approval. Each review identifies an exact commit and
@@ -233,6 +235,58 @@ runner's environment. Keep three things in mind:
 - The last 100 lines of its output are published on the pull request, so it
   must print no secret. The full log stays on your machine until the merge.
 - A forge that requires passing checks still refuses the merge.
+
+## Upgrade from Agent Squad
+
+Magi Squad was called Agent Squad up to `v0.10.0`. An installed `agent-squad`
+package does not become the new one by an upgrade, and both packages own the
+command `agent-squad`, so remove the old package first: removing it after the
+new one is installed also removes that command.
+
+1. Remove the old package:
+
+   ```bash
+   python -m pip uninstall agent-squad
+   ```
+
+   For an installation made with `uv tool`, use this command instead:
+
+   ```bash
+   uv tool uninstall agent-squad
+   ```
+
+2. Install the new package, with the release's version for `<version>`:
+
+   ```bash
+   python -m pip install --force-reinstall \
+     "magi-squad @ git+https://github.com/MagiLand/magi-squad@v<version>"
+   ```
+
+   With `uv tool`, use this command instead:
+
+   ```bash
+   uv tool install --force \
+     "magi-squad @ git+https://github.com/MagiLand/magi-squad@v<version>"
+   ```
+
+3. Run `magi-squad skill install`. It refuses an installed skill that differs
+   from the packaged one. Compare each refused skill as the
+   [release procedure](docs/release.md#step-5-upgrade-the-installed-cli-and-skills)
+   describes, then run `magi-squad skill install --force`.
+4. Start a new session for each running Implementer, because agents read their
+   skills when a session starts, and run `magi-squad doctor` in each
+   repository that uses the tool.
+
+The command `agent-squad` stays as an alias of `magi-squad` in `v1.0.0` and is
+removed in the release after it. The Python package has no alias:
+`python -m agent_squad` no longer works.
+
+Everything stored under the old name stays and keeps that name: the folders
+`.agent-squad/` and `.agent-squad-review/`, the configuration, the recorded
+events, and the protocol tag, so pull requests that are open during the
+upgrade continue. When a repository is itself renamed on its forge, its events
+get a new project identifier, because the identifier is computed from the
+configured repository name ([Project identifier](docs/events.md#project-identifier)).
 
 ## Work through an issue
 

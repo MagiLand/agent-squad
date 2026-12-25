@@ -250,7 +250,7 @@ class StoreTests(unittest.TestCase):
 
     def test_project_hashes_the_documented_recipe(self) -> None:
         self.assertEqual(events.project_id(ForgeConfiguration(
-            "github", "MagiLand", "magi-squad")), "bd476f319d518727")
+            "github", "MagiLand", "magi-squad")), "827f75eaa8300826")
         self.assertEqual(events.project_id(ForgeConfiguration(
             "forgejo", "team", "project",
             "https://forge.example.org/api/v1")), "935c0db9b7c57f9c")

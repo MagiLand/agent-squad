@@ -150,6 +150,16 @@ class Clone:
             stream.write("\nRuntime B marker.\n")
         git(self.clone, "commit", "--quiet", "-am", "runtime B")
         self.runtime_b = git(self.clone, "rev-parse", "HEAD")
+        # The layout from before #245: the package and the command under
+        # their old names, also inside the files.
+        git(self.clone, "mv", "src/magi_squad", "src/agent_squad")
+        for path in (self.clone / "src/agent_squad").rglob("*"):
+            if path.suffix in (".py", ".md"):
+                path.write_text(path.read_text().replace(
+                    "magi_squad", "agent_squad").replace(
+                    "magi-squad", "agent-squad"))
+        git(self.clone, "commit", "--quiet", "-am", "old layout")
+        self.runtime_old = git(self.clone, "rev-parse", "HEAD")
         git(self.clone, "switch", "--quiet", "--orphan", "main")
         (self.clone / "example.py").write_text("value = 1\n")
         git(self.clone, "add", "example.py")
@@ -339,6 +349,35 @@ class BuildTests(unittest.TestCase):
             git(CLONE.clone, "show", f"{CLONE.runtime_a}:{SKILL}"),
             git(CLONE.clone, "show", f"{CLONE.runtime_b}:{SKILL}"))
 
+    def test_a_runtime_of_each_layout_gets_the_programs_its_skills_name(
+        self,
+    ) -> None:
+        for runtime, package, programs in (
+                (CLONE.runtime_a, "magi_squad",
+                 ["agent-squad", "magi-squad"]),
+                (CLONE.runtime_old, "agent_squad", ["agent-squad"])):
+            case = CLONE.build(runtime=runtime)
+            with self.subTest(package=package):
+                self.assertEqual(
+                    sorted(p.name for p in (case / "bin").iterdir()),
+                    sorted([*programs, "gh", "herdr"]))
+                self.assertEqual(
+                    [p.name for p in (case / "runtime/src").iterdir()],
+                    [package])
+                installed = (case / "home/.agents/skills/squad-reviewer"
+                             / "SKILL.md").read_text()
+                self.assertIn(f"`{programs[-1]} status", installed)
+                script = load_script()
+                for program in programs:
+                    result = subprocess.run(
+                        [str(case / "bin" / program), "status", "--pr", "7",
+                         "--json"], cwd=case / "primary",
+                        env=script.case_env(case), text=True,
+                        capture_output=True, timeout=120, shell=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)[
+                        "next_action"], "reviewer_live")
+
     def test_a_case_holds_nothing_from_the_clone_or_the_record(self) -> None:
         case = CLONE.build()
         for repository in (case / "origin/MagiLand/trial.git",
@@ -415,6 +454,9 @@ class BuildTests(unittest.TestCase):
                 ["--case", str(CLONE.case_record("gone", base=missing))]),
             "the runtime commit is not in the clone: " + "1" * 40: (
                 ["--case", record, "--runtime", "1" * 40]),
+            "the runtime commit holds neither src/magi_squad nor"
+            f" src/agent_squad: {CLONE.base}": (
+                ["--case", record, "--runtime", CLONE.base]),
             "no code-review skill found": (
                 ["--case", record, "--code-review",
                  str(CLONE.root / "caller-bin")]),
