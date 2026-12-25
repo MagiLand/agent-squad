@@ -89,7 +89,7 @@ HERDR_CHANGES = (
 
 class Fixture:
     """A repository with several Implementers. ``fixture`` names the fake
-    forge; issues 1 to 3 are open."""
+    forge; issues 1 to 4 are open."""
 
     fixture: type = ForgeFixture
     names: tuple[str, ...] = ("one", "two")
@@ -99,7 +99,7 @@ class Fixture:
         self.addCleanup(self.f.close)
         self.f.initialize()
         model = self.f.read_model()
-        for number in (2, 3):
+        for number in (2, 3, 4):
             model["issues"][str(number)] = {
                 **model["issues"]["1"], "id": number, "number": number}
         self.f.save_model(model)
@@ -310,17 +310,19 @@ class LifecycleContract(Fixture):
             self.push(issue)
 
     def test_a_version_1_record_merges_after_the_upgrade(self) -> None:
-        """pr merge and pr cleanup do not need the owner."""
+        """pr merge, and pr cleanup after the forge merged the PR itself,
+        do not need the owner."""
         f = self.f
-        for names in (("one",), ("one", "two")):
-            with self.subTest(names=names):
-                issue = len(names)
+        for issue, (names, command) in enumerate((
+            (("one",), "merge"), (("one", "two"), "merge"),
+            (("one",), "cleanup"), (("one", "two"), "cleanup"),
+        ), 1):
+            with self.subTest(names=names, command=command):
                 self.configure(*names)
                 self.start(issue, "--to", "one")
                 head = self.push(issue)
                 self.create(issue)
                 self.version_1(issue)
-                worktree = self.root / f"issue-{issue}"
                 self.assertEqual(
                     f.cli("status", "--pr", str(issue))["implementer"],
                     "one" if len(names) == 1 else None)
@@ -330,10 +332,17 @@ class LifecycleContract(Fixture):
                       "approved", "--summary", f.summary,
                       "--verified-dispositions", f.verified, "--threads",
                       f.write("threads.json", "[]"))
-                result = f.cli("pr", "merge", "--as", "implementer", "--pr",
+                if command == "cleanup":
+                    with patch.dict(os.environ, f.env, clear=True):
+                        repository = load_initialized_repository(f.repo)
+                        make_forge(repository, "implementer").merge(
+                            issue, head, "merge")
+                result = f.cli("pr", command, "--as", "implementer", "--pr",
                                str(issue), cwd=f.repo)
                 self.assertTrue(all(s["ok"] for s in result["cleanup"]))
-                self.assertFalse(worktree.exists())
+                self.assertIs(result["merged_outside_pr_merge"],
+                              command == "cleanup")
+                self.assertFalse((self.root / f"issue-{issue}").exists())
 
     def test_the_forge_does_not_show_the_blockers(self) -> None:
         self.f.settings(dependencies_denied=["developer"])
@@ -435,8 +444,10 @@ class StartTests(Fixture, unittest.TestCase):
         path = self.root / "issue-1"
         self.start(1, "--to", "one")
         for branch in ("issue-1", "another"):
-            self.refused(1, "--to", "two", branch=branch, expected=1,
-                         says=(f"#1 has started: its worktree is {path}",))
+            for extra in ((), ("--accept-unfinished",)):
+                self.refused(
+                    1, "--to", "two", *extra, branch=branch, expected=1,
+                    says=(f"#1 has started: its worktree is {path}",))
         self.record(1).unlink()
         self.refused(1, "--to", "two", expected=1, says=(
             str(path), "issue reassign --as implementer --issue 1 --to"))
@@ -592,6 +603,13 @@ class OwnerTests(Fixture, unittest.TestCase):
                     self.assertIn(text, error)
                 self.assertEqual(self.everything(), before)
 
+    def refused_create(self, expected: int, *says: str) -> None:
+        before = self.everything()
+        error = self.create(1, expected=expected)["error"]
+        for text in says:
+            self.assertIn(text, error)
+        self.assertEqual(self.everything(), before)
+
     def view(self) -> tuple[str | None, str | None]:
         return (self.f.cli("status", "--pr", "1")["implementer"],
                 *self.reported(1))
@@ -605,10 +623,12 @@ class OwnerTests(Fixture, unittest.TestCase):
         self.assertEqual(self.view(), ("one", "one"))
         self.version_1(1)
         self.refused(four, 1, "is version 1", command, str(record))
+        self.refused_create(1, "is version 1", command, str(record))
         self.assertEqual(self.view(), (None, None))
         record.write_text(original)
         self.edit(1, implementer="gone")
         self.refused(four, 1, "names 'gone'", command)
+        self.refused_create(1, "names 'gone'", command)
         self.assertEqual(self.view(), (None, None))
         self.edit(1, implementer="one", pr=7)
         self.refused(four, 1, "PR #1 has no owner: no ownership record")
@@ -631,6 +651,7 @@ class OwnerTests(Fixture, unittest.TestCase):
                 record.write_text(original)
                 self.edit(1, *absent, **values)
                 self.refused(four, 3, "record is not valid", str(record))
+                self.refused_create(3, "record is not valid", str(record))
                 self.assertEqual(self.view(), (None, None))
         # With one name nobody reads the record.
         self.configure("one")

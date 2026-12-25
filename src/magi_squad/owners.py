@@ -143,18 +143,17 @@ def unfinished_issues(
     repository: Repository, name: str,
 ) -> list[UnfinishedIssue]:
     """The issues that an Implementer has started and not finished: those
-    with a valid record of this owner in a worktree that is registered
-    directly under ``worktree_root``."""
+    with a valid record of this owner. A valid record is in the Git
+    directory of the worktree ``<worktree_root>/issue-<N>``, and Git
+    registers a worktree for as long as it has that directory."""
     names = configured_names(repository)
-    registered = {w.root for w in list_worktrees(repository.primary)}
     found: list[UnfinishedIssue] = []
     for record in implementation_records(repository):
         try:
             owner = read_implementation(repository, record)
         except RetainedError:
             continue
-        # A valid record's path is <worktree_root>/issue-<N>.
-        if Path(owner["path"]) in registered and name == (
+        if name == (
             names[0] if len(names) == 1 else owner.get("implementer")
         ):
             found.append({
