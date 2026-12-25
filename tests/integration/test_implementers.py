@@ -386,6 +386,9 @@ class StartTests(Fixture, unittest.TestCase):
     def test_each_refusal_creates_nothing(self) -> None:
         f = self.f
         f.git("branch", "local")
+        # Git now expands @{-1} to "local".
+        f.git("switch", "-q", "local")
+        f.git("switch", "-q", "main")
         f.git("push", "-q", "origin", "main:refs/heads/remote")
         model = f.read_model()
         model["issues"]["4"] = {
