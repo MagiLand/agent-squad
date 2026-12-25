@@ -20,7 +20,7 @@ disagreement is reported.
 _Avoid_: forge data, forge state
 
 **Owner**:
-The configured Implementer that an issue and its pull request belong to, by the record in the issue's worktree. Review requests name the owner, and only the owner receives the results and acts on them.
+The configured Implementer that an issue and its pull request belong to, by the record in the issue's worktree; with one configured name it is always that Implementer. Review requests name the owner, and only the owner receives the results and acts on them.
 _Avoid_: assignee, holder
 
 **Rerun**:

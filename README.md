@@ -109,9 +109,10 @@ All of them have the same kind and share the one Implementer account. Start
 each one in its own pane of the same Herdr session, with the command above and
 its own name. A name is permanent; begin a new agent session (`/new`) in the
 pane for each issue. The Implementer whose name is recorded for an issue is
-its owner: requests for a review name the owner, and results go to it. An issue
-that was started before you configured the second name has no recorded owner;
-tell an Implementer to run `magi-squad issue reassign` for it.
+its owner: requests for a review name the owner, and results go to it. When you add
+a name, an issue keeps the owner in its record as long as that name stays
+configured. An issue without a recorded owner, such as one that was started
+before v1.0.0, needs `magi-squad issue reassign`: tell an Implementer to run it.
 
 Herdr can run several named sessions. Magi Squad finds the one running
 session in which at least one agent has a configured name and the kind and
@@ -317,6 +318,8 @@ Invoke `$squad-implementer` in Codex or `/squad-implementer` in Claude Code and
 say “Let's start on issue #42” (use your issue number). When several
 Implementers are configured, also say which one the agent in that pane is:
 “Let's start on issue #42. You are implementer-b.” Without the name it asks.
+Later instructions about the pull request, such as “check the PR”, go to its
+owner.
 
 1. The Implementer reads the issue, including comments. An open, specified
    issue with acceptance criteria and no blocking triage labels becomes the

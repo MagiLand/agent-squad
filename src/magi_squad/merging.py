@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -170,6 +172,24 @@ def read_implementation(repository: Repository, record: Path) -> dict:
     return owner
 
 
+@contextmanager
+def ownership_lock(record: Path) -> Iterator[None]:
+    """Let one command at a time read and then replace an ownership record.
+
+    Without it, issue reassign and pr create could each replace the file
+    from what it held before the other wrote, and lose the owner or the PR's
+    number (REV-1 of PR #251). The lock is on the worktree's Git directory,
+    which stays when the record is replaced; the system releases it when
+    the process ends.
+    """
+    descriptor = os.open(record.parent, DIRECTORY_FLAGS)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def write_implementation(record: Path, owner: dict) -> None:
     """Write an ownership record in one step: a failed write leaves the
     file as it was, or absent."""
@@ -228,23 +248,24 @@ def record_implementation(
     repository: Repository, metadata: Path, identity: dict, pr: int,
 ) -> None:
     """Record resources designated by the Implementer through pr create."""
-    if entry_remains(metadata):
-        # Read again: issue reassign may have changed the owner meanwhile.
-        try:
-            current = read_implementation(repository, metadata)
-        except RetainedError as error:
-            raise RetainedError(f"PR #{pr} created; {error}") from None
-        if (
-            current["branch"] != identity["branch"]
-            or current["pr"] not in (None, pr)
-        ):
-            raise RetainedError(
-                f"PR #{pr} created; ownership record differs: {metadata}"
-            )
-        if current["pr"] == pr:
-            return
-        identity = current
-    write_implementation(metadata, {**identity, "pr": pr})
+    with ownership_lock(metadata):
+        if entry_remains(metadata):
+            # Read again: issue reassign may have changed the owner.
+            try:
+                current = read_implementation(repository, metadata)
+            except RetainedError as error:
+                raise RetainedError(f"PR #{pr} created; {error}") from None
+            if (
+                current["branch"] != identity["branch"]
+                or current["pr"] not in (None, pr)
+            ):
+                raise RetainedError(
+                    f"PR #{pr} created; ownership record differs: {metadata}"
+                )
+            if current["pr"] == pr:
+                return
+            identity = current
+        write_implementation(metadata, {**identity, "pr": pr})
 
 
 def recorded_pr(repository: Repository, issue: int, branch: str) -> int | None:

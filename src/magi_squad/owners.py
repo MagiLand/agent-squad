@@ -23,6 +23,7 @@ from .merging import (
     linked_record,
     named_implementations,
     new_implementation,
+    ownership_lock,
     read_implementation,
     write_implementation,
 )
@@ -208,7 +209,8 @@ def refuse_branch(repository: Repository, branch: str) -> None:
     remote = git_output(
         repository.primary, "ls-remote", "--heads", "origin", ref
     )
-    if any(line.split()[1:] == [ref] for line in remote.splitlines()):
+    # A branch name can hold characters at which split() would divide it.
+    if any(line.split("\t")[1:] == [ref] for line in remote.split("\n")):
         raise MagiSquadError(f"the branch {branch} exists already on origin")
 
 
@@ -245,6 +247,11 @@ def start_issue(
     """
     name = chosen_name(repository, to)
     record = forge.issue(issue)
+    if record["number"] != issue:
+        raise MagiSquadError(
+            f"the forge answered with issue #{record['number']} for"
+            f" issue #{issue}"
+        )
     if record["is_pull_request"]:
         raise MagiSquadError(f"#{issue} is a pull request, not an issue")
     if record["state"] != "open":
@@ -283,10 +290,12 @@ def start_issue(
     )
     add_worktree(repository, issue, path, branch, base, name)
     try:
-        write_implementation(
-            linked_record(repository, path),
-            new_implementation(repository, path, branch, issue, name),
-        )
+        written = linked_record(repository, path)
+        with ownership_lock(written):
+            if entry_remains(written):
+                raise MagiSquadError("another command has written one")
+            write_implementation(written, new_implementation(
+                repository, path, branch, issue, name))
     except (MagiSquadError, OSError, ValueError) as error:
         raise RetainedError(
             f"issue #{issue} has started in {path}, but its ownership record"
@@ -358,19 +367,20 @@ def reassign_issue(repository: Repository, issue: int, to: str) -> dict:
         raise MagiSquadError(f"no branch is checked out in {path}")
     record = linked_record(repository, path)
     previous = None
-    if entry_remains(record):
-        owner = read_implementation(repository, record)
-        previous = owner.get("implementer")
-        changed = previous != name
-        owner = {**owner, "schema_version": 2, "implementer": name}
-    else:
-        owner = new_implementation(
-            repository, path, worktree.branch.removeprefix("refs/heads/"),
-            issue, name,
-        )
-        changed = True
-    if changed:
-        write_implementation(record, owner)
+    with ownership_lock(record):
+        if entry_remains(record):
+            owner = read_implementation(repository, record)
+            previous = owner.get("implementer")
+            changed = previous != name
+            owner = {**owner, "schema_version": 2, "implementer": name}
+        else:
+            owner = new_implementation(
+                repository, path, worktree.branch.removeprefix("refs/heads/"),
+                issue, name,
+            )
+            changed = True
+        if changed:
+            write_implementation(record, owner)
     return {
         "issue": issue,
         "implementer": name,

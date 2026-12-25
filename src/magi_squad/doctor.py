@@ -418,7 +418,12 @@ def diagnose(
         lambda: discovery("Implementer"),
     )
     names = config.implementer.agent_names
-    for name in names if herdr_ok else ():
+    for name in names:
+        if not herdr_ok:
+            add("Implementer identity", "warn",
+                f"Implementer {name!r} was not checked, because a Herdr"
+                " discovery failed")
+            continue
         try:
             agent = client.inspect_agent(
                 name, config.implementer.kind, role="Implementer"
@@ -433,7 +438,10 @@ def diagnose(
                 add("Implementer identity", "pass", name)
         except MagiSquadError as error:
             severity = "warn" if "is not available" in str(error) else "fail"
-            add("Implementer identity", severity, error)
+            text = str(error)
+            if repr(name) not in text:
+                text = f"Implementer {name!r}: {text}"
+            add("Implementer identity", severity, text)
 
     home = Path.home()
     for name in SKILL_NAMES:

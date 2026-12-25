@@ -5381,7 +5381,8 @@ class OwnerSkillTests(unittest.TestCase):
                 "record says,",
                 "A record that counts and is not valid is an error of its "
                 "own, separate from a missing owner.",
-                "`pr merge` and `pr cleanup` do not.")),
+                "`pr merge` and `pr cleanup` do not.",
+                "hold a lock on the worktree's Git directory")),
             ("### 6.5 Permitted", "### 6.6", (
                 "in `issue start`, fetch the configured base branch,",
                 "the branch stays, because it may be deleted only after a "
@@ -5422,8 +5423,16 @@ class OwnerSkillTests(unittest.TestCase):
                     parts, section(self.spec, start + " ", end + " "))
 
     def test_the_other_documents_state_it(self) -> None:
+        readme = flat((PROJECT_ROOT / "README.md").read_text())
+        # REV-12 of PR #251: the destination stands where the work is
+        # described, not only under recovery.
+        self.assertIn(
+            "such as “check the PR”, go to its owner.",
+            section(readme, "## Work through an issue ", "## PR conv"))
         for path, parts in (
             ("README.md", (
+                "an issue keeps the owner in its record as long as that "
+                "name stays configured.",
                 '"agent_names": ["implementer-a", "implementer-b"]',
                 "say “Let's start on issue #42” (use your issue number). "
                 "When several Implementers are configured, also say which "
@@ -5434,7 +5443,8 @@ class OwnerSkillTests(unittest.TestCase):
                 "magi-squad issue start --as implementer --issue 42",)),
             ("GLOSSARY.md", (
                 "**Owner**: The configured Implementer that an issue and "
-                "its pull request belong to,",)),
+                "its pull request belong to,",
+                "with one configured name it is always that Implementer.")),
         ):
             with self.subTest(path=path):
                 self.assert_each(parts, flat(

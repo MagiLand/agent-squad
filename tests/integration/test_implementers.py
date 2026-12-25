@@ -1,17 +1,20 @@
 """Several named Implementers in one repository, and the owner of an issue
 and of a pull request (#128)."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
 from tests._support import PROJECT_ROOT
 from tests.forge_support import ForgeFixture, ForgejoFixture, is_write
-from magi_squad import owners
+from magi_squad import merging, owners
 from magi_squad.forge import make_forge
 from magi_squad.initialization import (
     MagiSquadError, load_initialized_repository,
@@ -356,13 +359,33 @@ class LifecycleContract(Fixture):
         self.assertIn("The forge did not show which issues block it.\n",
                       result.stdout)
 
+    def test_an_error_shows_the_control_characters_of_the_forge(
+        self,
+    ) -> None:
+        """REV-2 of PR #251: a blocker's repository is the forge's text."""
+        model = self.f.read_model()
+        model["foreign_issues"] = {self.bell_reference: {
+            "id": 90, "number": 9, "title": "Elsewhere", "state": "open"}}
+        model["issues"]["1"]["blocked_by"] = [self.bell_reference]
+        self.f.save_model(model)
+        for options in ((), ("--json",)):
+            result = self.f.run([
+                sys.executable, "-m", "magi_squad", "issue", "start", "--as",
+                "implementer", "--issue", "1", "--branch", "issue-1", "--to",
+                "one", *options])
+            self.assertEqual(result.returncode, 4, result.stderr)
+            self.assertIn("Other\\x07/repo#9", result.stderr)
+            self.assertNotIn("\x07", result.stderr + result.stdout)
+
 
 class GitHubLifecycleTests(LifecycleContract, unittest.TestCase):
-    pass
+    # GitHub names the repository in a URL.
+    bell_reference = "Other%07/repo#9"
 
 
 class ForgejoLifecycleTests(LifecycleContract, unittest.TestCase):
     fixture = ForgejoFixture
+    bell_reference = "Other\x07/repo#9"
 
 
 class OneNameTests(unittest.TestCase):
@@ -400,6 +423,8 @@ class StartTests(Fixture, unittest.TestCase):
         f.git("switch", "-q", "local")
         f.git("switch", "-q", "main")
         f.git("push", "-q", "origin", "main:refs/heads/remote")
+        # REV-6 of PR #251: Python's split() divides at this space.
+        f.git("push", "-q", "origin", "main:refs/heads/a\u00a0b")
         model = f.read_model()
         model["issues"]["4"] = {
             **model["issues"]["1"], "id": 4, "number": 4, "state": "closed"}
@@ -429,6 +454,8 @@ class StartTests(Fixture, unittest.TestCase):
              ("branch local exists already",)),
             ("remote", 2, ("--to", "one"), "remote", 1,
              ("branch remote exists already on origin",)),
+            ("remote with a space", 2, ("--to", "one"), "a\u00a0b", 1,
+             ("exists already on origin",)),
             ("path", 1, ("--to", "one"), None, 1,
              (str(self.root / "issue-1"), "not a registered worktree")),
             ("blocked", 3, ("--to", "one"), None, 4,
@@ -440,6 +467,31 @@ class StartTests(Fixture, unittest.TestCase):
                     self.refused(issue, *options, *extra, branch=branch,
                                  expected=expected, says=says)
         self.assertEqual((self.root / "issue-1/keep").read_text(), "keep")
+
+    def test_both_commands_require_the_implementer_role(self) -> None:
+        """REV-3 of PR #251."""
+        self.start(1, "--to", "one")
+        for command in (
+            ("issue", "start", "--issue", "2", "--branch", "issue-2",
+             "--to", "two"),
+            ("issue", "reassign", "--issue", "1", "--to", "two"),
+        ):
+            for role in ((), ("--as", "reviewer")):
+                with self.subTest(command=command[1], role=role):
+                    before = self.everything()
+                    result = self.f.run([
+                        sys.executable, "-m", "magi_squad", *command, *role])
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("--as", result.stderr)
+                    self.assertEqual(self.everything(), before)
+
+    def test_the_forge_answers_with_another_issue(self) -> None:
+        """REV-8 of PR #251."""
+        model = self.f.read_model()
+        model["issues"]["1"]["number"] = 44
+        self.f.save_model(model)
+        self.refused(1, "--to", "one", expected=1, says=(
+            "the forge answered with issue #44 for issue #1",))
 
     def test_a_started_issue_is_refused(self) -> None:
         path = self.root / "issue-1"
@@ -552,6 +604,18 @@ class StartTests(Fixture, unittest.TestCase):
         self.reassign(1, "one")
         self.assertEqual((self.read(1)["implementer"], self.read(1)["pr"]),
                          ("one", None))
+
+    def test_another_command_wrote_the_record_first(self) -> None:
+        """REV-1 of PR #251: issue start replaces no record."""
+        def add_then_lose(*args: object) -> None:
+            add_worktree(*args)
+            self.reassign(1, "two")
+
+        add_worktree = owners.add_worktree
+        error = self.in_process(add_worktree=add_then_lose)
+        self.assertRegex(error, "^RetainedError: .*another command has"
+                         " written one")
+        self.assertEqual(self.read(1)["implementer"], "two")
 
     def test_git_cannot_create_the_worktree(self) -> None:
         self.f.git("branch", "taken")
@@ -792,6 +856,71 @@ class OwnerTests(Fixture, unittest.TestCase):
                 record_implementation(repository, record, identity, 9)
             self.assertEqual(self.read(2)["pr"], 8)
 
+    def test_overlapping_writers_keep_both_updates(self) -> None:
+        """REV-1 of PR #251: the PR's number and the new owner both stay,
+        whichever command writes first."""
+        self.start(2, "--to", "two")
+        original = self.record(2).read_text()
+        with patch.dict(os.environ, self.f.env, clear=True):
+            repository = load_initialized_repository(self.root / "issue-2")
+            record, identity = merging.implementation_identity(
+                repository, 2, "issue-2")
+
+            def create() -> None:
+                merging.record_implementation(
+                    repository, record, identity, 8)
+
+            def reassign() -> None:
+                owners.reassign_issue(repository, 2, "one")
+
+            for first, second in ((create, reassign), (reassign, create)):
+                with self.subTest(first=first.__name__):
+                    record.write_text(original)
+                    self.overlap(first, second)
+                    self.assertEqual(self.read(2), {
+                        **identity, "pr": 8, "implementer": "one"})
+
+    def overlap(self, first: Callable, second: Callable) -> None:
+        """Start ``second`` when ``first`` is about to replace the record,
+        and let ``first`` go on once ``second`` asks for the lock."""
+        main = threading.get_ident()
+        asked = threading.Event()
+        flock, write = fcntl.flock, merging.write_implementation
+        started = []
+
+        def observed(descriptor: int, operation: int) -> None:
+            if threading.get_ident() != main:
+                asked.set()
+            flock(descriptor, operation)
+
+        def paused(record: Path, owner: dict) -> None:
+            if threading.get_ident() == main:
+                started.append(pool.submit(second))
+                self.assertTrue(asked.wait(30), "no lock was asked for")
+            write(record, owner)
+
+        with ThreadPoolExecutor(1) as pool, \
+                patch.object(fcntl, "flock", observed), \
+                patch.object(merging, "write_implementation", paused), \
+                patch.object(owners, "write_implementation", paused):
+            first()
+            started[0].result(30)
+
+    def test_a_repeated_pr_create_names_the_damaged_record(self) -> None:
+        """REV-11 of PR #251: also when the branch has a PR, and with one
+        name."""
+        for names in (("one",), ("one", "two")):
+            with self.subTest(names=names):
+                self.configure(*names)
+                self.refused_create(1, "a PR already exists")
+                original = self.record(1).read_text()
+                self.edit(1, "pr")
+                self.refused_create(3, "not valid", str(self.record(1)))
+                self.record(1).write_text(original)
+                self.edit(1, branch="other")
+                self.refused_create(3, "ownership differs")
+                self.record(1).write_text(original)
+
 
 class DoctorTests(Fixture, unittest.TestCase):
     def rows(self, expected: int = 0) -> tuple[str, list[tuple[str, str]]]:
@@ -830,6 +959,19 @@ class DoctorTests(Fixture, unittest.TestCase):
         session, (wrong, right) = self.rows(expected=1)
         self.assertEqual((session, wrong[0], right[0]),
                          ("pass", "fail", "pass"))
+        # REV-4 of PR #251: a row for each name, whatever could be read.
+        self.running("two", "one")
+        f.env["FAKE_HERDR_CLAUDE_INTEGRATION"] = "outdated"
+        self.assertEqual(self.rows(expected=1), ("pass", [
+            ("warn", f"Implementer {name!r} was not checked, because a"
+             " Herdr discovery failed") for name in ("two", "one")]))
+        del f.env["FAKE_HERDR_CLAUDE_INTEGRATION"]
+        f.herdr_settings(unreadable_agents=["two"])
+        session, (unread, read) = self.rows(expected=1)
+        self.assertEqual((session, unread[0], read),
+                         ("pass", "fail", ("pass", "one")))
+        self.assertRegex(unread[1], "^Implementer 'two': .*unreachable")
+        f.herdr_settings(unreadable_agents=[])
         self.running("two")
         f.herdr_session("twin", implementers=[{"name": "one", "cwd": here}])
         self.assertEqual(self.rows(expected=1)[0], "fail")

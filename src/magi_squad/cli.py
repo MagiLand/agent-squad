@@ -749,7 +749,7 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     except (MagiSquadError, OSError, ValueError) as error:
         text = str(error)
         if (args.group, getattr(args, "command", None)) in (
-            ("pr", "rerun"), ("pr", "local-ci"),
+            ("pr", "rerun"), ("pr", "local-ci"), ("issue", "start"),
         ):
             # Any error of these commands may carry forge text: show its
             # control characters, whatever the kind of error (REV-5 of
