@@ -614,6 +614,9 @@ class ReviewPostContract:
             "checks_passed")
         # #236 added another, null without its configuration object.
         expected["outputs"]["status --pr"]["local_ci"] = shape(None)
+        # #128 added the owner.
+        expected["outputs"]["status --pr"]["implementer"] = shape(
+            "implementer")
         self.assertEqual(result, expected)
 
     def test_no_event_holds_a_path_a_pattern_or_the_hold_text(self) -> None:

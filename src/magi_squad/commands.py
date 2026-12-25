@@ -716,6 +716,8 @@ def workflow_paths(
 
 
 def view_issue(repository: Repository, forge: Forge, number: int) -> dict:
+    from .owners import reported_issue_owner
+
     record = forge.issue(number)
     return {
         **record,
@@ -726,6 +728,7 @@ def view_issue(repository: Repository, forge: Forge, number: int) -> dict:
         # Only this read asks for dependencies (#144).
         **forge.issue_dependencies(number),
         "paths": workflow_paths(repository, issue=number),
+        "implementer": reported_issue_owner(repository, number),
     }
 
 
@@ -1122,6 +1125,10 @@ def create_pr(
     )
     if not pushed or pushed.split()[0] != head:
         raise GateError("branch HEAD has not been pushed to origin")
+    from .owners import issue_owner
+
+    # Refused before any forge write, the hold label's repair included.
+    issue_owner(repository, issue)
     label = find_hold_label(repository, forge)
     rerun = rerun or "the same pr create command again"
     # With a hold label the list must be complete: the repair needs the
@@ -1141,7 +1148,7 @@ def create_pr(
         # Recorded as soon as the forge answers the create, before any read
         # that can fail, so that a PR without its label stays the loop's PR
         # and a rerun can repair it (#174).
-        record_implementation(metadata, identity, number)
+        record_implementation(repository, metadata, identity, number)
         recorded.append(number)
 
     try:

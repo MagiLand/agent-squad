@@ -335,6 +335,6 @@ class IdentityConfigurationTests(unittest.TestCase):
                     )
                     self.assertIn(self.REMOVED, text)
                     commands += 1
-            self.assertEqual(commands, 32)
+            self.assertEqual(commands, 34)
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(len(f.read_model()["calls"]), calls)

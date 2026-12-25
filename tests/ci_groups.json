@@ -57,6 +57,7 @@
     "tests/integration/test_review_start.py",
     "tests/integration/test_forgejo_mutations.py",
     "tests/integration/test_init_doctor.py",
+    "tests/integration/test_implementers.py",
     "tests/unit/test_forgejo.py",
     "tests/integration/test_path_check.py",
     "tests/unit/test_repository_rules.py",

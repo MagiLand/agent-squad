@@ -33,7 +33,7 @@ class HerdrCommandError(HerdrError):
 
 
 class HerdrSessionError(HerdrError):
-    """No single running session holds this repository's Implementer."""
+    """No single running session holds this repository's Implementers."""
 
     def __init__(self, message: str, matches: tuple[str, ...]) -> None:
         super().__init__(message)
@@ -145,7 +145,8 @@ class HerdrClient:
     """Small adapter for the exact Herdr surface Magi Squad needs.
 
     Given a repository, every call is addressed to the one running session
-    that holds its Implementer, whatever session the calling process inherited.
+    that holds its Implementers, whatever session the calling process
+    inherited.
     """
 
     _REQUIRED_METHODS = {
@@ -205,7 +206,7 @@ class HerdrClient:
         removed_worktrees: tuple[Path, ...] = (),
     ) -> None:
         self._working_directory = working_directory
-        # Vacant worktree paths where the Implementer may still be (§8.2).
+        # Vacant worktree paths where an Implementer may still be (§8.2).
         self._removed_worktrees = removed_worktrees
         self._configured_executable = executable
         self._timeout_seconds = timeout_seconds
@@ -214,9 +215,13 @@ class HerdrClient:
         # doctor's fallback and the adapter's own tests rely on that.
         self._repository = repository
         self._session: HerdrSession | HerdrError | None = None
+        # The configured names that run in the resolved session, and why a
+        # name could not be read there (#128).
+        self._running: tuple[str, ...] = ()
+        self._unread: dict[str, str] = {}
 
     def session(self) -> HerdrSession:
-        """Find the Implementer's session once; later calls reuse the result.
+        """Find the Implementers' session once; later calls reuse the result.
 
         A refusal is remembered too, so one command never searches twice.
         """
@@ -230,6 +235,18 @@ class HerdrClient:
         if isinstance(self._session, HerdrError):
             raise self._session
         return self._session
+
+    def require_running(self, name: str) -> None:
+        """Refuse unless this configured Implementer runs in the resolved
+        session, as the search for that session read it (#128)."""
+        session = self.session()
+        if name in self._running:
+            return
+        detail = self._unread.get(name)
+        raise HerdrError(
+            f"Implementer {name!r} does not run in the Herdr session"
+            f" {session.name}" + (f": {detail}" if detail else "")
+        )
 
     def use_inherited_session(self) -> None:
         """Fall back to the calling process's session (doctor only)."""
@@ -265,48 +282,56 @@ class HerdrClient:
         return tuple(sessions)
 
     def _resolve_session(self, repository: Repository) -> HerdrSession:
+        """The one running session in which an Implementer runs (§8.2)."""
         implementer = repository.configuration.implementer
-        roots = [w.root for w in list_worktrees(repository.primary)]
-        roots += self._removed_worktrees
+        names = implementer.agent_names
         examined: list[str] = []
         unreadable: list[str] = []
         matches: list[HerdrSession] = []
+        roots = self._checkouts(repository)
         for session in self.sessions():
             if not session.running:
                 continue
             examined.append(session.name)
-            try:
-                agent = self._get_agent(
-                    implementer.agent_name,
-                    role="Implementer",
-                    socket_path=session.socket_path,
-                )
-            except HerdrError as error:
-                unreadable.append(
-                    f"{session.name} ({format_herdr_error(str(error))})"
-                )
-                continue
-            if (
-                agent is not None
-                and agent.get("name") == implementer.agent_name
-                and agent.get("agent") == implementer.kind.value
-                and _is_inside(agent.get("cwd"), roots)
-            ):
+            running = []
+            unread = {}
+            for name in names:
+                try:
+                    agent = self._get_agent(
+                        name, role="Implementer",
+                        socket_path=session.socket_path,
+                    )
+                except HerdrError as error:
+                    unread[name] = format_herdr_error(str(error))
+                    continue
+                if (
+                    agent is not None
+                    and agent.get("name") == name
+                    and agent.get("agent") == implementer.kind.value
+                    and _is_inside(agent.get("cwd"), roots)
+                ):
+                    running.append(name)
+            if running:
                 matches.append(session)
+                self._running, self._unread = tuple(running), unread
+            elif unread:
+                # A server that cannot be reached fails each read alike.
+                reasons = dict.fromkeys(unread.values())
+                unreadable.append(f"{session.name} ({'; '.join(reasons)})")
         if len(matches) == 1:
             return matches[0]
         wanted = (
-            f"Implementer {implementer.agent_name!r} (kind"
+            f"Implementer {' or '.join(map(repr, names))} (kind"
             f" {implementer.kind.value!r}) working in {repository.primary}"
         )
         detail = "; sessions examined: " + (", ".join(examined) or "none")
         if matches:
-            names = tuple(session.name for session in matches)
+            found = tuple(session.name for session in matches)
             raise HerdrSessionError(
                 f"several running Herdr sessions hold {wanted}: "
-                + ", ".join(names)
+                + ", ".join(found)
                 + detail,
-                names,
+                found,
             )
         if unreadable:
             detail += "; sessions that could not be read: " + ", ".join(
@@ -315,6 +340,19 @@ class HerdrClient:
         raise HerdrSessionError(
             f"no running Herdr session holds {wanted}{detail}", ()
         )
+
+    def _checkouts(self, repository: Repository) -> list[Path]:
+        """Where an Implementer of this repository may work (§8.2)."""
+        return [
+            *(w.root for w in list_worktrees(repository.primary)),
+            *self._removed_worktrees,
+        ]
+
+    def works_in(
+        self, repository: Repository, agent: dict[str, object],
+    ) -> bool:
+        """Whether an agent's directory lies in one of the checkouts."""
+        return _is_inside(agent.get("cwd"), self._checkouts(repository))
 
     def _verify_session_addressing(self) -> None:
         """Prove that Herdr offers the listing and honours the socket path."""

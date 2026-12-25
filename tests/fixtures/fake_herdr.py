@@ -147,19 +147,23 @@ def agent(name):
         return None
     # ``implementer`` places the Implementer: false removes it, an object
     # sets its name, kind and cwd. Only the default session has one unless a
-    # further session configures its own.
-    spec = settings.get("implementer", {} if model is root else False)
-    if isinstance(spec, dict) and name == spec.get("name", "implementer"):
-        return {
-            "name": name,
-            "agent": spec.get(
-                "kind", settings.get("implementer_kind", "codex")
-            ),
-            "cwd": spec.get("cwd", os.getcwd()),
-            "agent_status": "working",
-            "pane_id": "implementer-pane",
-            "terminal_id": "implementer-terminal",
-        }
+    # further session configures its own. ``implementers`` lists several
+    # such objects, which take the place of the one.
+    specs = settings.get("implementers", [
+        settings.get("implementer", {} if model is root else False)
+    ])
+    for spec in specs:
+        if isinstance(spec, dict) and name == spec.get("name", "implementer"):
+            return {
+                "name": name,
+                "agent": spec.get(
+                    "kind", settings.get("implementer_kind", "codex")
+                ),
+                "cwd": spec.get("cwd", os.getcwd()),
+                "agent_status": "working",
+                "pane_id": f"{name}-pane",
+                "terminal_id": f"{name}-terminal",
+            }
     return next((a for a in model["agents"] if a["name"] == name), None)
 
 
@@ -265,7 +269,10 @@ elif args == ["integration", "status"]:
     print("claude: " + os.environ.get(
         "FAKE_HERDR_CLAUDE_INTEGRATION", "current"))
 elif args[:2] == ["agent", "get"]:
-    if settings.get("unreachable"):
+    # ``unreadable_agents`` names agents whose read alone fails.
+    if settings.get("unreachable") or args[2] in settings.get(
+        "unreadable_agents", []
+    ):
         failure("unreachable", "fixture Herdr is unreachable")
     value = agent(args[2])
     if value is None:

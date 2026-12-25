@@ -1013,6 +1013,20 @@ def start_reviewer(
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
 
+def running_owner(
+    repository: Repository, pr: int, client: HerdrClient,
+) -> str:
+    """The Implementer that owns the PR, for a line that names it or goes
+    to it (§8.3, §8.5). With several names it must also run in the resolved
+    session; with one, that session was found by its name (#128)."""
+    from .owners import pr_owner
+
+    name = pr_owner(repository, pr)
+    if len(repository.configuration.implementer.agent_names) > 1:
+        client.require_running(name)
+    return name
+
+
 def launch(
     repository: Repository,
     forge: Forge,
@@ -1075,6 +1089,7 @@ def launch(
                 for path, reason in copies.obstructed
             )
         )
+    implementer = running_owner(repository, pr, client)
     worktree = ReviewWorktree.for_pr(repository, pr, target["head"])
     created = worktree.create(copies)
     config = repository.configuration
@@ -1098,7 +1113,7 @@ def launch(
             pr,
             target["head"],
             target["base"],
-            config.implementer.agent_name,
+            implementer,
         )
         delivery = REVIEW_DELIVERY[config.reviewer.kind]
         if delivery != "agent_prompt":
@@ -1167,6 +1182,7 @@ def adopt(
     client: HerdrClient | None = None,
 ) -> dict:
     client = client or HerdrClient(repository.primary, repository=repository)
+    implementer = running_owner(repository, pr, client)
     target = state_for(repository, forge.snapshot(pr))["target"]
     worktree = ReviewWorktree.for_pr(repository, pr, target["head"])
     resource = worktree.owner()["herdr"]
@@ -1192,7 +1208,7 @@ def adopt(
                 pr,
                 target["head"],
                 target["base"],
-                config.implementer.agent_name,
+                implementer,
             ),
         )
         observed = verify_agent(
@@ -1249,7 +1265,8 @@ def handoff(
             "no matching tagged review or STOPPED exists on the PR"
         )
     client = client or HerdrClient(repository.primary, repository=repository)
-    name = repository.configuration.implementer.agent_name
+    # Read now, so a result reaches the new owner after issue reassign.
+    name = running_owner(repository, pr, client)
     client.prompt(name, message)
     return {"pr": pr, "head": head, "target_agent": name, "message": message}
 

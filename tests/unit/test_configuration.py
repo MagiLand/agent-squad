@@ -246,6 +246,44 @@ class ConfigurationTests(unittest.TestCase):
                 data[group][key] = value
                 Configuration.from_dict(data)
 
+    def test_implementers_are_named_by_exactly_one_field(self) -> None:
+        """#128 part 1."""
+        def load(**fields: object) -> Configuration:
+            data = config().to_dict()
+            del data["implementer"]["agent_name"]
+            data["implementer"].update(fields)
+            return Configuration.from_dict(data)
+
+        for fields, names, written in (
+            ({"agent_name": "one"}, ("one",), {"agent_name": "one"}),
+            ({"agent_names": ["one"]}, ("one",), {"agent_name": "one"}),
+            ({"agent_names": ["b", "a-2_c"]}, ("b", "a-2_c"),
+             {"agent_names": ["b", "a-2_c"]}),
+        ):
+            with self.subTest(accepted=fields):
+                loaded = load(**fields)
+                self.assertEqual(loaded.implementer.agent_names, names)
+                self.assertEqual(loaded.to_dict()["implementer"], {
+                    **written, "kind": "codex", "forge_account": "dev"})
+                self.assertEqual(
+                    Configuration.from_dict(loaded.to_dict()), loaded)
+        for fields, message in (
+            ({"agent_name": "a", "agent_names": ["b"]},
+             "exactly one of agent_name and agent_names"),
+            ({}, "exactly one of agent_name and agent_names"),
+            ({"agent_names": []}, "agent_names must hold at least one name"),
+            ({"agent_names": ["a", "b", "a"]}, "agent_names repeats .* 'a'"),
+            ({"agent_names": ["a", "B"]}, "agent_names is invalid: 'B'"),
+            ({"agent_names": ["a", "x" * 33]}, "agent_names is invalid"),
+            ({"agent_name": "a b"}, "agent_name is invalid: 'a b'"),
+            ({"agent_names": "a"}, "agent_names must be an array"),
+            ({"agent_names": ["a", 1]}, r"agent_names\[1\] must be"),
+        ):
+            with self.subTest(refused=fields), self.assertRaisesRegex(
+                ConfigurationError, "implementer.*" + message
+            ):
+                load(**fields)
+
     def test_schema_one_refuses_migration(self) -> None:
         with self.assertRaisesRegex(
             ConfigurationError, "move config.json aside"

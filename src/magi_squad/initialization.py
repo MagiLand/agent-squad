@@ -77,7 +77,9 @@ class ForgeConfiguration:
 
 @dataclass(frozen=True)
 class ImplementerConfiguration:
-    agent_name: str
+    # One permanent Herdr agent name for each Implementer (spec §9, #128).
+    # ``agent_name`` in the file means a list of one.
+    agent_names: tuple[str, ...]
     kind: AgentKind
     forge_account: str
     token_file: str | None = None
@@ -170,8 +172,8 @@ class Configuration:
         reviewer = V.require_object(data["reviewer"], "reviewer")
         V.check_fields(
             implementer,
-            required={"agent_name", "kind", "forge_account"},
-            optional={"token_file"},
+            required={"kind", "forge_account"},
+            optional={"agent_name", "agent_names", "token_file"},
             path="implementer",
         )
         V.check_fields(
@@ -200,11 +202,7 @@ class Configuration:
                     raise ConfigurationError(
                         f"{label} is only allowed when forge.kind is forgejo"
                     )
-        name = V.require_string(
-            implementer["agent_name"], "implementer.agent_name"
-        )
-        if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name) is None:
-            raise ConfigurationError("implementer.agent_name is invalid")
+        names = validate_agent_names(implementer)
         kinds = [
             V.require_enum(role["kind"], f"{label}.kind", AgentKind)
             for label, role in [
@@ -284,7 +282,7 @@ class Configuration:
             2,
             ForgeConfiguration(**forge),
             ImplementerConfiguration(
-                name, kinds[0], accounts[0], implementer.get("token_file"),
+                names, kinds[0], accounts[0], implementer.get("token_file"),
             ),
             ReviewerConfiguration(
                 kinds[1], args, accounts[1], reviewer.get("token_file"),
@@ -308,6 +306,13 @@ class Configuration:
         ):
             if value[section][field] is None:
                 del value[section][field]
+        # One name keeps the field that init writes (#128).
+        names = value["implementer"].pop("agent_names")
+        value["implementer"] = {
+            **({"agent_name": names[0]} if len(names) == 1
+               else {"agent_names": names}),
+            **value["implementer"],
+        }
         # Absent, not null: a configuration without the field keeps its
         # earlier shape (#174).
         for field in (
@@ -324,6 +329,28 @@ class Configuration:
         if role not in ("implementer", "reviewer"):
             raise ConfigurationError(f"unknown role: {role}")
         return getattr(self, role).forge_account
+
+
+def validate_agent_names(implementer: dict[str, object]) -> tuple[str, ...]:
+    """The Implementers' names, from exactly one of the two fields (§9)."""
+    if ("agent_name" in implementer) == ("agent_names" in implementer):
+        raise ConfigurationError(
+            "implementer requires exactly one of agent_name and agent_names"
+        )
+    if "agent_name" in implementer:
+        label = "implementer.agent_name"
+        names = (V.require_string(implementer["agent_name"], label),)
+    else:
+        label = "implementer.agent_names"
+        names = string_list(implementer["agent_names"], label)
+        if not names:
+            raise ConfigurationError(f"{label} must hold at least one name")
+    for name in names:
+        if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name) is None:
+            raise ConfigurationError(f"{label} is invalid: {name!r}")
+        if names.count(name) > 1:
+            raise ConfigurationError(f"{label} repeats the name {name!r}")
+    return names
 
 
 def validate_local_ci(value: object) -> LocalCIConfiguration:
