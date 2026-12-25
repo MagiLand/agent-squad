@@ -48,12 +48,12 @@ class ReviewStartContract:
         for value in ("sometimes", "", None, 1, True):
             with self.subTest(value=value):
                 self.configure(value)
-                result = self.f.run([sys.executable, "-m", "agent_squad",
+                result = self.f.run([sys.executable, "-m", "magi_squad",
                                      "issue", "view", "--issue", "1"])
                 self.assertEqual(
                     (result.returncode, result.stdout, result.stderr),
                     (1, "", "error: review_start must be checks_passed or "
-                            "checks_not_failed; run agent-squad init\n"))
+                            "checks_not_failed; run magi-squad init\n"))
 
     def test_init_leaves_a_configured_value_alone(self) -> None:
         self.assertNotIn("review_start", json.loads(self.path.read_text()))

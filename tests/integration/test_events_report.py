@@ -6,8 +6,8 @@ import shutil
 import unittest
 
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
-from agent_squad.events import PATH_KEYS, SCHEMA_VERSION, project_id
-from agent_squad.initialization import Configuration
+from magi_squad.events import PATH_KEYS, SCHEMA_VERSION, project_id
+from magi_squad.initialization import Configuration
 
 
 def configured_project(f: ForgeFixture) -> str:
@@ -148,7 +148,7 @@ class ScopeTests(unittest.TestCase):
                         f.root / "config.json")
         (f.repo / ".agent-squad/config.json").write_text("{}")
         result = f.cli("events", "report", expected=1)
-        self.assertIn("agent-squad init", result["error"])
+        self.assertIn("magi-squad init", result["error"])
         f.cli("events", "report", "--all-projects")
 
     def test_outside_a_repository(self) -> None:

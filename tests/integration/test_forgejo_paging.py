@@ -84,7 +84,7 @@ class ForgejoPagingTests(unittest.TestCase):
 
     def merge(self, f: ForgejoFixture) -> tuple[int, str]:
         result = f.run([
-            sys.executable, "-m", "agent_squad", "pr", "merge", "--as",
+            sys.executable, "-m", "magi_squad", "pr", "merge", "--as",
             "implementer", "--pr", "1", "--json",
         ], cwd=f.repo)
         return result.returncode, result.stdout + result.stderr

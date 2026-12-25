@@ -13,17 +13,17 @@ from tests._support import add_src_to_path
 
 add_src_to_path()
 
-from agent_squad.cli import main, positive_argument  # noqa: E402
-from agent_squad.commands import (  # noqa: E402
+from magi_squad.cli import main, positive_argument  # noqa: E402
+from magi_squad.commands import (  # noqa: E402
     comment_issue, compose_reply, compose_review, create_issue, create_pr,
     label_issue, list_issues, load_threads, view_issue, workflow_paths,
 )
-from agent_squad.conventions import validate_review_body  # noqa: E402
-from agent_squad.forge import (  # noqa: E402
+from magi_squad.conventions import validate_review_body  # noqa: E402
+from magi_squad.forge import (  # noqa: E402
     Evidence, ForgeError, IssueQuery, Milestone,
 )
-from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError, Repository, RetainedError,
+from magi_squad.initialization import (  # noqa: E402
+    MagiSquadError, Repository, RetainedError,
 )
 from tests.forge_support import REVIEW, SUMMARY, finding  # noqa: E402
 from tests.unit.test_conventions import config  # noqa: E402
@@ -69,7 +69,7 @@ class CommandValidationTests(unittest.TestCase):
                         for p in paragraphs
                     )
                     with self.assertRaisesRegex(
-                        AgentSquadError, "thread body requires"
+                        MagiSquadError, "thread body requires"
                     ):
                         load_threads([item])
 
@@ -95,9 +95,9 @@ class CommandValidationTests(unittest.TestCase):
             for value in ("true", 1, 0, None, [], {})
         ):
             with self.subTest(item=item):
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     load_threads([item])
-        with self.assertRaisesRegex(AgentSquadError,
+        with self.assertRaisesRegex(MagiSquadError,
                                     "a deferred finding is optional"):
             load_threads([{**finding(), "deferred": True}])
         for body in (
@@ -115,7 +115,7 @@ class CommandValidationTests(unittest.TestCase):
             for value in (True, False):
                 with self.subTest(body=body, deferred=value):
                     with self.assertRaisesRegex(
-                        AgentSquadError, "must not open with the line"
+                        MagiSquadError, "must not open with the line"
                     ):
                         load_threads([{
                             **finding("optional"), "deferred": value,
@@ -200,7 +200,7 @@ class ReplyCompositionTests(unittest.TestCase):
             with (
                 self.subTest(prose=prose),
                 self.assertRaisesRegex(
-                    AgentSquadError, "--disposition evidence requires"),
+                    MagiSquadError, "--disposition evidence requires"),
             ):
                 compose_reply(prose, disposition="evidence")
 
@@ -224,13 +224,13 @@ class ReplyCompositionTests(unittest.TestCase):
                 with (
                     self.subTest(body=body, options=options),
                     self.assertRaisesRegex(
-                        AgentSquadError, "must start with prose.*" + option
+                        MagiSquadError, "must start with prose.*" + option
                     ),
                 ):
                     compose_reply(body, **options)
 
     def test_not_pursued_requires_a_reason(self) -> None:
-        with self.assertRaisesRegex(AgentSquadError, "requires a reason"):
+        with self.assertRaisesRegex(MagiSquadError, "requires a reason"):
             compose_reply(
                 " \n", disposition="rejected", not_pursued=True
             )
@@ -239,7 +239,7 @@ class ReplyCompositionTests(unittest.TestCase):
         for sha in (SHA[:12], SHA.upper(), None):
             with (
                 self.subTest(sha=sha),
-                self.assertRaises(AgentSquadError),
+                self.assertRaises(MagiSquadError),
             ):
                 compose_reply("x", disposition="fixed", sha=sha)
 
@@ -300,7 +300,7 @@ class ReviewCompositionTests(unittest.TestCase):
         ):
             with (
                 self.subTest(name=name, text=text),
-                self.assertRaisesRegex(AgentSquadError, error),
+                self.assertRaisesRegex(MagiSquadError, error),
             ):
                 compose_review({**base, name: text}, [], [])
         fenced = compose_review(
@@ -316,7 +316,7 @@ class ReviewCompositionTests(unittest.TestCase):
             inputs = load_threads([finding(title=f"Pasted{separator}title")])
             with (
                 self.subTest(separator=separator),
-                self.assertRaisesRegex(AgentSquadError, "## Findings entry"),
+                self.assertRaisesRegex(MagiSquadError, "## Findings entry"),
             ):
                 compose_review(base, inputs, ["REV-1"])
 
@@ -326,7 +326,7 @@ class ReplyOptionTests(unittest.TestCase):
         """Usage errors exit 2 before execute reads configuration or forge."""
         stderr = io.StringIO()
         with (
-            patch("agent_squad.cli.execute") as execute,
+            patch("magi_squad.cli.execute") as execute,
             contextlib.redirect_stderr(stderr),
             self.assertRaises(SystemExit) as raised,
         ):
@@ -398,7 +398,7 @@ class ReplyOptionTests(unittest.TestCase):
             with self.subTest(options=options, role=role):
                 self.assertIn(error, self.refuse(*options, role=role))
         with (
-            patch("agent_squad.cli.execute", return_value={}) as execute,
+            patch("magi_squad.cli.execute", return_value={}) as execute,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(main([
@@ -420,7 +420,7 @@ class ReplyOptionTests(unittest.TestCase):
         ):
             with (
                 self.subTest(options=options),
-                patch("agent_squad.cli.execute", return_value={}) as execute,
+                patch("magi_squad.cli.execute", return_value={}) as execute,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(main([
@@ -438,7 +438,7 @@ class PartialOptionTests(unittest.TestCase):
                   "--report", "unused.md"]
         stderr = io.StringIO()
         with (
-            patch("agent_squad.cli.execute") as execute,
+            patch("magi_squad.cli.execute") as execute,
             contextlib.redirect_stderr(stderr),
             self.assertRaises(SystemExit) as raised,
         ):
@@ -450,7 +450,7 @@ class PartialOptionTests(unittest.TestCase):
                         ("--partial", "--task", "task.md")):
             with (
                 self.subTest(options=options),
-                patch("agent_squad.cli.execute", return_value={}) as execute,
+                patch("magi_squad.cli.execute", return_value={}) as execute,
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(main([*create, *options]), 0)
@@ -462,7 +462,7 @@ class PartialOptionTests(unittest.TestCase):
     ) -> None:
         # No repository or forge: the refusal precedes every call.
         with self.assertRaisesRegex(
-            AgentSquadError, "--partial requires --task"
+            MagiSquadError, "--partial requires --task"
         ):
             create_pr(None, None, 1, None, "", None, partial=True)
 
@@ -522,7 +522,7 @@ class IssueCommentTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 forge = StubIssueForge()
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     comment_issue(forge, 5, body)
                 self.assertEqual(forge.calls, [])
 
@@ -536,13 +536,13 @@ class IssueCommentTests(unittest.TestCase):
         ):
             with self.subTest(record=record):
                 forge = StubIssueForge(**record)
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     comment_issue(forge, 5, "Root cause.")
                 self.assertEqual(forge.calls, [("issue", 5)])
 
     def test_the_grammar_admits_no_reviewer_note(self) -> None:
         forge = StubIssueForge(role="reviewer")
-        with self.assertRaises(AgentSquadError):
+        with self.assertRaises(MagiSquadError):
             comment_issue(forge, 5, "Root cause.")
         self.assertEqual(forge.calls, [])
 
@@ -611,14 +611,14 @@ class IssueLabelTests(unittest.TestCase):
         ):
             with self.subTest(add=add, remove=remove):
                 forge = StubLabelForge([])
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     label_issue(forge, 5, add, remove)
                 self.assertEqual(forge.calls, [])
 
     def test_issue_and_label_checks_precede_the_write(self) -> None:
         forge = StubLabelForge([], is_pull_request=True)
         with self.assertRaisesRegex(
-            AgentSquadError, "requires an issue, not pull request #5"
+            MagiSquadError, "requires an issue, not pull request #5"
         ):
             label_issue(forge, 5, ["area"], [])
         self.assertEqual(forge.calls, [("issue", 5)])
@@ -629,7 +629,7 @@ class IssueLabelTests(unittest.TestCase):
             with self.subTest(missing=missing):
                 forge = StubLabelForge([])
                 with self.assertRaisesRegex(
-                    AgentSquadError,
+                    MagiSquadError,
                     f"^repository has no label named {missing}; issue label"
                     " never creates one$",
                 ):
@@ -680,7 +680,7 @@ class IssueLabelTests(unittest.TestCase):
         forge = SideEffects(["ready-for-agent"])
         forge.repository_labels += ("stale",)
         with self.assertRaisesRegex(
-            AgentSquadError,
+            MagiSquadError,
             "^issue #5 read back after the label change: ready-for-agent is"
             " not on the issue; stale is still on the issue$",
         ):
@@ -691,7 +691,7 @@ class IssueLabelTests(unittest.TestCase):
     def test_a_read_back_without_the_change_names_each_label(self) -> None:
         forge = StubLabelForge(["ready-for-agent"], applied=False)
         with self.assertRaisesRegex(
-            AgentSquadError,
+            MagiSquadError,
             "^issue #5 read back after the label change: area is not on"
             " the issue; ready-for-agent is still on the issue$",
         ):
@@ -712,7 +712,7 @@ class IssueCommentOptionTests(unittest.TestCase):
             stderr = io.StringIO()
             with (
                 self.subTest(options=options),
-                patch("agent_squad.cli.execute") as execute,
+                patch("magi_squad.cli.execute") as execute,
                 contextlib.redirect_stderr(stderr),
                 self.assertRaises(SystemExit) as raised,
             ):
@@ -721,7 +721,7 @@ class IssueCommentOptionTests(unittest.TestCase):
             execute.assert_not_called()
             self.assertIn(error, stderr.getvalue())
         with (
-            patch("agent_squad.cli.execute", return_value={}) as execute,
+            patch("magi_squad.cli.execute", return_value={}) as execute,
             contextlib.redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(
@@ -829,11 +829,11 @@ class IssueCreateTests(unittest.TestCase):
         ):
             with self.subTest(title=title, body=body):
                 forge = StubCreateForge()
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     create_issue(forge, title, body, from_issue=5)
                 self.assertEqual(forge.calls, [])
         reviewer = StubCreateForge(role="reviewer")
-        with self.assertRaises(AgentSquadError):
+        with self.assertRaises(MagiSquadError):
             create_issue(reviewer, "Retry cleanup", "Work.")
         self.assertEqual(reviewer.calls, [])
 
@@ -856,7 +856,7 @@ class IssueCreateTests(unittest.TestCase):
              {}, "open issue #8 has the same title", self.READS),
         ):
             with self.subTest(message=message):
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     create_issue(forge, "Retry cleanup", "Work.", **origin)
                 self.assertEqual(forge.calls, calls)
         # Only an exact match after trimming counts as the same title.
@@ -921,7 +921,7 @@ class IssueCreateOptionTests(unittest.TestCase):
             stderr = io.StringIO()
             with (
                 self.subTest(options=options),
-                patch("agent_squad.cli.execute") as execute,
+                patch("magi_squad.cli.execute") as execute,
                 contextlib.redirect_stderr(stderr),
                 self.assertRaises(SystemExit) as raised,
             ):
@@ -931,7 +931,7 @@ class IssueCreateOptionTests(unittest.TestCase):
             self.assertIn(error, stderr.getvalue())
         stdout = io.StringIO()
         with (
-            patch("agent_squad.cli.execute", return_value={
+            patch("magi_squad.cli.execute", return_value={
                 "issue": 12, "title": "T", "labels": ["needs-triage"],
             }) as execute,
             contextlib.redirect_stdout(stdout),
@@ -999,7 +999,7 @@ class IssueListTests(unittest.TestCase):
             forge = StubListForge([listed(1)], *(
                 () if milestones is None else (milestones,)))
             with self.subTest(milestone=milestone, labels=labels):
-                with self.assertRaisesRegex(AgentSquadError, error):
+                with self.assertRaisesRegex(MagiSquadError, error):
                     list_issues(forge, milestone, labels, "open")
                 self.assertNotIn("issues", [c[0] for c in forge.calls])
 
@@ -1046,7 +1046,7 @@ class IssueListOptionTests(unittest.TestCase):
             stderr = io.StringIO()
             with (
                 self.subTest(options=options),
-                patch("agent_squad.cli.execute") as execute,
+                patch("magi_squad.cli.execute") as execute,
                 contextlib.redirect_stderr(stderr),
                 self.assertRaises(SystemExit) as raised,
             ):
@@ -1058,7 +1058,7 @@ class IssueListOptionTests(unittest.TestCase):
                            ([{}, {}], "2 issues")):
             stdout = io.StringIO()
             with (
-                patch("agent_squad.cli.execute", return_value={
+                patch("magi_squad.cli.execute", return_value={
                     "milestone": None, "labels": [], "state": "open",
                     "issues": rows,
                 }) as execute,
@@ -1070,7 +1070,7 @@ class IssueListOptionTests(unittest.TestCase):
         args = execute.call_args.args[0]
         self.assertEqual((args.role, args.milestone, args.label, args.state),
                          (None, None, [], "open"))
-        with patch("agent_squad.cli.execute", return_value={}) as execute, \
+        with patch("magi_squad.cli.execute", return_value={}) as execute, \
                 contextlib.redirect_stdout(io.StringIO()):
             main(["issue", "list", "--as", "reviewer", "--milestone", "v1",
                   "--label", "a", "--label", "b", "--state", "all",

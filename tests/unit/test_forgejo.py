@@ -23,13 +23,13 @@ add_src_to_path()
 from tests.fixtures.fake_forgejo import (  # noqa: E402
     Handler, recorded_hunks, recording,
 )
-from agent_squad.initialization import (  # noqa: E402
+from magi_squad.initialization import (  # noqa: E402
     Configuration,
     ConfigurationError,
     Repository,
     Worktree,
 )
-from agent_squad.forgejo import (  # noqa: E402
+from magi_squad.forgejo import (  # noqa: E402
     TEXT_MEDIA_TYPE,
     Forgejo,
     hunk_anchor,
@@ -39,7 +39,7 @@ from agent_squad.forgejo import (  # noqa: E402
     parse_review,
     read_token,
 )
-from agent_squad.forge import (  # noqa: E402
+from magi_squad.forge import (  # noqa: E402
     ForgeError, ForgeUnavailable, MergeRefused,
 )
 
@@ -140,7 +140,7 @@ class TokenFileTests(unittest.TestCase):
             forgejo_config(),
         )
         trees = patch(
-            "agent_squad.forgejo.list_worktrees",
+            "magi_squad.forgejo.list_worktrees",
             return_value=(Worktree(self.worktree, "a" * 40, "main"),),
         )
         self.trees = trees.start()
@@ -296,7 +296,7 @@ class TransportTests(unittest.TestCase):
             timeout=0.25,
         )
         token = patch(
-            "agent_squad.forgejo.read_token", return_value="synthetic-secret"
+            "magi_squad.forgejo.read_token", return_value="synthetic-secret"
         )
         self.read_token = token.start()
         self.addCleanup(token.stop)
@@ -1092,8 +1092,8 @@ class MutationContractTests(unittest.TestCase):
                     forge.labels()
 
     def test_single_line_and_range_payload_and_duplicate_starts(self):
-        from agent_squad.forge import Anchor
-        from agent_squad.forgejo import anchor_payload
+        from magi_squad.forge import Anchor
+        from magi_squad.forgejo import anchor_payload
 
         self.assertEqual(anchor_payload(Anchor("a.py", 4)), {
             "path": "a.py", "new_position": 4, "extra_lines_count": 0,
@@ -1109,7 +1109,7 @@ class MutationContractTests(unittest.TestCase):
     def test_review_readback_requires_state_author_head_body_and_identity(
         self,
     ) -> None:
-        from agent_squad.forge import ReviewPublication, ReviewState
+        from magi_squad.forge import ReviewPublication, ReviewState
 
         wire = recording("022-e2-body-first.json")
         publication = ReviewPublication(
@@ -1137,7 +1137,7 @@ class MutationContractTests(unittest.TestCase):
     def test_no_draft_is_submitted_before_a_review(self):
         # #187: prepare_review refuses a pending draft, so the verdict rules
         # count none as submitted, whoever owns it.
-        from agent_squad.forge import Evidence, Review, ReviewState
+        from magi_squad.forge import Evidence, Review, ReviewState
 
         forge = self.forge()
         forge.reviews = Mock()
@@ -1153,8 +1153,8 @@ class MutationContractTests(unittest.TestCase):
         forge.reviews.assert_not_called()
 
     def test_pending_gate_and_named_discard_recheck(self):
-        from agent_squad.forge import Evidence, Review, ReviewState
-        from agent_squad.initialization import GateError
+        from magi_squad.forge import Evidence, Review, ReviewState
+        from magi_squad.initialization import GateError
 
         forge = self.forge()
         pending = Review(Evidence(20, "REVIEWER", "time", "draft"),
@@ -1453,7 +1453,7 @@ class IssueListingTests(unittest.TestCase):
     """The Forgejo reads behind ``issue list`` (#164)."""
 
     def setUp(self):
-        from agent_squad.forge import IssueQuery, Milestone
+        from magi_squad.forge import IssueQuery, Milestone
 
         self.forge = object.__new__(Forgejo)
         self.forge.account = "reviewer"
@@ -1466,7 +1466,7 @@ class IssueListingTests(unittest.TestCase):
         return [c.args[0] for c in self.forge.api.call_args_list]
 
     def test_milestones_read_until_an_empty_page(self):
-        from agent_squad.forge import Milestone
+        from magi_squad.forge import Milestone
 
         # max_response_items below 50 makes every page short.
         self.forge.api.side_effect = [
@@ -1639,7 +1639,7 @@ class IssueListingTests(unittest.TestCase):
                     self.forge.issues(self.query("closed", None, ()))
 
     def test_issue_milestone_is_read_and_checked(self):
-        from agent_squad.forgejo import parse_issue
+        from magi_squad.forgejo import parse_issue
 
         self.assertEqual(parse_issue(forgejo_issue(1))["milestone"], "v1")
         self.assertIsNone(
@@ -1740,7 +1740,7 @@ class PagedReadTests(unittest.TestCase):
         self.assertEqual(len(self.paths()), 2)
 
     def test_a_refused_later_status_page_is_still_unavailable(self):
-        from agent_squad.forge import ChecksUnavailable
+        from magi_squad.forge import ChecksUnavailable
 
         self.forge.api.side_effect = [
             {"statuses": [status_row("a")]}, ForgeError("refused", 403),

@@ -94,7 +94,7 @@ and response body. `git-operations.json` records the actual Git commands and
 results; `seed-diff.txt` preserves the separated hunks. Browser HTTP bodies and
 cookies are not captured; browser observations and the server's corresponding
 HTTP status lines are documented separately in the evidence record.
-No experiment imports or invokes Agent Squad product code, `fj`, or a real
+No experiment imports or invokes Magi Squad product code, `fj`, or a real
 model. This script performs real writes and merges only when explicitly run.
 
 The scrubber removes token/email values, normalizes HTTP, HTTPS, SSH, and Git

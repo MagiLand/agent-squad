@@ -82,7 +82,7 @@ from .forge import (
     visible,
 )
 from .initialization import (
-    AgentSquadError,
+    MagiSquadError,
     GateError,
     Repository,
     RetainedError,
@@ -93,7 +93,7 @@ from .initialization import (
 from .validation import JsonValidator
 from .herdr import HerdrClient, HerdrError, reviewer_name
 
-V = JsonValidator(AgentSquadError)
+V = JsonValidator(MagiSquadError)
 T = TypeVar("T")
 # The one label of an issue the Implementer files (#112); not configurable.
 TRIAGE_LABEL = "needs-triage"
@@ -166,7 +166,7 @@ def state_for(
     for review in snapshot.reviews:
         try:
             header = parse_line(first_line(review.evidence.body))
-        except AgentSquadError:
+        except MagiSquadError:
             continue
         if (
             header is None
@@ -589,7 +589,7 @@ def confirm_reruns(
     ``passed``. Returns each unit's attempt as last read.
     """
     deadline = time.monotonic() + RERUN_CONFIRM_LIMIT
-    not_visible = AgentSquadError(
+    not_visible = MagiSquadError(
         f"the forge accepted the reruns of {forge.rerun_unit_name} "
         + ", ".join(str(unit.id) for unit in sent)
         + f", but they are not visible yet after"
@@ -742,9 +742,9 @@ def list_issues(
     if milestone is not None:
         found = [m for m in forge.milestones() if m.title == milestone]
         if not found:
-            raise AgentSquadError(f"no milestone has the title {milestone}")
+            raise MagiSquadError(f"no milestone has the title {milestone}")
         if len(found) > 1:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"{len(found)} milestones have the title {milestone};"
                 " issue list cannot tell them apart"
             )
@@ -753,7 +753,7 @@ def list_issues(
         existing = set(forge.labels())
         for name in names:
             if name not in existing:
-                raise AgentSquadError(f"repository has no label named {name}")
+                raise MagiSquadError(f"repository has no label named {name}")
     query = IssueQuery(state, target, names)
     rows: dict[int, dict] = {}
     for row in forge.issues(query):
@@ -806,7 +806,7 @@ class OutputTarget:
         """Open and check the target before any request is sent."""
         parent, name = os.path.split(output)
         if name in ("", ".", ".."):
-            raise AgentSquadError("--output must name a file")
+            raise MagiSquadError("--output must name a file")
         scratch = repository.resolve_root(
             repository.configuration.scratch_root
         )
@@ -814,7 +814,7 @@ class OutputTarget:
             home = os.stat(scratch)
             directory = os.open(parent or ".", OUTPUT_DIRECTORY_FLAGS)
         except OSError as error:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"cannot place --output in scratch_root {scratch}:"
                 f" {error.strerror}"
             ) from None
@@ -834,7 +834,7 @@ class OutputTarget:
             while not os.path.samestat(current, self.home):
                 parent = os.stat(above, dir_fd=self.directory)
                 if os.path.samestat(parent, current):
-                    raise AgentSquadError(
+                    raise MagiSquadError(
                         f"--output must lie inside scratch_root"
                         f" {self.scratch}"
                     )
@@ -846,12 +846,12 @@ class OutputTarget:
             except FileNotFoundError:
                 return
         except OSError as error:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"cannot place --output in scratch_root {self.scratch}:"
                 f" {error.strerror}"
             ) from None
         if not stat.S_ISREG(entry.st_mode):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "--output names a symbolic link or another entry that is not"
                 " a regular file"
             )
@@ -867,7 +867,7 @@ class OutputTarget:
                 temporary, OUTPUT_FILE_FLAGS, 0o600, dir_fd=self.directory
             )
         except OSError as error:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"cannot write --output: {error.strerror}"
             ) from None
         try:
@@ -886,7 +886,7 @@ class OutputTarget:
             except OSError:
                 pass
             if isinstance(error, OSError):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"cannot write --output: {error.strerror}"
                 ) from None
             raise
@@ -908,7 +908,7 @@ def forge_get(
         answer = forge.raw_get(path)
         if not answer.printable:
             named = ", ".join(answer.content_types) or "none"
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"forge answered the content type {visible(named)}, which"
                 " is neither JSON nor text; read it with --output <file>"
             )
@@ -933,28 +933,28 @@ def label_issue(
     add_names = tuple(dict.fromkeys(add))
     remove_names = tuple(dict.fromkeys(remove))
     if not add_names and not remove_names:
-        raise AgentSquadError("issue label requires --add or --remove")
+        raise MagiSquadError("issue label requires --add or --remove")
     for name in add_names:
         if name in remove_names:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"issue label cannot both add and remove {name}"
             )
     for name in remove_names:
         if name.casefold() in PROTECTED_LABELS:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"issue label never removes {name}, which keeps an issue"
                 " from being a Task"
             )
     record = forge.issue(number)
     if record["is_pull_request"]:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"issue label requires an issue, not pull request #{number}"
         )
     # Check before writing: a forge may drop or create an unknown label.
     existing = set(forge.labels())
     for name in (*add_names, *remove_names):
         if name not in existing:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"repository has no label named {name}; issue label never"
                 " creates one"
             )
@@ -972,7 +972,7 @@ def label_issue(
         missed += [f"{name} is still on the issue" for name in remove_names
                    if name in after]
         if missed:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"issue #{number} read back after the label change: "
                 + "; ".join(missed)
             )
@@ -990,10 +990,10 @@ def note_prose(body: str, command: str) -> str:
     """Return the stripped prose that follows a CLI-written NOTE line."""
     prose = body.strip()
     if not prose:
-        raise AgentSquadError(f"{command} body must not be empty")
+        raise MagiSquadError(f"{command} body must not be empty")
     # Emphasis does not hide a hand-written tagged line from this check.
     if first_line(prose).lstrip(" \t*_`").startswith(PREFIXES):
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"{command} body must start with prose; the CLI writes the"
             " NOTE line"
         )
@@ -1006,11 +1006,11 @@ def comment_issue(forge: Forge, number: int, body: str) -> dict:
     text = render_line("note", role=forge.role) + "\n\n" + prose
     record = forge.issue(number)
     if record["is_pull_request"]:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"issue comment requires an issue, not pull request #{number}"
         )
     if record["state"] != "open":
-        raise AgentSquadError(f"issue comment requires open issue #{number}")
+        raise MagiSquadError(f"issue comment requires open issue #{number}")
     return {"issue": number, **asdict(forge.comment(number, text))}
 
 
@@ -1020,7 +1020,7 @@ def read_origin(read: Callable[[int], T], option: str, number: int) -> T:
     except ForgeError as error:
         if error.status != 404:
             raise
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"{option} {number} does not exist in the configured repository"
         ) from None
 
@@ -1036,9 +1036,9 @@ def create_issue(
     """File follow-up work for triage under the CLI-written NOTE line."""
     title = title.strip()
     if not title:
-        raise AgentSquadError("issue create title must not be empty")
+        raise MagiSquadError("issue create title must not be empty")
     if len(title.splitlines()) > 1:
-        raise AgentSquadError("issue create title must be one line")
+        raise MagiSquadError("issue create title must be one line")
     prose = note_prose(body, "issue create")
     text = render_line("note", role=forge.role)
     origins = []
@@ -1046,7 +1046,7 @@ def create_issue(
         if read_origin(forge.issue, "--from-issue", from_issue)[
             "is_pull_request"
         ]:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"--from-issue {from_issue} is a pull request; use --from-pr"
             )
         origins.append(f"issue #{from_issue}")
@@ -1057,10 +1057,10 @@ def create_issue(
         text += "\n\nFollow-up from " + " and ".join(origins) + "."
     # Check before writing: a forge may drop or create an unknown label.
     if TRIAGE_LABEL not in forge.labels():
-        raise AgentSquadError(f"repository has no {TRIAGE_LABEL} label")
+        raise MagiSquadError(f"repository has no {TRIAGE_LABEL} label")
     for number, existing in sorted(forge.open_issues().items()):
         if existing.strip() == title:
-            raise AgentSquadError(f"open issue #{number} has the same title")
+            raise MagiSquadError(f"open issue #{number} has the same title")
     created = forge.create_issue(title, text + "\n\n" + prose, TRIAGE_LABEL)
     if created["labels"] != [TRIAGE_LABEL]:
         # Never create a second issue to repair the first one.
@@ -1081,7 +1081,7 @@ def find_finding(state: dict, fid: str) -> dict:
     for finding in state["findings"]:
         if finding["finding"] == fid:
             return finding
-    raise AgentSquadError(f"unknown finding: {fid}")
+    raise MagiSquadError(f"unknown finding: {fid}")
 
 
 def create_pr(
@@ -1095,7 +1095,7 @@ def create_pr(
     rerun: str | None = None,
 ) -> dict:
     if partial and task is None:
-        raise AgentSquadError("--partial requires --task")
+        raise MagiSquadError("--partial requires --task")
     issue_record = forge.issue(issue)
     # Also with --task: the issue number is then typed by hand.
     require_open_issue(issue_record)
@@ -1129,7 +1129,7 @@ def create_pr(
     existing = forge.branch_prs(branch, complete=label is not None)
     if existing:
         if label is None:
-            raise AgentSquadError(PR_EXISTS)
+            raise MagiSquadError(PR_EXISTS)
         return repair_hold_label(
             repository, forge, issue, branch, existing, label)
     from .merging import implementation_identity, record_implementation
@@ -1155,13 +1155,13 @@ def create_pr(
     except ForgeError as error:
         if label is None or not recorded:
             raise
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"PR #{recorded[0]} created, but it could not be read back:"
             f" {error}; it may lack the hold label {label.name}, so the"
             f" forge's own merging may merge it; run {rerun} to add it"
         ) from None
     if label.name not in labels:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"PR #{created.number} created without the hold label"
             f" {label.name}, so the forge's own merging may merge it; run"
             f" {rerun} to add the label"
@@ -1181,7 +1181,7 @@ def find_hold_label(repository: Repository, forge: Forge) -> Label | None:
         return None
     label = forge.pr_label(name)
     if label is None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"pr_hold_label {name} is not a label the forge can put on this"
             " repository's pull requests; nothing was written"
         )
@@ -1201,7 +1201,7 @@ def repair_hold_label(
     from .merging import recorded_pr
 
     if len(existing) != 1:
-        raise AgentSquadError(PR_EXISTS)
+        raise MagiSquadError(PR_EXISTS)
     number = positive(existing[0].get("number"), "PR number")
     pr = forge.pr(number)
     if (
@@ -1210,16 +1210,16 @@ def repair_hold_label(
         or pr.evidence.author.casefold() != forge.account.casefold()
         or recorded_pr(repository, issue, branch) != number
     ):
-        raise AgentSquadError(PR_EXISTS)
+        raise MagiSquadError(PR_EXISTS)
     before = forge.pr_labels(number)
     if label.name in before:
-        raise AgentSquadError(PR_EXISTS)
+        raise MagiSquadError(PR_EXISTS)
     # Adding an exclusive label would remove the PR's other labels of its
     # scope, and the repair changes no other label (§11.4).
     displaced = [name for name in before if label.scope is not None
                  and label_scope(name) == label.scope]
     if displaced:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"PR #{number} lacks the hold label {label.name}, which is"
             f" exclusive in the scope {label.scope}; adding it would remove"
             f" {', '.join(displaced)}, so nothing was written and the forge's"
@@ -1227,7 +1227,7 @@ def repair_hold_label(
         )
     forge.add_pr_label(number, label)
     if label.name not in forge.pr_labels(number):
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"PR #{number} still lacks the hold label {label.name} after"
             " adding it, so the forge's own merging may merge it"
         )
@@ -1238,7 +1238,7 @@ def report_pr(forge: Forge, number: int, report: str) -> dict:
     validate_section(report, "Implementation report")
     pr = forge.pr(number)
     if pr.state != "open":
-        raise AgentSquadError("PR is not open")
+        raise MagiSquadError("PR is not open")
     refuse_partial_closing(pr.evidence.body, report, "Implementation report")
     return asdict(
         forge.update_body(
@@ -1294,9 +1294,9 @@ def load_threads(value: object) -> list[FindingInput]:
             V.require_string(item[key], f"thread.{key}")
         deferred = item.get("deferred", False)
         if not isinstance(deferred, bool):
-            raise AgentSquadError("thread.deferred must be a boolean")
+            raise MagiSquadError("thread.deferred must be a boolean")
         if deferred and item["severity"] == "blocking":
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "a deferred finding is optional: thread.deferred is true on"
                 " a blocking entry"
             )
@@ -1306,7 +1306,7 @@ def load_threads(value: object) -> list[FindingInput]:
         if re.sub(
             r"^[\s*_`]+", "", first_line(item["body"].strip())
         ).startswith(DEFERRED_LINE):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "thread body must not open with the line"
                 f' "{DEFERRED_LINE}"; set "deferred": true instead'
             )
@@ -1330,7 +1330,7 @@ def load_threads(value: object) -> list[FindingInput]:
                 )
                 is None
             ):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"thread body requires **{label}** with its paragraph"
                 )
         anchor = Anchor(
@@ -1375,10 +1375,10 @@ def compose_review(
         option = "--" + name.lower().replace(" ", "-")
         text = text.strip()
         if not text:
-            raise AgentSquadError(f"{option} file must not be empty")
+            raise MagiSquadError(f"{option} file must not be empty")
         # A heading or an open fence would hide the sections that follow.
         if [h[0] for h in headings(f"{text}\n\n## End\n")] != ["End"]:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"{option} file must hold section text without a level-2"
                 " heading or an unclosed code fence"
             )
@@ -1409,7 +1409,7 @@ def strictly_ancestor(root: Path, earlier: str, later: str) -> bool:
         root, "merge-base", "--is-ancestor", earlier, later, local=True
     ).returncode
     if code not in (0, 1):
-        raise AgentSquadError(f"git merge-base failed with exit {code}")
+        raise MagiSquadError(f"git merge-base failed with exit {code}")
     return code == 0
 
 
@@ -1453,7 +1453,7 @@ def review_outcome(
     def compute() -> dict[str, object]:
         state = basis["state"]
         if state is None:
-            raise AgentSquadError("no read after publishing succeeded")
+            raise MagiSquadError("no read after publishing succeeded")
         reviews = state["reviews"]
         at = next(
             (index for index, review in enumerate(reviews)
@@ -1462,7 +1462,7 @@ def review_outcome(
         )
         if at is None:
             # Status skips a review that is not a tagged review too.
-            raise AgentSquadError("the read does not list the review")
+            raise MagiSquadError("the read does not list the review")
         roots = {
             f["finding"]: f["anchor"] for f in state["findings"]
             if f["finding"] in ids and f["root"] is not None
@@ -1558,7 +1558,7 @@ DRAFTS_COUNTED = (
 
 def verdict_refusal(
     verdict: str, inputs: list[FindingInput], state: dict,
-) -> AgentSquadError | None:
+) -> MagiSquadError | None:
     """The error with which ``review post`` refuses a new review against
     ``state`` under the §7.3 verdict rules, or none when they hold."""
     if verdict == "approved" and (
@@ -1582,7 +1582,7 @@ def verdict_refusal(
             and newer(f["latest_verification"], latest)
             for f in state["findings"]
         ):
-            return AgentSquadError(
+            return MagiSquadError(
                 "changes_requested requires a blocking finding or NOT"
                 " FIXED during this pass"
             )
@@ -1662,7 +1662,7 @@ def post_review(
     for item in inputs:
         key = (item.anchor.path, item.anchor.line)
         if key in seen:
-            raise AgentSquadError("duplicate finding anchor")
+            raise MagiSquadError("duplicate finding anchor")
         seen.add(key)
     forge.validate_anchors(tuple(item.anchor for item in inputs))
     compose_review(
@@ -1671,11 +1671,11 @@ def post_review(
     snapshot = forge.snapshot(number)
     state = state_for(repository, snapshot)
     if snapshot.pr.head != head:
-        raise AgentSquadError("review head is not the current PR head")
+        raise MagiSquadError("review head is not the current PR head")
     if not is_ancestor(repository.root, base, head) or not is_ancestor(
         repository.root, base, state["target"]["base_tip"]
     ):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "review base must be an ancestor of head and the base branch"
         )
     existing = None
@@ -1684,7 +1684,7 @@ def post_review(
             (r for r in state["reviews"] if r["id"] == resume), None
         )
         if existing is None or first_line(existing["body"]) != header:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "--resume must identify a tagged Reviewer review with the same"
                 " header"
             )
@@ -1693,7 +1693,7 @@ def post_review(
             f["severity"] != i.severity or f["title"] != i.title
             for f, i in zip(listed, inputs)
         ):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "--resume requires the same ordered Findings list"
             )
         ids = [f["finding"] for f in listed]
@@ -1842,23 +1842,23 @@ def compose_reply(
             if start.startswith(("VERIFIED", "NOT FIXED"))
             else "--disposition or --verification"
         )
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"reply body must start with prose; supply the tagged line with"
             f" {option}"
         )
     if start.startswith(("Not pursued:", "Deferred to #")):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "reply body must start with prose; supply the reason prefix with"
             " --not-pursued or --deferred-to <issue>"
         )
     if not_pursued:
         if not prose:
-            raise AgentSquadError("--not-pursued requires a reason in --body")
+            raise MagiSquadError("--not-pursued requires a reason in --body")
         prose = "Not pursued: " + prose
     elif deferred_to is not None:
         prose = f"Deferred to #{deferred_to}:" + (" " + prose if prose else "")
     if disposition == "evidence" and not prose:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "--disposition evidence requires a --body that says what was"
             " supplied and where"
         )
@@ -1903,27 +1903,27 @@ def reply_thread(
         raise GateError("finding has no root; use thread open first")
     if forge.role == "implementer" and finding["severity"] == "optional":
         if disposition is None:
-            raise AgentSquadError("optional thread requires --disposition")
+            raise MagiSquadError("optional thread requires --disposition")
         # A deferred finding is always tracked in an issue (#197).
         if (finding["deferred"] and disposition == "rejected"
                 and deferred_to is None):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"{fid} is a deferred finding: its rejection requires"
                 " --deferred-to <issue>, not --not-pursued"
             )
         if deferred_to is not None:
             record = forge.issue(deferred_to)
             if record["is_pull_request"] or record["state"] != "open":
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"--deferred-to {deferred_to} requires an open issue"
                 )
         elif disposition == "rejected" and not not_pursued:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "optional rejection requires --not-pursued with a reason or"
                 " --deferred-to <issue>"
             )
     elif not_pursued or deferred_to is not None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "--not-pursued and --deferred-to apply only to an optional thread"
         )
     if sha is not None:
@@ -1932,7 +1932,7 @@ def reply_thread(
         ).returncode or is_ancestor(
             repository.root, sha, finding["opening_head"]
         ):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "fixed SHA must name a local commit absent from the finding"
                 " opening head"
             )
@@ -1941,7 +1941,7 @@ def reply_thread(
             state["decisions"], state["reviews"], finding, decision
         )
         if problem:
-            raise AgentSquadError(f"--decision: {problem}")
+            raise MagiSquadError(f"--decision: {problem}")
     reply = forge.reply(number, finding["root"]["id"], body)
     events.outcome(lambda: {
         "disposition": disposition,
@@ -1964,9 +1964,9 @@ def open_thread(
     state = state_for(repository, forge.snapshot(number))
     finding = find_finding(state, fid)
     if finding["root"] is not None:
-        raise AgentSquadError("finding already has a root")
+        raise MagiSquadError("finding already has a root")
     if not finding["unanchored_body"]:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "review has no Unanchored findings text to recover"
         )
     validate_anchor(
@@ -1993,7 +1993,7 @@ def resolve_thread(
     if finding["severity"] == "blocking" and not finding["settled"]:
         raise GateError("blocking finding is not settled")
     if finding["node_id"] is None:
-        raise AgentSquadError("finding has no forge thread node ID")
+        raise MagiSquadError("finding has no forge thread node ID")
     return forge.resolve(finding["node_id"])
 
 
@@ -2058,50 +2058,50 @@ def post_decision(
     header = render_line("decision", finding=finding, budget=budget)
     body = body.strip()
     if opens_with(body, "Standing merge instruction"):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "decision body must not open with a standing merge sentence; use"
             " --merge-instruction record or withdraw"
         )
     if opens_with(body, DECISION_RECORD):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "decision body must not open with a Decision record line; use"
             " --kind and --recommendation"
         )
     if merge_instruction is not None:
         if kind is not None or recommendation is not None:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "--kind and --recommendation do not apply to a standing"
                 " merge instruction or withdrawal"
             )
         sentence = {"record": MERGE_INSTRUCTION, "withdraw": MERGE_WITHDRAWAL}
         body = sentence[merge_instruction] + ("\n\n" + body if body else "")
     elif finding == "none" and kind is None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "a general decision requires --kind "
             + "|".join(GENERAL_KINDS)
         )
     elif recommendation is None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "decision post requires --recommendation "
             + "|".join(RECOMMENDATIONS)
         )
     if not body or parse_line(first_line(body)) is not None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "decision body must contain decision prose without a protocol"
             " header"
         )
     if task is not None:
         task = validate_section(task, "Task")
         if finding != "none":
-            raise AgentSquadError("Task amendment requires --finding none")
+            raise MagiSquadError("Task amendment requires --finding none")
     if section(body, "Task") is not None:
-        raise AgentSquadError("supply a Task amendment through --task")
+        raise MagiSquadError("supply a Task amendment through --task")
     validate_merge_directive(body, finding, budget, task)
     if merge_instruction is None:
         kind = kind or "finding"
         problem = record_conflict(kind, finding, budget, task)
         if problem:
-            raise AgentSquadError(problem)
+            raise MagiSquadError(problem)
         body = render_record(kind, recommendation) + "\n\n" + body
     snapshot = forge.snapshot(number)
     if task is not None:
@@ -2154,7 +2154,7 @@ def post_decision(
             forge.update_body(
                 number, replace_section(pr.evidence.body, "Task", task + "\n")
             )
-        except AgentSquadError as error:
+        except MagiSquadError as error:
             raise RetainedError(
                 f'decision {decision["id"]} is published; Task mirror failed:'
                 f" {error}; rerun with the same --task"
@@ -2171,7 +2171,7 @@ def post_stop(
 ) -> dict:
     header = render_line("stop", head=head, reason=reason)
     if not body.strip() or parse_line(first_line(body)) is not None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "stop body must summarize the remaining problems without a"
             " protocol header"
         )

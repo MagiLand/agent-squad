@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.forge_support import ForgeFixture
-from agent_squad.initialization import load_initialized_repository
+from magi_squad.initialization import load_initialized_repository
 
 
 class InitDoctorTests(unittest.TestCase):
@@ -155,7 +155,7 @@ class InitDoctorTests(unittest.TestCase):
                 ("pr", "reviews", "--pr", "1"),
             ]:
                 result = f.cli(*args, expected=1)
-                self.assertIn("agent-squad init", result["error"])
+                self.assertIn("magi-squad init", result["error"])
             f.initialize()
             path = f.repo / ".agent-squad/config.json"
             path.write_text('{"schema_version": 1}')
@@ -241,7 +241,7 @@ class InitDoctorTests(unittest.TestCase):
 class IdentityConfigurationTests(unittest.TestCase):
     REMOVED = (
         "single-identity mode was removed in v0.7.0; move config.json aside"
-        " and rerun agent-squad init with two accounts"
+        " and rerun magi-squad init with two accounts"
     )
 
     def test_init_rejects_removed_options_and_equal_accounts(self) -> None:
@@ -290,7 +290,7 @@ class IdentityConfigurationTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
 
     def test_single_configuration_is_refused_by_every_command(self) -> None:
-        from agent_squad.cli import parser
+        from magi_squad.cli import parser
 
         def leaves(current, prefix=()):
             children = [a for a in current._actions

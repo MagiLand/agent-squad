@@ -10,10 +10,10 @@ from unittest.mock import patch
 from tests.forge_support import (
     ForgeFixture, ForgejoFixture, REPORT, SUMMARY, TASK, finding, is_write,
 )
-from agent_squad.forge import ForgeError
-from agent_squad.github import GitHub, parse_pullrequest, parse_review
-from agent_squad.initialization import load_initialized_repository
-from agent_squad.conventions import MERGE_INSTRUCTION, MERGE_WITHDRAWAL
+from magi_squad.forge import ForgeError
+from magi_squad.github import GitHub, parse_pullrequest, parse_review
+from magi_squad.initialization import load_initialized_repository
+from magi_squad.conventions import MERGE_INSTRUCTION, MERGE_WITHDRAWAL
 
 
 class ForgeCommandTests(unittest.TestCase):
@@ -182,7 +182,7 @@ class ForgeCommandTests(unittest.TestCase):
         )
         self.assertEqual(view["state"], "open")
         self.assertEqual(view["labels"], ["ready-for-agent"])
-        human = f.run([sys.executable, "-m", "agent_squad", "issue", "view",
+        human = f.run([sys.executable, "-m", "magi_squad", "issue", "view",
                        "--issue", "2"], cwd=f.worktree)
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertEqual(
@@ -288,7 +288,7 @@ class ForgeCommandTests(unittest.TestCase):
             (view["state"], view["is_pull_request"], view["labels"]),
             ("open", False, ["needs-triage"]),
         )
-        human = f.run([sys.executable, "-m", "agent_squad", "issue",
+        human = f.run([sys.executable, "-m", "magi_squad", "issue",
                        "create", "--as", "implementer", "--title", "Other",
                        "--body", note], cwd=f.worktree)
         self.assertEqual(human.returncode, 0, human.stderr)
@@ -1469,7 +1469,7 @@ class PartialPrTests(unittest.TestCase):
         scratch.symlink_to(target, target_is_directory=True)
         command = ("--as", "implementer", "--pr", str(pr))
         result = f.run([
-            sys.executable, "-m", "agent_squad", "pr", "merge", *command,
+            sys.executable, "-m", "magi_squad", "pr", "merge", *command,
             "--json",
         ], cwd=f.repo)
         self.assertEqual(result.returncode, 3, result.stderr)
@@ -1735,8 +1735,8 @@ class ForgejoReadCommandTests(unittest.TestCase):
     def test_shared_scenario_matches_github_derived_state_and_resolution(
         self,
     ) -> None:
-        from agent_squad.conventions import derive
-        from agent_squad.forge import make_forge
+        from magi_squad.conventions import derive
+        from magi_squad.forge import make_forge
 
         other = ForgeFixture()
         self.addCleanup(other.close)
@@ -1755,7 +1755,7 @@ class ForgejoReadCommandTests(unittest.TestCase):
             second = make_forge(second_repo, "implementer").snapshot(1)
         # Neutral snapshots deliberately have different display labels and
         # transport-specific opaque node IDs. Compare the derived decisions.
-        from agent_squad.initialization import Worktree
+        from magi_squad.initialization import Worktree
 
         kwargs = dict(
             worktrees=(
@@ -1828,7 +1828,7 @@ class ForgejoReadCommandTests(unittest.TestCase):
             self.assertEqual(
                 [r["id"] for r in state["findings"][0]["replies"]], [104, 105]
             )
-        from agent_squad.forge import make_forge
+        from magi_squad.forge import make_forge
 
         forge = make_forge(load_initialized_repository(f.repo), "reviewer")
         self.assertTrue(any(r.state == "pending" for r in forge.reviews(1)))
@@ -1842,7 +1842,7 @@ class ForgejoReadCommandTests(unittest.TestCase):
     def test_fake_faults_for_recorded_mutation_responses_and_identity_gates(
         self,
     ) -> None:
-        from agent_squad.forge import make_forge
+        from magi_squad.forge import make_forge
         from tests.fixtures.fake_forgejo import recording
 
         f = self.f
@@ -1891,7 +1891,7 @@ class ForgejoReadCommandTests(unittest.TestCase):
     def test_read_token_failure_and_identity_failure_do_not_leak_tokens(
         self,
     ) -> None:
-        from agent_squad.forge import make_forge
+        from magi_squad.forge import make_forge
 
         f = self.f
         repo = load_initialized_repository(f.repo)
@@ -1921,7 +1921,7 @@ class ForgejoReadCommandTests(unittest.TestCase):
             dict(comment, id=300 + i) for i in reversed(range(51))
         ]
         f.save_model(model)
-        from agent_squad.forge import make_forge
+        from magi_squad.forge import make_forge
 
         forge = make_forge(load_initialized_repository(f.repo), "implementer")
         snapshot = forge.snapshot(1)
@@ -1954,7 +1954,7 @@ class ForgejoReadCommandTests(unittest.TestCase):
             socket.create_connection(address, timeout=0.2)
 
     def test_redirect_never_forwards_the_authorization_header(self) -> None:
-        from agent_squad.forge import make_forge
+        from magi_squad.forge import make_forge
         from tests.forge_support import ForgejoFixture
 
         target = ForgejoFixture()

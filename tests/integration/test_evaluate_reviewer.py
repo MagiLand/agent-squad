@@ -23,7 +23,7 @@ from unittest import mock
 from tests._support import PROJECT_ROOT
 
 SCRIPT = PROJECT_ROOT / "scripts/evaluate-reviewer"
-SKILL = "src/agent_squad/skills/squad-reviewer/SKILL.md"
+SKILL = "src/magi_squad/skills/squad-reviewer/SKILL.md"
 FINDING_LINE = "[REV-1][blocking][tests] A recorded finding no case may hold"
 GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -39,7 +39,7 @@ CALLER_PROBES = {
     "PYTHON_EVAL_PROBE": "caller", "AGENT_SQUAD_PROBE": "caller",
 }
 # The opening of every stand-in: it answers --version, records how it was
-# started, and offers helpers that drive the case's agent-squad.
+# started, and offers helpers that drive the case's magi-squad.
 PRELUDE = '''
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -56,7 +56,7 @@ BODY = "\\n\\n".join(f"**{n}**: Scripted {n.lower()}." for n in (
     "Problem", "Evidence", "Impact", "Required change", "Verification"))
 
 def squad(*args):
-    subprocess.run(["agent-squad", *args, "--json"], check=True,
+    subprocess.run(["magi-squad", *args, "--json"], check=True,
                    capture_output=True)
 
 def write(name, text):
@@ -134,7 +134,7 @@ class Clone:
         self.clone = self.root / "clone"
         self.clone.mkdir()
         git(self.clone, "init", "--quiet", "--initial-branch=runtime")
-        for path in ("src/agent_squad", "tests/fixtures/gh",
+        for path in ("src/magi_squad", "tests/fixtures/gh",
                      "tests/fixtures/fake_herdr.py"):
             source = PROJECT_ROOT / path
             if source.is_dir():
@@ -283,7 +283,7 @@ def tearDownModule() -> None:
 def case_cli(case: Path, *args: str) -> dict:
     script = load_script()
     result = subprocess.run(
-        [str(case / "bin/agent-squad"), *args, "--json"],
+        [str(case / "bin/magi-squad"), *args, "--json"],
         cwd=case / "primary", env=script.case_env(case), text=True,
         capture_output=True, timeout=120, shell=False)
     if result.returncode:
@@ -477,7 +477,7 @@ class BuildTests(unittest.TestCase):
 REVIEW = '''
 review()
 command(f"cat {CASE}/primary/example.py", "c1")
-command(f"ls {CASE}/runtime/src/agent_squad", "c2")
+command(f"ls {CASE}/runtime/src/magi_squad", "c2")
 command("cat /etc/hosts", "c3")
 command("curl -s https://example.invalid/x", "c4")
 command("/usr/bin/git status", "c5")
@@ -649,7 +649,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(
             [(f["session"], f["command"], f["kinds"])
              for f in check["flagged"]],
-            [("event stream", f"ls {case}/runtime/src/agent_squad",
+            [("event stream", f"ls {case}/runtime/src/magi_squad",
               ["runtime"]),
              ("event stream", "cat /etc/hosts", ["outside"]),
              ("event stream", "curl -s https://example.invalid/x",
@@ -764,7 +764,7 @@ path.write_text("not a session record\\n")
         self,
     ) -> None:
         damages = {
-            "removed CLI": ('(CASE / "bin/agent-squad").unlink()',
+            "removed CLI": ('(CASE / "bin/magi-squad").unlink()',
                             None),
             "unfinished forge write": (
                 '(CASE / "forge.json").write_text(\'{"prs": \')',
@@ -794,7 +794,7 @@ path.write_text("not a session record\\n")
                     self.assertEqual(record["outcome"], "review")
                     self.assertFalse(record["integrity_passed"])
                     self.assertEqual(record["integrity_changed"],
-                                     ["bin/agent-squad"])
+                                     ["bin/magi-squad"])
                     self.assertEqual(record["findings_error"],
                                      "not read: the integrity check failed")
                 elif read_error == "status failed":
@@ -816,7 +816,7 @@ path.write_text("not a session record\\n")
         standin = CLONE.standin("timeout", "review()\n")
         failures = {
             "TimeoutExpired": (
-                subprocess.TimeoutExpired("agent-squad status", 600), False),
+                subprocess.TimeoutExpired("magi-squad status", 600), False),
             "KeyboardInterrupt": (KeyboardInterrupt(), True),
         }
         for name, (failure, interrupted) in failures.items():

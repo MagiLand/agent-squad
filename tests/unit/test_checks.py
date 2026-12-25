@@ -11,21 +11,21 @@ from tests.unit.test_conventions import H, config
 
 add_src_to_path()
 
-from agent_squad.commands import (  # noqa: E402
+from magi_squad.commands import (  # noqa: E402
     CHECK_POLL_INTERVAL, FAILED_LOG_LINES, LOG_REASON_LENGTH, ci_record,
     log_excerpt, log_reason, pr_checks, summarize_checks,
 )
-from agent_squad.forge import (  # noqa: E402
+from magi_squad.forge import (  # noqa: E402
     Check, ChecksUnavailable, CommitChecks, ForgeCall, ForgeError, NoJobLog,
     UnfinishedRun, unavailable, visible,
 )
-from agent_squad.forgejo import (  # noqa: E402
+from magi_squad.forgejo import (  # noqa: E402
     Forgejo, names_job, parse_status,
 )
-from agent_squad.github import (  # noqa: E402
+from magi_squad.github import (  # noqa: E402
     GitHub, check_run_result, parse_check_run, parse_commit_status,
 )
-from agent_squad.initialization import GateError, Repository  # noqa: E402
+from magi_squad.initialization import GateError, Repository  # noqa: E402
 from tests.unit.test_forgejo import forgejo_config  # noqa: E402
 
 OTHER = "c" * 40
@@ -260,7 +260,7 @@ class RefusalTests(unittest.TestCase):
         path = Path("/repo")
         github = Repository(path, path, path / ".git", config())
         forgejo = Repository(path, path, path / ".git", forgejo_config())
-        with patch("agent_squad.github.shutil.which", return_value="/gh"):
+        with patch("magi_squad.github.shutil.which", return_value="/gh"):
             return [GitHub(github, "reviewer"),
                     Forgejo(forgejo, "reviewer")]
 
@@ -350,7 +350,7 @@ class GraphQLCheckTests(unittest.TestCase):
 
     def setUp(self) -> None:
         path = Path("/repo")
-        with patch("agent_squad.github.shutil.which", return_value="/gh"):
+        with patch("magi_squad.github.shutil.which", return_value="/gh"):
             self.forge = GitHub(
                 Repository(path, path, path / ".git", config()), "reviewer"
             )
@@ -512,7 +512,7 @@ class RestCheckTests(unittest.TestCase):
 
     def setUp(self) -> None:
         path = Path("/repo")
-        with patch("agent_squad.github.shutil.which", return_value="/gh"):
+        with patch("magi_squad.github.shutil.which", return_value="/gh"):
             self.forge = GitHub(
                 Repository(path, path, path / ".git", config()), "reviewer"
             )
@@ -633,7 +633,7 @@ class StubForge:
 class WaitTests(unittest.TestCase):
     def run_wait(self, forge: StubForge, wait: int | None) -> tuple:
         clock = FakeClock()
-        with patch("agent_squad.commands.time", clock):
+        with patch("magi_squad.commands.time", clock):
             return pr_checks(forge, 1, wait), clock.sleeps
 
     def test_without_wait_reads_once(self) -> None:
@@ -740,7 +740,7 @@ class MergedForge(StubForge):
 class MergeCommitTests(unittest.TestCase):
     def run_wait(self, forge: MergedForge, wait: int | None) -> tuple:
         clock = FakeClock()
-        with patch("agent_squad.commands.time", clock):
+        with patch("magi_squad.commands.time", clock):
             return pr_checks(forge, 1, wait, merge_commit=True), clock.sleeps
 
     def test_without_wait_reads_the_merge_commit_once(self) -> None:

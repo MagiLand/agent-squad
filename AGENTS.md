@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-The implementation baseline is `docs/agent-squad-spec.md`. Files under the ignored `.local/` are not project inputs.
+The implementation baseline is `docs/magi-squad-spec.md`. Files under the ignored `.local/` are not project inputs.
 
 `make lint` (fast) and `make test` check the mechanical rules: subprocess calls, public annotations, runtime dependencies, test layout and naming, ignored local state, the CI group of every test module, PEP 8, and commit subjects (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`). A failing check names the rule.
 
@@ -24,7 +24,7 @@ Judgment that the checks cannot make:
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues for `MagiLand/agent-squad`. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues for `MagiLand/magi-squad`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

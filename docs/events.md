@@ -1,10 +1,10 @@
 # Event Store
 
-Every run of the `agent-squad` command appends one event to a file in the
+Every run of the `magi-squad` command appends one event to a file in the
 user's state directory. The events let agents measure how the tool is used
 across every repository it runs in: how often commands fail or are refused,
 how long they take, and how often a loop stops or a merge leaves cleanup
-incomplete. `agent-squad events report` reads the files and prints
+incomplete. `magi-squad events report` reads the files and prints
 review-loop figures from them ([Report](#report)). Humans read what those
 agents write, and the report, not the files.
 
@@ -23,20 +23,20 @@ repository, and no pattern of its configuration. No content of a client
 repository leaves that repository through this file.
 
 This is schema version 6. Version 1, introduced by
-[#148](https://github.com/MagiLand/agent-squad/issues/148), recorded CLI runs
+[#148](https://github.com/MagiLand/magi-squad/issues/148), recorded CLI runs
 only; version 2 adds `outcome`
-([#184](https://github.com/MagiLand/agent-squad/issues/184)); version 3 adds
+([#184](https://github.com/MagiLand/magi-squad/issues/184)); version 3 adds
 `closing_pass` and `deferred` to the outcome of `review post`, and the kind
 `closing-pass` to the outcome of `decision post`
-([#197](https://github.com/MagiLand/agent-squad/issues/197)); version 4 adds
+([#197](https://github.com/MagiLand/magi-squad/issues/197)); version 4 adds
 `merge_hold`, `hold_item`, `paths_fixed`, `paths_instructions`, `paths_ci`,
 and `paths_configured` to the outcome of `review post`
-([#200](https://github.com/MagiLand/agent-squad/issues/200)); version 5 adds
+([#200](https://github.com/MagiLand/magi-squad/issues/200)); version 5 adds
 `findings_unchanged_since_first_pass` to the outcome of `review post`
-([#228](https://github.com/MagiLand/agent-squad/issues/228)); version 6 adds
+([#228](https://github.com/MagiLand/magi-squad/issues/228)); version 6 adds
 the words `evidence` and `decided` to `disposition`, and `evidence-accepted`
 and `decision-applied` to `verification`, in the outcome of `thread reply`
-([#225](https://github.com/MagiLand/agent-squad/issues/225)). An outcome
+([#225](https://github.com/MagiLand/magi-squad/issues/225)). An outcome
 describes a write but is not the record of it: reviews, decisions, and stops
 stay on the forge, which remains their record.
 
@@ -95,7 +95,7 @@ Each event has exactly these keys, in this order:
 | `outcome` | an object describing what the run's write did ([Outcomes](#outcomes)); `null` for every other run |
 
 The command names are those of the specification's
-[command table](agent-squad-spec.md#102-command-table).
+[command table](magi-squad-spec.md#102-command-table).
 
 ### Project identifier
 
@@ -107,7 +107,7 @@ GitHub), `forge.owner`, and `forge.repo`, exactly as written in
 with different letter case yields two identifiers. For example:
 
 ```bash
-printf 'github\n\nMagiLand\nagent-squad' | shasum -a 256 | cut -c1-16
+printf 'github\n\nMagiLand\nmagi-squad' | shasum -a 256 | cut -c1-16
 # bd476f319d518727
 ```
 
@@ -545,19 +545,19 @@ attach a pass to its Reviewer launch ([Report](#report)).
   Pass duration and loop time follow from the `time` of the `reviewer
   launch`, `review post`, and `handoff` events of the same PR.
 - **Reviewer rules.** To match a `reviewer_skill` value to a commit of this
-  repository, hash `src/agent_squad/skills/squad-reviewer/SKILL.md` at that
+  repository, hash `src/magi_squad/skills/squad-reviewer/SKILL.md` at that
   commit:
 
   ```bash
-  git show <commit>:src/agent_squad/skills/squad-reviewer/SKILL.md \
+  git show <commit>:src/magi_squad/skills/squad-reviewer/SKILL.md \
     | shasum -a 256 | cut -c1-16
   ```
 
 ## Report
 
-`agent-squad events report [--all-projects] [--since <date>] [--until <date>] [--json]`
+`magi-squad events report [--all-projects] [--since <date>] [--until <date>] [--json]`
 is the one command that reads the store
-([#198](https://github.com/MagiLand/agent-squad/issues/198)). It prints
+([#198](https://github.com/MagiLand/magi-squad/issues/198)). It prints
 review-loop figures: one row per recorded pull request and one set of totals.
 It takes no `--as`, `--pr`, or `--issue`. Neither skill runs it: the
 Developer does, or an agent the Developer asks. Its figures describe how the

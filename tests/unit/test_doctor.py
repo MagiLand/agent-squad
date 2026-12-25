@@ -13,12 +13,12 @@ from tests._support import PROJECT_ROOT, add_src_to_path
 
 add_src_to_path()
 
-from agent_squad.doctor import (  # noqa: E402
+from magi_squad.doctor import (  # noqa: E402
     check_code_review,
     writable_directory,
 )
-from agent_squad.herdr import HerdrClient, HerdrError  # noqa: E402
-from agent_squad.initialization import AgentSquadError  # noqa: E402
+from magi_squad.herdr import HerdrClient, HerdrError  # noqa: E402
+from magi_squad.initialization import MagiSquadError  # noqa: E402
 
 
 class DirectoryProbeTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class DirectoryProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
             root = parent / "new/nested"
-            with patch("agent_squad.doctor.tempfile.TemporaryFile",
+            with patch("magi_squad.doctor.tempfile.TemporaryFile",
                        side_effect=PermissionError("read-only")):
                 with self.assertRaises(PermissionError):
                     with writable_directory(root):
@@ -40,7 +40,7 @@ class DirectoryProbeTests(unittest.TestCase):
                 pass
             self.assertTrue(parent.is_dir())
             root = parent / "new"
-            with self.assertRaisesRegex(AgentSquadError, "retained"):
+            with self.assertRaisesRegex(MagiSquadError, "retained"):
                 with writable_directory(root):
                     (root / "keep").write_text("user data")
             self.assertEqual((root / "keep").read_text(), "user data")
@@ -81,7 +81,7 @@ class CodeReviewPrerequisiteTests(unittest.TestCase):
             for content in bad:
                 with self.subTest(content=content):
                     path.write_text(content)
-                    with self.assertRaises(AgentSquadError):
+                    with self.assertRaises(MagiSquadError):
                         check_code_review(home)
 
 

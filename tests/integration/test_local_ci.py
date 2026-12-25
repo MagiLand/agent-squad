@@ -29,10 +29,10 @@ from tests.integration.test_ci_checks import (
 
 add_src_to_path()
 
-from agent_squad import local_ci  # noqa: E402
-from agent_squad.forge import make_forge  # noqa: E402
-from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError, GateError, Worktree, load_initialized_repository,
+from magi_squad import local_ci  # noqa: E402
+from magi_squad.forge import make_forge  # noqa: E402
+from magi_squad.initialization import (  # noqa: E402
+    MagiSquadError, GateError, Worktree, load_initialized_repository,
 )
 
 SCRIPT = "scripts/Check"
@@ -119,7 +119,7 @@ class LocalCIContract:
                   'while [ -d "$OUT" ] && [ ! -e "$OUT/go" ]; do sleep 0.05;'
                   " done")
         process = subprocess.Popen(
-            [sys.executable, "-m", "agent_squad", "pr", "local-ci", "--as",
+            [sys.executable, "-m", "magi_squad", "pr", "local-ci", "--as",
              "implementer", "--pr", "1", "--json"],
             cwd=self.f.worktree, env=self.f.env, text=True, shell=False,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -513,9 +513,9 @@ class LocalCIContract:
         # REV-1 and REV-13 of PR #239: making and removing the checkout.
         # Each case replaces one function in the command's own process.
         begin = ("import os, pathlib, signal\n"
-                 "from agent_squad import local_ci\n"
+                 "from magi_squad import local_ci\n"
                  "die = lambda: os.kill(os.getpid(), signal.SIGKILL)\n")
-        end = ("from agent_squad.cli import main\n"
+        end = ("from magi_squad.cli import main\n"
                "main(['pr', 'local-ci', '--as', 'implementer',"
                " '--pr', '1'])\n")
         git = ("real = local_ci.subprocess.run\n"
@@ -606,7 +606,7 @@ class LocalCIContract:
                 ("gone from elsewhere", f.root / "none/inner", None),
             ):
                 with self.subTest(name=name):
-                    with patch("agent_squad.local_ci.list_worktrees",
+                    with patch("magi_squad.local_ci.list_worktrees",
                                return_value=(Worktree(root, "", None),)):
                         left = self.direct(
                             repository, forge)["checkout_left"]
@@ -617,7 +617,7 @@ class LocalCIContract:
                         self.assertTrue(
                             (self.checkout / SCRIPT).exists())
                         with self.assertRaisesRegex(
-                            AgentSquadError, "cannot make a new checkout",
+                            MagiSquadError, "cannot make a new checkout",
                         ):
                             self.direct(repository, forge)
                         self.assertTrue(
@@ -924,7 +924,7 @@ class LocalCIContract:
                         self.assertEqual(
                             local_ci.search_path(start),
                             str(entry) if kept else os.defpath)
-            with self.assertRaisesRegex(AgentSquadError, "Git directory of"):
+            with self.assertRaisesRegex(MagiSquadError, "Git directory of"):
                 local_ci.search_path(broken)
 
     def test_git_settings_are_added_to_those_that_are_there(self) -> None:
@@ -954,7 +954,7 @@ class LocalCIContract:
                                  "'core.hooksPath'='hooks'"
                                  " 'user.email'='some=one'")
             with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "many"}), \
-                    self.assertRaisesRegex(AgentSquadError, "Git's settings"):
+                    self.assertRaisesRegex(MagiSquadError, "Git's settings"):
                 with local_ci.plain_git(self.f.worktree):
                     pass
 
@@ -1082,7 +1082,7 @@ class LocalCIContract:
                     with patch.object(
                         type(forge), "pr", side_effect=answers,
                     ), self.assertRaisesRegex(
-                        AgentSquadError, "#2 instead of #1",
+                        MagiSquadError, "#2 instead of #1",
                     ):
                         self.direct(repository, forge)
                     self.assertEqual((self.out / "ran").exists(), ran)
@@ -1102,7 +1102,7 @@ class LocalCIContract:
                         type(forge), "comment",
                         side_effect=lambda *a: replace(send(*a), **change),
                     ), self.assertRaisesRegex(
-                        AgentSquadError, "comment may exist.*mismatch",
+                        MagiSquadError, "comment may exist.*mismatch",
                     ):
                         self.direct(repository, forge)
                     self.assertEqual(len(self.writes()), before + 1)
@@ -1115,14 +1115,14 @@ class LocalCIContract:
             with self.subTest(error=type(error).__name__), \
                     self.in_process() as (repository, forge):
                 before = len(self.writes())
-                with patch("agent_squad.local_ci.shutil.rmtree",
+                with patch("magi_squad.local_ci.shutil.rmtree",
                            side_effect=error):
                     result = self.direct(repository, forge)
                     self.assertEqual(result["exit_code"], 3)
                     self.assertIn(str(error), result["checkout_left"])
                     self.assertEqual(len(self.writes()), before + 1)
                     with self.assertRaisesRegex(
-                        AgentSquadError, "cannot make a new checkout",
+                        MagiSquadError, "cannot make a new checkout",
                     ):
                         self.direct(repository, forge)
                     self.assertEqual(len(self.writes()), before + 1)
@@ -1136,9 +1136,9 @@ class LocalCIContract:
         with self.in_process() as (repository, forge):
             self.plan(': > "$OUT/ran"')
             with patch(
-                "agent_squad.local_ci.clone",
-                side_effect=AgentSquadError("cannot make a checkout"),
-            ), self.assertRaisesRegex(AgentSquadError, "nothing was posted"):
+                "magi_squad.local_ci.clone",
+                side_effect=MagiSquadError("cannot make a checkout"),
+            ), self.assertRaisesRegex(MagiSquadError, "nothing was posted"):
                 self.direct(repository, forge)
             self.assertFalse((self.out / "ran").exists())
             self.assertFalse(self.checkout.exists())
@@ -1146,9 +1146,9 @@ class LocalCIContract:
             self.plan("echo done")
             with patch.object(
                 type(forge), "pr",
-                side_effect=[forge.pr(1), AgentSquadError("no answer")],
+                side_effect=[forge.pr(1), MagiSquadError("no answer")],
             ), self.assertRaisesRegex(
-                AgentSquadError, "could not be read again.*no answer",
+                MagiSquadError, "could not be read again.*no answer",
             ):
                 self.direct(repository, forge)
         [log] = self.logs()
@@ -1185,7 +1185,7 @@ class LocalCIContract:
                 (300, None), (4000, None),
             ):
                 with self.subTest(seconds=seconds), patch(
-                    "agent_squad.local_ci.time",
+                    "magi_squad.local_ci.time",
                     FakeClock(wall=since + seconds),
                 ):
                     result = self.direct(repository, forge, check=True)
@@ -1278,7 +1278,7 @@ class LocalCIContract:
 
     def exit_three(self) -> dict:
         result = self.f.run(
-            [sys.executable, "-m", "agent_squad", "pr", "local-ci", "--as",
+            [sys.executable, "-m", "magi_squad", "pr", "local-ci", "--as",
              "implementer", "--pr", "1", "--json"], cwd=self.f.worktree)
         self.assertEqual(result.returncode, 3, result.stderr)
         return json.loads(result.stdout)
@@ -1292,7 +1292,7 @@ class LocalCIContract:
         # REV-18 of PR #239: both runs passed the first look at the lock.
         before = len(self.writes())
         with self.in_process() as (repository, forge), patch(
-            "agent_squad.local_ci.lock_is_held", return_value=False,
+            "magi_squad.local_ci.lock_is_held", return_value=False,
         ), self.assertRaisesRegex(GateError, "already_running"):
             self.direct(repository, forge)
         self.assertEqual(len(self.writes()), before)
@@ -1377,7 +1377,7 @@ class LocalCIContract:
     def test_plain_text_names_the_result_and_each_reason(self) -> None:
         def text(*args: str) -> str:
             result = self.f.run(
-                [sys.executable, "-m", "agent_squad", "pr", "local-ci",
+                [sys.executable, "-m", "magi_squad", "pr", "local-ci",
                  "--as", "implementer", "--pr", "1", *args],
                 cwd=self.f.worktree)
             self.assertEqual(result.returncode, 0, result.stderr)

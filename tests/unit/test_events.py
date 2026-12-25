@@ -16,11 +16,11 @@ from tests._support import PROJECT_ROOT, add_src_to_path
 
 add_src_to_path()
 
-from agent_squad import (  # noqa: E402
+from magi_squad import (  # noqa: E402
     __version__, commands, conventions, events,
 )
-from agent_squad.cli import main, parser  # noqa: E402
-from agent_squad.initialization import (  # noqa: E402
+from magi_squad.cli import main, parser  # noqa: E402
+from magi_squad.initialization import (  # noqa: E402
     AgentKind, ForgeConfiguration,
 )
 
@@ -81,9 +81,9 @@ class StoreTests(unittest.TestCase):
         """Run main in-process against this test's store."""
         stdout, stderr = streams or (io.StringIO(), io.StringIO())
         execute = (
-            patch("agent_squad.cli.execute", side_effect=result)
+            patch("magi_squad.cli.execute", side_effect=result)
             if isinstance(result, BaseException) or callable(result)
-            else patch("agent_squad.cli.execute", return_value=result or {})
+            else patch("magi_squad.cli.execute", return_value=result or {})
         )
         values = dict(self.environ if environ is None else environ)
         with (
@@ -250,7 +250,7 @@ class StoreTests(unittest.TestCase):
 
     def test_project_hashes_the_documented_recipe(self) -> None:
         self.assertEqual(events.project_id(ForgeConfiguration(
-            "github", "MagiLand", "agent-squad")), "bd476f319d518727")
+            "github", "MagiLand", "magi-squad")), "bd476f319d518727")
         self.assertEqual(events.project_id(ForgeConfiguration(
             "forgejo", "team", "project",
             "https://forge.example.org/api/v1")), "935c0db9b7c57f9c")
@@ -358,11 +358,11 @@ class StoreTests(unittest.TestCase):
     def test_a_failing_store_changes_no_output_or_exit_code(self) -> None:
         disabled = {**self.environ, "AGENT_SQUAD_EVENTS": "off"}
         failures = {
-            "write": patch("agent_squad.events.os.write",
+            "write": patch("magi_squad.events.os.write",
                            side_effect=OSError("disk full")),
-            "event": patch("agent_squad.events.run_event",
+            "event": patch("magi_squad.events.run_event",
                            side_effect=ValueError("bad")),
-            "home": patch("agent_squad.events.Path.home",
+            "home": patch("magi_squad.events.Path.home",
                           side_effect=RuntimeError("no home")),
         }
         for name, failure in failures.items():
@@ -435,9 +435,9 @@ class StoreTests(unittest.TestCase):
 
         arguments = (*STOP, "budget", "--body", "b.md")
         disabled = {**self.environ, "AGENT_SQUAD_EVENTS": "off"}
-        with patch("agent_squad.events.time.monotonic",
+        with patch("magi_squad.events.time.monotonic",
                    side_effect=lambda: clock[0]), \
-                patch("agent_squad.cli.time.monotonic",
+                patch("magi_squad.cli.time.monotonic",
                       side_effect=lambda: clock[0]):
             self.run_cli(*arguments, environ=disabled, result=stopped)
             self.assertEqual(calls, [])
@@ -892,7 +892,7 @@ class StoreTests(unittest.TestCase):
             self.assertIs(type(compute()["reviewer_kind"]), str)
             installed.unlink()
             self.assertIsNone(compute()["reviewer_skill"])
-        with patch("agent_squad.events.Path.home",
+        with patch("magi_squad.events.Path.home",
                    side_effect=RuntimeError("no home")):
             self.assertIsNone(compute()["reviewer_skill"])
 

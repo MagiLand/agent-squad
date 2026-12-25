@@ -1,6 +1,6 @@
-# Agent Squad
+# Magi Squad
 
-Agent Squad coordinates an Implementer and an independent Reviewer through
+Magi Squad coordinates an Implementer and an independent Reviewer through
 Herdr. The forge pull request carries the Task, reviews, findings, dispositions,
 Developer decisions, and approval. Each review identifies an exact commit and
 runs in a fresh detached worktree, which holds the base's copy of each
@@ -8,13 +8,13 @@ instruction file that the PR changes, such as `AGENTS.md` or a file below
 `.claude/`. Starting an issue authorizes routine work through merge; higher-risk PRs wait
 for the Developer's review before merging.
 
-The long-term goal of Agent Squad is to reliably achieve a high degree of
+The long-term goal of Magi Squad is to reliably achieve a high degree of
 automation in software development. "Reliably" governs the order of work: a
 step is automated only once an independent check exists for what that step
 produces, and the Developer keeps authority over requirements, risk, and
 release.
 
-The implementation follows the [Agent Squad specification](docs/agent-squad-spec.md)
+The implementation follows the [Magi Squad specification](docs/magi-squad-spec.md)
 for GitHub and Forgejo, with separate Implementer and Reviewer accounts. The
 package version is `0.10.0`; the protocol tag remains `AGENT_SQUAD/0.5.0`.
 Release readiness depends on the recorded checks and human-operated trials.
@@ -42,8 +42,8 @@ Install from this checkout into your Python environment:
 
 ```bash
 python -m pip install .
-agent-squad --version
-agent-squad skill install
+magi-squad --version
+magi-squad skill install
 ```
 
 The version is `0.10.0`. Skill installation copies the two role skills into
@@ -90,7 +90,7 @@ hagent() {
 Running `hagent implementer codex` in that pane starts the default
 Implementer there.
 
-Herdr can run several named sessions. Agent Squad finds the one running
+Herdr can run several named sessions. Magi Squad finds the one running
 session whose agent has that name and kind and works inside this repository,
 and sends every Herdr call there, whatever session the calling process
 inherited. Commands that need Herdr refuse when no session or more than one
@@ -100,9 +100,9 @@ session” row warns when no running session holds the name.
 Then initialize, substituting the two account names:
 
 ```bash
-agent-squad init --implementer-account <login> --reviewer-account <different-login>
-agent-squad doctor
-agent-squad doctor --live-reviewer
+magi-squad init --implementer-account <login> --reviewer-account <different-login>
+magi-squad doctor
+magi-squad doctor --live-reviewer
 ```
 
 `init` derives the repository and default branch from `origin`, creates
@@ -117,7 +117,7 @@ accounts.
 The defaults are Codex implementing, Claude Code reviewing, three review
 passes, and a merge commit. To reverse the agents, edit the existing
 `implementer.kind` and `reviewer.kind` configuration fields before the trial.
-See [configuration](docs/agent-squad-spec.md#9-configuration-schema-version-2)
+See [configuration](docs/magi-squad-spec.md#9-configuration-schema-version-2)
 for account, branch, merge method, and directory settings.
 
 `doctor` checks both forge identities, Reviewer permission, the remote base
@@ -155,11 +155,11 @@ and explicit branch deletion remain **unverified** with two accounts. Grant
 the Reviewer account repository write access:
 
 ```bash
-agent-squad init --forge forgejo --base-url https://forge.example/instance \
+magi-squad init --forge forgejo --base-url https://forge.example/instance \
   --implementer-account <implementer-login> --reviewer-account <reviewer-login> \
-  --implementer-token-file /private/agent-squad/implementer.token \
-  --reviewer-token-file /private/agent-squad/reviewer.token
-agent-squad doctor
+  --implementer-token-file /private/magi-squad/implementer.token \
+  --reviewer-token-file /private/magi-squad/reviewer.token
+magi-squad doctor
 ```
 
 Existing configuration is validated and kept; rerunning `init` reports
@@ -190,7 +190,7 @@ an array of Git glob patterns, read from the top of the repository, such as
 request touched a file that a pattern matches, beside three built-in groups
 of files, in the local event store; a match holds nothing, refuses nothing,
 and is shown to no agent. See the path check in
-[spec §6.6](docs/agent-squad-spec.md#66-path-check).
+[spec §6.6](docs/magi-squad-spec.md#66-path-check).
 
 By default the Implementer requests a review only once the head's CI checks
 have passed. To let each review start while they are still pending, add
@@ -270,7 +270,7 @@ say “Let's start on issue #42” (use your issue number).
    change the criterion, accept what remains, or go on.
 5. Decisions and stops come back to you and your answer is recorded on the PR.
    The Implementer and Reviewer apply the
-   [review-before-merge rule](docs/agent-squad-spec.md#122-squad-implementer-mandatory-rules)
+   [review-before-merge rule](docs/magi-squad-spec.md#122-squad-implementer-mandatory-rules)
    to the whole PR: security, irreversible changes, authority changes, new
    dependencies or CI authority, publication or incompatible interfaces, and
    unresolved scope or design choices require your review before merging.
@@ -369,8 +369,8 @@ or a fine-grained token with the "Actions" repository permission set to write;
 on Forgejo the `write:repository` scope it already has.
 
 ```bash
-agent-squad pr rerun --as implementer --pr 43 --wait 300 --json
-agent-squad pr rerun --as implementer --pr 43 --merge-commit --wait 300 --json
+magi-squad pr rerun --as implementer --pr 43 --wait 300 --json
+magi-squad pr rerun --as implementer --pr 43 --merge-commit --wait 300 --json
 ```
 
 Any
@@ -380,15 +380,15 @@ exact revision.
 The following reads help you inspect a PR; issue and PR numbers can differ:
 
 ```bash
-agent-squad issue view --issue 42 --json
-agent-squad issue list --milestone v1.2.0 --state closed --json
-agent-squad pr head --pr 43 --json
-agent-squad pr reviews --pr 43 --json
-agent-squad pr checks --pr 43 --json
-agent-squad pr checks --pr 43 --merge-commit --json
-agent-squad pr checks --pr 43 --failed-logs --json
-agent-squad status --pr 43 --json
-agent-squad forge get --as reviewer 'pulls/43/files?per_page=100'
+magi-squad issue view --issue 42 --json
+magi-squad issue list --milestone v1.2.0 --state closed --json
+magi-squad pr head --pr 43 --json
+magi-squad pr reviews --pr 43 --json
+magi-squad pr checks --pr 43 --json
+magi-squad pr checks --pr 43 --merge-commit --json
+magi-squad pr checks --pr 43 --failed-logs --json
+magi-squad status --pr 43 --json
+magi-squad forge get --as reviewer 'pulls/43/files?per_page=100'
 ```
 
 `forge get` reads one path below the configured repository's API root as the
@@ -408,7 +408,7 @@ followed by the same detailed state.
 
 ## PR conventions and recovery
 
-The [PR conventions](docs/agent-squad-spec.md#7-pull-request-conventions)
+The [PR conventions](docs/magi-squad-spec.md#7-pull-request-conventions)
 define the exact grammar. In summary:
 
 - PR bodies contain `## Task` and `## Implementation report`.
@@ -458,7 +458,7 @@ If GitHub rejects a batch review, the full findings are published before
 individual roots are attempted. `status` reports missing roots and the review
 ID. `thread open` can restore a finding from PR data, and
 `review post --resume <review-id>` completes that publication without creating
-a second review. See the [command table](docs/agent-squad-spec.md#102-command-table)
+a second review. See the [command table](docs/magi-squad-spec.md#102-command-table)
 for the required arguments; repeating plain `review post` creates a new review.
 
 Forgejo posts the review body first, followed by each finding root. An empty
@@ -486,8 +486,8 @@ The flag is unsupported on GitHub. Never discard a person's work implicitly.
 
 ## Command reference
 
-Use `agent-squad <command> --help` for all required arguments. The
-[full command table](docs/agent-squad-spec.md#102-command-table) defines
+Use `magi-squad <command> --help` for all required arguments. The
+[full command table](docs/magi-squad-spec.md#102-command-table) defines
 role restrictions and forge-specific behavior; this inventory covers every
 shipped command path.
 
@@ -509,7 +509,7 @@ shipped command path.
 | `handoff review-result`, `handoff stopped` | Deliver fixed notifications after the corresponding forge record exists. |
 | `events report` | Print review-loop figures from the local event store: one row per recorded pull request and one set of totals, for the configured repository or, with `--all-projects`, for every project. You run it, or an agent you ask; neither skill uses it. |
 
-The [end-to-end example](docs/agent-squad-example.md) shows publication,
+The [end-to-end example](docs/magi-squad-example.md) shows publication,
 approval, recovery, and merge.
 
 ## Merge and cleanup
@@ -519,7 +519,7 @@ checks CI at the approved head, or an accepted local pass where `local_ci` is
 set, and runs this from the primary checkout:
 
 ```bash
-agent-squad pr merge --as implementer --pr 43
+magi-squad pr merge --as implementer --pr 43
 ```
 
 The command verifies current approval, guards the merge with the full head,
@@ -567,7 +567,7 @@ merge outcome is unknown, integration could not be verified, or a cleanup step
 failed, the result names the command that finishes the job:
 
 ```bash
-agent-squad pr cleanup --as implementer --pr 43
+magi-squad pr cleanup --as implementer --pr 43
 ```
 
 It never merges again. It verifies integration against the recorded head,
@@ -589,7 +589,7 @@ the merged source was the approved head.
 
 ## What the tool records locally
 
-Every `agent-squad` run, except `--help` and `--version`, appends one line to
+Every `magi-squad` run, except `--help` and `--version`, appends one line to
 a monthly file under `$XDG_STATE_HOME/agent-squad/events/`, which defaults to
 `~/.local/state/agent-squad/events/`. The line holds the command name, the
 `--as` role, the `--pr` and `--issue` numbers, the exit code, the duration,
@@ -597,7 +597,7 @@ the tool version, and a short hash that identifies the configured repository
 without naming it. It never holds a title, body, path, branch name, account
 name, or commit id. The records exist so that agents can measure how the tool
 is used across repositories; nothing is sent anywhere, and nothing treats
-them as authority. The one command that reads them, `agent-squad events
+them as authority. The one command that reads them, `magi-squad events
 report`, prints review-loop figures from them ([Report](docs/events.md#report)).
 
 `doctor` reports whether the directory is writable. A store that cannot be
@@ -637,7 +637,7 @@ Source-export smoke runs both forges without `.git`; CI reserves that duplicate
 export run for main pushes and the weekly schedule.
 `make doctor` checks your real configured environment. Live reviews, decisions,
 and merges are separate evidence in [workflow verification](docs/workflow-verification.md).
-Agent Squad's own implementation PRs use this review loop, and so do its
+Magi Squad's own implementation PRs use this review loop, and so do its
 release pull requests; the [release procedure](docs/release.md) describes a
 release from its issue to the published release page. Release acceptance
 remains a separate Developer decision based on the recorded live-trial evidence.

@@ -9,7 +9,7 @@ from tests._support import add_src_to_path
 
 add_src_to_path()
 
-from agent_squad.conventions import (  # noqa: E402
+from magi_squad.conventions import (  # noqa: E402
     DEFERRED_LINE,
     MERGE_INSTRUCTION,
     MERGE_WITHDRAWAL,
@@ -38,7 +38,7 @@ from agent_squad.conventions import (  # noqa: E402
     validate_section,
     with_submitted,
 )
-from agent_squad.forge import (  # noqa: E402
+from magi_squad.forge import (  # noqa: E402
     Comment,
     Evidence,
     PullRequest,
@@ -47,8 +47,8 @@ from agent_squad.forge import (  # noqa: E402
     Snapshot,
     ThreadState,
 )
-from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError,
+from magi_squad.initialization import (  # noqa: E402
+    MagiSquadError,
     Configuration,
     Worktree,
 )
@@ -304,7 +304,7 @@ class IssueTaskTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 issue = self.issue("Requirements") | overrides
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     task_from_issue(issue)
 
 
@@ -383,7 +383,7 @@ class PartialDeliveryTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 with self.assertRaisesRegex(
-                    AgentSquadError, "must not close issue #42"
+                    MagiSquadError, "must not close issue #42"
                 ):
                     refuse_closing_reference(
                         "## Task\n\nPrefix.\n" + text + "\n", 42, "Task"
@@ -396,7 +396,7 @@ class PartialDeliveryTests(unittest.TestCase):
             with self.subTest(text=text):
                 refuse_closing_reference(text, 42, "Task")
         with self.assertRaisesRegex(
-            AgentSquadError,
+            MagiSquadError,
             r"the Implementation report names it after a closing keyword"
             r' on line 3 \("Fixes: #42"\)',
         ):
@@ -407,7 +407,7 @@ class PartialDeliveryTests(unittest.TestCase):
 
     def test_guard_applies_only_while_the_footer_is_ref(self) -> None:
         text = "## Task\n\nThis fixes #42 for now.\n"
-        with self.assertRaisesRegex(AgentSquadError, "issue #42"):
+        with self.assertRaisesRegex(MagiSquadError, "issue #42"):
             refuse_partial_closing(self.body("Ref #42\n"), text, "Task")
         refuse_partial_closing(self.body("Closes #42\n"), text, "Task")
         refuse_partial_closing(self.body(""), text, "Task")
@@ -596,7 +596,7 @@ class StandingMergeTests(unittest.TestCase):
             REVIEW + "\n## Evidence\n\nProof.\n\n" + hold,
         ):
             with self.subTest(body=body):
-                with self.assertRaises(AgentSquadError):
+                with self.assertRaises(MagiSquadError):
                     validate_review_body(body)
 
 
@@ -648,7 +648,7 @@ class DecisionRecordTests(unittest.TestCase):
         for kind, recommendation in (("approach", "followed"),
                                      ("answer", "unknown"), ("", "none")):
             with self.subTest(kind=kind, recommendation=recommendation):
-                with self.assertRaises(AgentSquadError):
+                with self.assertRaises(MagiSquadError):
                     render_record(kind, recommendation)
 
     def test_malformed_or_contradicting_lines_are_unknown_with_a_reason(
@@ -753,10 +753,10 @@ class DecisionRecordTests(unittest.TestCase):
             body + "\n\nMore.",
             body.replace("<!-- agent-squad end key=1 -->", ""),
         ):
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 unanchored_text(broken)
         # Before that section the formal sections are validated as before.
-        with self.assertRaisesRegex(AgentSquadError, "out of order"):
+        with self.assertRaisesRegex(MagiSquadError, "out of order"):
             validate_review_body(body.replace(
                 "## Unanchored findings", "## Unknown\n\nX.\n\n"
                 "## Unanchored findings"))
@@ -782,7 +782,7 @@ class DecisionRecordTests(unittest.TestCase):
             "REV-2": second + "\n```\n\nRest.\n\n## Merge hold\n\nText.",
             "REV-9": "[REV-9][optional][spec] Other\n\nMore.",
         })
-        with self.assertRaisesRegex(AgentSquadError, "duplicate Unanchored"):
+        with self.assertRaisesRegex(MagiSquadError, "duplicate Unanchored"):
             unanchored_text(body + "\n" + first + "\n\nAgain.\n")
 
     def test_a_deferred_finding_has_the_fixed_line_first(self) -> None:
@@ -865,7 +865,7 @@ class DecisionRecordTests(unittest.TestCase):
                            if d["kind"] == "task_body_stale"]
                 self.assertEqual(
                     stale["repair"],
-                    "agent-squad decision post --as implementer --pr 1"
+                    "magi-squad decision post --as implementer --pr 1"
                     " --finding none --kind task-amendment"
                     f" --recommendation {recommendation}"
                     " --task <same-task-file> --body <decision-file>")
@@ -1080,7 +1080,7 @@ class GrammarTests(unittest.TestCase):
         ):
             with (
                 self.subTest(kind=kind, fields=fields),
-                self.assertRaises(AgentSquadError),
+                self.assertRaises(MagiSquadError),
             ):
                 render_line(kind, **fields)
         for line in lines:
@@ -1103,7 +1103,7 @@ class GrammarTests(unittest.TestCase):
                     if malformed == "NOT  FIXED":
                         self.assertIsNone(parse_line(malformed))
                         continue
-                    with self.assertRaises(AgentSquadError):
+                    with self.assertRaises(MagiSquadError):
                         parse_line(malformed)
 
     def test_evidence_and_decided_lines(self) -> None:
@@ -1145,7 +1145,7 @@ class GrammarTests(unittest.TestCase):
         ):
             with (
                 self.subTest(malformed=line),
-                self.assertRaisesRegex(AgentSquadError, "malformed"),
+                self.assertRaisesRegex(MagiSquadError, "malformed"),
             ):
                 parse_line(line)
         for options in (
@@ -1157,7 +1157,7 @@ class GrammarTests(unittest.TestCase):
         ):
             with (
                 self.subTest(options=options),
-                self.assertRaises(AgentSquadError),
+                self.assertRaises(MagiSquadError),
             ):
                 render_line("disposition", **options)
 
@@ -1177,7 +1177,7 @@ class GrammarTests(unittest.TestCase):
         ]:
             with (
                 self.subTest(invalid=invalid),
-                self.assertRaises(AgentSquadError),
+                self.assertRaises(MagiSquadError),
             ):
                 parse_line(invalid)
         self.assertIsNone(parse_line("Ordinary prose."))
@@ -1198,7 +1198,7 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual(line, "AGENT_SQUAD/0.5.0 NOTE role=implementer")
         self.assertEqual(parse_line(line).kind, "note")
         self.assertEqual(parse_line(line).fields, {"role": "implementer"})
-        with self.assertRaises(AgentSquadError):
+        with self.assertRaises(MagiSquadError):
             render_line("note", role="reviewer")
         for invalid in (
             line.replace("0.5.0", "0.4.4"),
@@ -1212,7 +1212,7 @@ class GrammarTests(unittest.TestCase):
             line.replace(" ", "  ", 1),
         ):
             with self.subTest(invalid=invalid):
-                with self.assertRaises(AgentSquadError):
+                with self.assertRaises(MagiSquadError):
                     parse_line(invalid)
                 self.assertFalse(is_note(invalid + "\n\nProse."))
         self.assertTrue(is_note(line))
@@ -1241,24 +1241,24 @@ class GrammarTests(unittest.TestCase):
         self.assertIn("Closes #42", replaced)
         self.assertTrue(replaced.endswith("## Notes\n\nKeep this.\n"))
         for invalid in [REPORT + TASK, TASK, TASK + TASK + REPORT, REPORT]:
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 validate_pr_body(invalid)
-        with self.assertRaises(AgentSquadError):
+        with self.assertRaises(MagiSquadError):
             validate_section("## Task\n\nOne\n\n## Extra\nTwo\n", "Task")
 
     def test_section_validators_reject_duplicate_empty_and_wrong_report(
         self,
     ) -> None:
-        with self.assertRaisesRegex(AgentSquadError, "duplicate ## Task"):
+        with self.assertRaisesRegex(MagiSquadError, "duplicate ## Task"):
             section(TASK + TASK, "Task")
-        with self.assertRaisesRegex(AgentSquadError, "must not be empty"):
+        with self.assertRaisesRegex(MagiSquadError, "must not be empty"):
             validate_section("## Task\n\n", "Task")
-        with self.assertRaisesRegex(AgentSquadError, "seven prescribed"):
+        with self.assertRaisesRegex(MagiSquadError, "seven prescribed"):
             validate_section(
                 "## Implementation report\n\nIncomplete.",
                 "Implementation report",
             )
-        with self.assertRaisesRegex(AgentSquadError, "list findings or say"):
+        with self.assertRaisesRegex(MagiSquadError, "list findings or say"):
             review_findings("## Findings\n\n")
         for listing in (
             "REV-1 [blocking] Finding\nREV-1 [blocking] Finding",
@@ -1266,7 +1266,7 @@ class GrammarTests(unittest.TestCase):
             "Not a finding",
         ):
             with self.subTest(listing=listing), self.assertRaisesRegex(
-                AgentSquadError, "invalid or duplicate"
+                MagiSquadError, "invalid or duplicate"
             ):
                 review_findings("## Findings\n\n" + listing)
 

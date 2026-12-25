@@ -5,15 +5,15 @@ from __future__ import annotations
 from importlib.resources import files
 from pathlib import Path
 
-from .initialization import AgentSquadError
+from .initialization import MagiSquadError
 
 SKILL_NAMES = ("squad-implementer", "squad-reviewer")
 
 
 def packaged_skill(name: str) -> bytes:
     if name not in SKILL_NAMES:
-        raise AgentSquadError(f"unknown packaged skill: {name}")
-    resource = files("agent_squad").joinpath("skills", name, "SKILL.md")
+        raise MagiSquadError(f"unknown packaged skill: {name}")
+    resource = files("magi_squad").joinpath("skills", name, "SKILL.md")
     return resource.read_bytes()
 
 
@@ -33,25 +33,25 @@ def install(
         content = packaged_skill(name)
         if copy:
             if directory.is_symlink():
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"skill directory is a symlink; retained: {directory}"
                 )
             if target.exists() and not target.is_file():
-                raise AgentSquadError(f"not a skill file: {target}")
+                raise MagiSquadError(f"not a skill file: {target}")
             if (
                 target.is_symlink()
                 or (target.exists() and target.read_bytes() != content)
             ) and not force:
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"differing skill; use --force: {target}")
         if link:
             if destination.is_symlink():
                 if str(destination.readlink()) != relative and not force:
-                    raise AgentSquadError(
+                    raise MagiSquadError(
                         f"differing symlink; use --force: {destination}"
                     )
             elif destination.exists():
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"not a symlink; retained: {destination}"
                 )
         plans.append((target, destination, relative, content))

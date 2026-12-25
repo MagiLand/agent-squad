@@ -9,7 +9,7 @@ from tests._support import add_src_to_path
 
 add_src_to_path()
 
-from agent_squad.validation import JsonValidator  # noqa: E402
+from magi_squad.validation import JsonValidator  # noqa: E402
 
 
 class DomainError(ValueError):

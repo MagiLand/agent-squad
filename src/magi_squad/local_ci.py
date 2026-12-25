@@ -37,7 +37,7 @@ from .commands import (
 from .conventions import render_line
 from .forge import Check, Forge, PullRequest, visible
 from .initialization import (
-    AgentSquadError, GateError, LocalCIConfiguration, Repository,
+    MagiSquadError, GateError, LocalCIConfiguration, Repository,
     list_worktrees, run_git,
 )
 from .merging import owned_implementation
@@ -115,7 +115,7 @@ def without_hooks(
     )
     # 1: no such setting.
     if result.returncode not in (0, 1):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "cannot read Git's settings: " + result.stderr.strip())
     settings = [("core.hooksPath", os.devnull), ("core.fsmonitor", "false")]
     settings += [
@@ -150,11 +150,11 @@ def search_path(start: Path) -> str:
     try:
         own = next(common_directories(start), None)
     except (OSError, RuntimeError, ValueError) as error:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"cannot read the Git directory of {start}: {error}") from None
     if own is None:
         # Then no entry can be told from a checkout, and nothing can be done.
-        raise AgentSquadError("a non-bare Git worktree is required")
+        raise MagiSquadError("a non-bare Git worktree is required")
     # An empty value would mean the current directory.
     return os.pathsep.join(
         entry for entry in os.get_exec_path()
@@ -250,7 +250,7 @@ def pr_local_ci(
         raise GateError(refusal_text(reasons))
     config = repository.configuration.local_ci
     if scratch.is_symlink():
-        raise AgentSquadError(f"scratch directory is a symlink: {scratch}")
+        raise MagiSquadError(f"scratch directory is a symlink: {scratch}")
     scratch.mkdir(parents=True, exist_ok=True)
     lock = take_lock(scratch)
     if lock is None:
@@ -269,7 +269,7 @@ def pr_local_ci(
 def read_pr(forge: Forge, number: int) -> PullRequest:
     pr = forge.pr(number)
     if pr.number != number:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"the forge answered with pull request #{pr.number} instead of"
             f" #{number}"
         )
@@ -292,7 +292,7 @@ def refusals(
         ))
     try:
         owned_implementation(repository, pr.number, pr.head_branch, pr.head)
-    except AgentSquadError as error:
+    except MagiSquadError as error:
         found.append(Reason("not_own_pr", str(error)))
     record, checks = read_checks(forge, pr.head)
     late = check_reasons(pr.head, record, checks, config)
@@ -301,7 +301,7 @@ def refusals(
     try:
         base = review_base(repository, pr)[1]
         found.extend(content_reasons(repository.root, base, pr.head, config))
-    except AgentSquadError:
+    except MagiSquadError:
         # The commits of a pull request that is refused anyway, such as a
         # closed one, may be gone; the reasons found so far stand.
         if not found:
@@ -374,9 +374,9 @@ def is_executable(root: Path, head: str, script: str) -> bool:
             env=pathspec_environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise AgentSquadError(f"git ls-tree failed: {error}") from None
+        raise MagiSquadError(f"git ls-tree failed: {error}") from None
     if result.returncode:
-        raise AgentSquadError(
+        raise MagiSquadError(
             result.stderr.decode("utf-8", "replace").strip()
             or f"git ls-tree exited {result.returncode}"
         )
@@ -563,7 +563,7 @@ class Checkout:
                         " not removed")
         # A very deep tree exhausts the recursion of ``rmtree``, and Python
         # before 3.13 raises RuntimeError itself for a link to itself.
-        except (AgentSquadError, OSError, RuntimeError) as error:
+        except (MagiSquadError, OSError, RuntimeError) as error:
             return f"the checkout {place} could not be removed: {error}"
         return None
 
@@ -575,7 +575,7 @@ class Checkout:
         inside = [str(w.root) for w in list_worktrees(self.primary)
                   if contains(directory, w.root)]
         if inside:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"{directory} holds a worktree: {', '.join(inside)}"
             )
 
@@ -629,13 +629,13 @@ def run_locked(
     holds the lock."""
     problem = checkout.remove()
     if problem is not None:
-        raise AgentSquadError(f"cannot make a new checkout: {problem}")
+        raise MagiSquadError(f"cannot make a new checkout: {problem}")
     try:
         clone(checkout, pr.head)
         run = run_script(config.script, checkout.path, pr.head, environment)
-    except AgentSquadError as error:
+    except MagiSquadError as error:
         problem = checkout.remove()
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"{error}; nothing was posted"
             + (f"; {problem}" if problem is not None else "")
         ) from None
@@ -651,8 +651,8 @@ def run_locked(
     )
     try:
         current = read_pr(forge, pr.number)
-    except AgentSquadError as error:
-        raise AgentSquadError(
+    except MagiSquadError as error:
+        raise MagiSquadError(
             f"nothing was posted, because pull request #{pr.number} could not"
             f" be read again ({kept}): {error}"
         ) from None
@@ -671,9 +671,9 @@ def run_locked(
         comment = forge.comment(pr.number, body)
         if (comment.author.casefold() != account.casefold()
                 or comment.body != body):
-            raise AgentSquadError(f"comment {comment.id} response mismatch")
-    except AgentSquadError as error:
-        raise AgentSquadError(
+            raise MagiSquadError(f"comment {comment.id} response mismatch")
+    except MagiSquadError as error:
+        raise MagiSquadError(
             "the forge did not confirm the comment with the result, so the"
             f" comment may exist ({kept}): {error}"
         ) from None
@@ -736,11 +736,11 @@ def clone(checkout: Checkout, head: str) -> None:
                 env=environment,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"git {arguments[0]} failed: {error}"
             ) from None
         if result.returncode:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"cannot make a checkout of {head}: "
                 + (result.stderr.strip() or f"git {arguments[0]} exited"
                    f" {result.returncode}")
@@ -748,7 +748,7 @@ def clone(checkout: Checkout, head: str) -> None:
     try:
         checkout.put_in_place(mark)
     except OSError as error:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"cannot make a checkout of {head}: {error}"
         ) from None
 
@@ -772,7 +772,7 @@ def run_script(
                 stderr=subprocess.STDOUT, env=environment,
             ).returncode
         except OSError as error:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"{shown(script)} could not be started:"
                 f" {error.strerror or error}"
             ) from None
@@ -780,7 +780,7 @@ def run_script(
         try:
             log = keep_output(output.fileno(), scratch, head)
         except OSError as error:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"the script's output could not be kept: {error}"
             ) from None
     return Run(status, started, ended, log)

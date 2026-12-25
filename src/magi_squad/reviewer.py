@@ -40,7 +40,7 @@ from .herdr import (
     stopped_message,
 )
 from .initialization import (
-    AgentSquadError,
+    MagiSquadError,
     GateError,
     Repository,
     RetainedError,
@@ -61,7 +61,7 @@ def git_bytes(root: Path, *arguments: str, data: bytes | None = None,
     """Git's output on local objects only, read without the variables that
     change a pathspec and without an inherited ``GIT_INDEX_FILE``, so that
     the worktree at ``root`` uses its own index unless ``env`` names
-    another (REV-2); a failure raises AgentSquadError."""
+    another (REV-2); a failure raises MagiSquadError."""
     # The subcommand, after any ``-c <key>=<value>``.
     name = next(a for a in arguments if not a.startswith("-") and "=" not in a)
     try:
@@ -75,9 +75,9 @@ def git_bytes(root: Path, *arguments: str, data: bytes | None = None,
             },
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise AgentSquadError(f"git {name} failed: {error}") from None
+        raise MagiSquadError(f"git {name} failed: {error}") from None
     if result.returncode:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"git {name} failed: "
             + (result.stderr.decode("utf-8", "replace").strip()
                or f"git exited {result.returncode}")
@@ -219,14 +219,14 @@ def real_folders(tree: Path, path: str, *, strict: bool = False) -> bool:
         except FileNotFoundError:
             return False
         if strict and part not in os.listdir(parent):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"a folder spelt another way is in the way of {shown(path)}"
                 f" on disk"
             )
         if not stat.S_ISDIR(mode):
             if not strict:
                 return False
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"{shown(str(folder.relative_to(tree)))} is in the way of"
                 f" {shown(path)} on disk"
             )
@@ -259,11 +259,11 @@ def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
     this empties, writes the base's file or link where the base has one,
     sets each replaced path's index entry back to the head's, and sets the
     skip-worktree bit on every replaced path that the head tracks. Any
-    failure raises AgentSquadError, and so does a result that differs from
+    failure raises MagiSquadError, and so does a result that differs from
     the one that §6.8 describes.
     """
     if copies.obstructed:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "no base copy can be put in place at "
             + ", ".join(shown(path) for path, _ in copies.obstructed)
         )
@@ -274,7 +274,7 @@ def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
         # Without this key Git clears the bit of a file present on disk.
         if git_bytes(tree, "config", "--type=bool", "--default=false",
                      "extensions.worktreeConfig").strip() != b"true":
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "the sparse checkout of this worktree has no configuration"
                 " of its own (extensions.worktreeConfig)"
             )
@@ -305,11 +305,11 @@ def prepare(tree: Path, base: str, copies: BaseCopies) -> None:
             except (FileNotFoundError, NotADirectoryError):
                 continue
             if stat.S_ISDIR(found):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"a folder is in the way of {shown(path)} on disk"
                 )
             if exact_mode(tree, path) is None:
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"an entry spelt another way is in the way of"
                     f" {shown(path)} on disk"
                 )
@@ -352,7 +352,7 @@ def check_prepared(tree: Path, copies: BaseCopies) -> None:
         if present != (path in copies.in_base):
             unexpected.append(path)
     if unexpected or missing:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "the base copies are not in place: "
             + ", ".join(shown(p) for p in sorted(set(unexpected) | missing))
         )
@@ -443,7 +443,7 @@ class ReviewWorktree:
             ):
                 raise ValueError("invalid Herdr ownership record")
             return owner
-        except (AgentSquadError, OSError, ValueError) as error:
+        except (MagiSquadError, OSError, ValueError) as error:
             raise RetainedError(
                 f"cannot prove squad ownership of {self.path}: {error}"
             ) from None
@@ -480,7 +480,7 @@ class ReviewWorktree:
             f"{self.head}^{{commit}}",
         )
         if actual != self.head:
-            raise AgentSquadError("review head must identify a commit exactly")
+            raise MagiSquadError("review head must identify a commit exactly")
         registered = any(
             w.root == self.path
             for w in list_worktrees(self.repository.primary)
@@ -510,7 +510,7 @@ class ReviewWorktree:
         )
         try:
             self.save_owner({**self.identity(), "herdr": None}, initial=True)
-        except (AgentSquadError, OSError, ValueError) as error:
+        except (MagiSquadError, OSError, ValueError) as error:
             raise RetainedError(
                 f"worktree retained at {self.path}; ownership write failed:"
                 f" {error}"
@@ -616,7 +616,7 @@ def open_reviewer(worktree: ReviewWorktree, client: HerdrClient) -> dict:
         # This also rejects a pre-existing workspace that gained another pane.
         verify_workspace(worktree, client, resource, allow_shell=True)
         return resource
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         raise RetainedError(
             f"{error}; resources retained:"
             f" {resource_detail(worktree, resource)}"
@@ -858,7 +858,7 @@ def close_reviewer(worktree: ReviewWorktree, client: HerdrClient) -> dict:
             try:
                 worktree.save_owner({**worktree.identity(), "herdr": None})
                 removed = remove_unused_checkout(worktree, client.snapshot())
-            except (AgentSquadError, OSError, ValueError) as error:
+            except (MagiSquadError, OSError, ValueError) as error:
                 raise RetainedError(
                     f"Herdr workspace {resource['workspace_id']} closed;"
                     f" then {error}"
@@ -875,7 +875,7 @@ def close_reviewer(worktree: ReviewWorktree, client: HerdrClient) -> dict:
             )
         worktree.verify_removed()
         return {"removed": str(worktree.path), **resource}
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         raise RetainedError(
             f"{error}; resources retained or cleanup incomplete:"
             f" {resource_detail(worktree, resource or {})}"
@@ -919,7 +919,7 @@ def recorded_head(pr: int, path: Path) -> str | None:
         head = owner.get("head")
         if isinstance(head, str) and reviewer_name(pr, head) == path.name:
             return head
-    except (AgentSquadError, OSError, ValueError):
+    except (MagiSquadError, OSError, ValueError):
         pass
     return None
 
@@ -965,7 +965,7 @@ def close_other_reviewers(
                     f"review path/HEAD mismatch: {found.root}"
                 )
             closed.append({**entry, **close_reviewer(review, client)})
-        except (AgentSquadError, OSError, ValueError) as error:
+        except (MagiSquadError, OSError, ValueError) as error:
             retained.append(
                 {**entry, "path": str(found.root), "reason": str(error)}
             )
@@ -1085,7 +1085,7 @@ def launch(
         prepare(worktree.path, target["base"], copies)
         scratch = repository.resolve_root(config.scratch_root) / f"pr{pr}"
         if scratch.is_symlink():
-            raise AgentSquadError(f"scratch directory is a symlink: {scratch}")
+            raise MagiSquadError(f"scratch directory is a symlink: {scratch}")
         scratch.mkdir(parents=True, exist_ok=True)
         # The current head's worktree is ready and Herdr has not opened it
         # yet: a launch refused or failed before this point closes nothing
@@ -1146,7 +1146,7 @@ def launch(
             "closed": closed,
             "retained": left,
         }
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         retained = isinstance(error, RetainedError) or (
             isinstance(error, HerdrCommandError)
             and error.code == "agent_not_ready"
@@ -1215,7 +1215,7 @@ def adopt(
             "delivery": "agent_prompt",
             "observed_state": observed,
         }
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         cls = RetainedError if isinstance(error, RetainedError) else HerdrError
         raise cls(
             f"{error}; resources retained:"
@@ -1245,7 +1245,7 @@ def handoff(
         else ("reason", reason, state["stops"])
     )
     if not any(r["head"] == head and r[key] == value for r in records):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "no matching tagged review or STOPPED exists on the PR"
         )
     client = client or HerdrClient(repository.primary, repository=repository)
@@ -1289,7 +1289,7 @@ def live_probe(repository: Repository, client: HerdrClient) -> dict:
             "removed": str(worktree.path),
             **resource,
         }
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         raise RetainedError(
             f"live Reviewer probe could not safely finish: {error};"
             f" resources retained: {resource_detail(worktree, resource)}"

@@ -9,6 +9,6 @@ dist/
 *.egg-info/
 .venv/
 
-# Agent Squad local state
+# Magi Squad local state
 /.agent-squad/
 /.agent-squad-review/

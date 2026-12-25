@@ -17,7 +17,7 @@ from tests._support import PROJECT_ROOT, add_src_to_path
 
 add_src_to_path()
 
-from agent_squad import __version__  # noqa: E402
+from magi_squad import __version__  # noqa: E402
 
 
 class PackagingTests(unittest.TestCase):
@@ -56,7 +56,7 @@ class PackagingTests(unittest.TestCase):
                     archive.extractfile(package_info).read())["Version"],
                     __version__)
                 for name in ("squad-implementer", "squad-reviewer"):
-                    path = f"agent_squad/skills/{name}/SKILL.md"
+                    path = f"magi_squad/skills/{name}/SKILL.md"
                     expected = (PROJECT_ROOT / "src" / path).read_bytes()
                     self.assertEqual(built.read(path), expected)
                     member = next(
@@ -76,7 +76,7 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(project["dynamic"], ["version"])
         self.assertEqual(
             pyproject["tool"]["setuptools"]["dynamic"]["version"],
-            {"attr": "agent_squad.__version__"},
+            {"attr": "magi_squad.__version__"},
         )
         self.assertEqual(project["dependencies"], [])
 

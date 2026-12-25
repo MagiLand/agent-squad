@@ -19,7 +19,7 @@ from tests.fixtures.fake_forgejo import recorded_hunks
 from tests.forge_support import (
     ForgeFixture, ForgejoFixture, finding, plumbing_commit,
 )
-from agent_squad.anchors import changed_lines, commentable_lines
+from magi_squad.anchors import changed_lines, commentable_lines
 
 OUTSIDE = "anchor is outside the right-side diff"
 # Thirty numbered lines; a case changes lines 2 and 20, so that Git's

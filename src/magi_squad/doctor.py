@@ -13,7 +13,7 @@ from . import events
 from .forge import Forge, PullRequest, make_forge
 from .herdr import HerdrClient, HerdrError, HerdrSessionError
 from .initialization import (
-    AgentSquadError,
+    MagiSquadError,
     LOCAL_EXCLUDE_PATTERNS,
     Repository,
     RetainedError,
@@ -50,7 +50,7 @@ def writable_directory(path: Path) -> Iterator[None]:
             directory.mkdir()
             created.append(directory)
         with tempfile.TemporaryFile(dir=path) as stream:
-            stream.write(b"agent-squad doctor write probe")
+            stream.write(b"magi-squad doctor write probe")
             stream.flush()
         yield
     finally:
@@ -58,7 +58,7 @@ def writable_directory(path: Path) -> Iterator[None]:
             try:
                 directory.rmdir()
             except OSError as error:
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"probe directory retained: {directory}: {error}"
                 ) from None
 
@@ -72,19 +72,19 @@ def probe_worktree(repository: Repository, root: Path) -> None:
                 repository.root, "worktree", "add", "--detach", str(path),
                 "HEAD",
             )
-        except AgentSquadError as error:
+        except MagiSquadError as error:
             # Git may have registered a partial checkout. Never recursively
             # delete it or remove a registration without a successful add.
             if any(w.root == path for w in list_worktrees(repository.root)):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     f"worktree probe failed; retained {path}: {error}"
                 ) from None
             path.rmdir()
             raise
         try:
             git_output(repository.root, "worktree", "remove", str(path))
-        except AgentSquadError as error:
-            raise AgentSquadError(
+        except MagiSquadError as error:
+            raise MagiSquadError(
                 f"worktree probe cleanup failed; retained {path}: {error}"
             ) from None
 
@@ -92,16 +92,16 @@ def probe_worktree(repository: Repository, root: Path) -> None:
 def check_skill_copy(home: Path, name: str) -> None:
     path = home / ".agents/skills" / name / "SKILL.md"
     if path.read_bytes() != packaged_skill(name):
-        raise AgentSquadError(f"installed skill differs from package: {path}")
+        raise MagiSquadError(f"installed skill differs from package: {path}")
 
 
 def check_skill_link(home: Path, name: str) -> None:
     link = home / ".claude/skills" / name
     target = home / ".agents/skills" / name
     if not link.is_symlink() or link.resolve() != target.resolve():
-        raise AgentSquadError(f"skill symlink must point to {target}: {link}")
+        raise MagiSquadError(f"skill symlink must point to {target}: {link}")
     if not (link / "SKILL.md").is_file():
-        raise AgentSquadError(f"skill symlink target is missing: {link}")
+        raise MagiSquadError(f"skill symlink target is missing: {link}")
 
 
 def check_code_review(home: Path) -> None:
@@ -121,7 +121,7 @@ def check_code_review(home: Path) -> None:
     if len(names) != 1 or re.fullmatch(
         rf"name:[ \t]+{scalar}[ \t]*(?:[ \t]+#.*)?", names[0]
     ) is None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"skill requires frontmatter name: code-review: {path}"
         )
 
@@ -179,24 +179,24 @@ def orphan_diagnostics(
                 try:
                     belongs = discover_git_worktree(
                         path).common == repository.common
-                except AgentSquadError:
+                except MagiSquadError:
                     belongs = False
             if belongs:
                 resources.append(("agent", name, int(match[1])))
-    cache: dict[int, PullRequest | AgentSquadError] = {}
+    cache: dict[int, PullRequest | MagiSquadError] = {}
     for kind, resource, number in resources:
         if number not in cache:
             try:
                 if forge is None:
-                    raise AgentSquadError("forge identity unavailable")
+                    raise MagiSquadError("forge identity unavailable")
                 pr = forge.pr(number)
                 if pr.number != number:
-                    raise AgentSquadError("forge returned a different PR")
+                    raise MagiSquadError("forge returned a different PR")
                 cache[number] = pr
-            except AgentSquadError as error:
+            except MagiSquadError as error:
                 cache[number] = error
         pr = cache[number]
-        if isinstance(pr, AgentSquadError):
+        if isinstance(pr, MagiSquadError):
             diagnostics.append(Diagnostic(
                 f"orphan {kind}", "fail",
                 f"cannot determine PR #{number} state for {resource}: {pr}",
@@ -212,13 +212,13 @@ def orphan_diagnostics(
     for path, number in issue_scratch:
         try:
             if forge is None:
-                raise AgentSquadError("forge identity unavailable")
+                raise MagiSquadError("forge identity unavailable")
             issue = forge.issue(number)
             if issue["number"] != number or issue["is_pull_request"]:
-                raise AgentSquadError("forge returned a different issue")
+                raise MagiSquadError("forge returned a different issue")
             if issue["state"] not in ("open", "closed"):
-                raise AgentSquadError("forge returned an invalid issue state")
-        except AgentSquadError as error:
+                raise MagiSquadError("forge returned an invalid issue state")
+        except MagiSquadError as error:
             diagnostics.append(Diagnostic(
                 "orphan issue scratch directory", "fail",
                 f"cannot determine issue #{number} state for {path}: {error}",
@@ -253,7 +253,7 @@ def diagnose(
         # Path.resolve uses RuntimeError for symlink cycles on Python 3.11/12.
         try:
             value = action()
-        except (AgentSquadError, OSError, ValueError, RuntimeError) as error:
+        except (MagiSquadError, OSError, ValueError, RuntimeError) as error:
             add(name, "fail", error)
             return False
         add(name, "pass", value or "verified")
@@ -270,7 +270,7 @@ def diagnose(
 
     try:
         repository = load_initialized_repository(start)
-    except (AgentSquadError, OSError, ValueError, RuntimeError) as error:
+    except (MagiSquadError, OSError, ValueError, RuntimeError) as error:
         add("repository and configuration", "fail", error)
         repository = None
     else:
@@ -285,12 +285,12 @@ def diagnose(
     def exclusions() -> None:
         path = repository.common / "info/exclude"
         if path.is_symlink():
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"local exclusions must not be a symlink: {path}")
         content = path.read_text(encoding="utf-8")
         if not all(p in content.splitlines() for p in LOCAL_EXCLUDE_PATTERNS):
-            raise AgentSquadError(
-                "local exclusions are missing; run agent-squad init")
+            raise MagiSquadError(
+                "local exclusions are missing; run magi-squad init")
 
     check("local exclusions", exclusions)
 
@@ -325,7 +325,7 @@ def diagnose(
                           "--heads", "origin", expected)
         if not any(line.split()[1:] == [expected]
                    for line in refs.splitlines()):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 f"base_branch does not exist on origin: {config.base_branch}")
         return config.base_branch
 
@@ -334,7 +334,7 @@ def diagnose(
     for role in ("implementer", "reviewer"):
         try:
             forge = make_forge(repository, role)
-        except AgentSquadError as error:
+        except MagiSquadError as error:
             add(f"{role} forge", "fail", error)
             continue
         if role == "implementer":
@@ -355,7 +355,7 @@ def diagnose(
                     # The lookup pr create makes before it writes (#174).
                     name = config.pr_hold_label
                     if forge.pr_label(name) is None:
-                        raise AgentSquadError(
+                        raise MagiSquadError(
                             f"pr_hold_label {name} is not a label the forge"
                             " can put on this repository's pull requests"
                         )
@@ -366,7 +366,7 @@ def diagnose(
                 def reviewer_write() -> str:
                     permission = forge.repository_permission()
                     if permission not in ("write", "admin"):
-                        raise AgentSquadError(
+                        raise MagiSquadError(
                             "Reviewer account requires repository write"
                             " permission"
                         )
@@ -439,13 +439,13 @@ def diagnose(
             "Herdr socket and inventory", "pass",
             "reachable from this process",
         )
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         add("Herdr socket and inventory", "fail", error)
     try:
         for diagnostic in orphan_diagnostics(repository, forges.get(
                 "implementer") or forges.get("reviewer"), snapshot):
             add(diagnostic.check, diagnostic.severity, diagnostic.detail)
-    except (AgentSquadError, OSError, ValueError, RuntimeError) as error:
+    except (MagiSquadError, OSError, ValueError, RuntimeError) as error:
         add("orphan resources", "fail", error)
 
     live = None
@@ -463,6 +463,6 @@ def diagnose(
         except RetainedError as error:
             retained = True
             add("live Reviewer", "fail", error)
-        except (AgentSquadError, OSError, ValueError) as error:
+        except (MagiSquadError, OSError, ValueError) as error:
             add("live Reviewer", "fail", error)
     return result(live, retained)

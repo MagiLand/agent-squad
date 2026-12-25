@@ -18,10 +18,10 @@ from tests._support import (
 
 add_src_to_path()
 
-from agent_squad.commands import (  # noqa: E402
+from magi_squad.commands import (  # noqa: E402
     OUTPUT_DIRECTORY_FLAGS, OutputTarget,
 )
-from agent_squad.forge import (  # noqa: E402
+from magi_squad.forge import (  # noqa: E402
     ForgeCall,
     ForgeError,
     ForgeUnavailable,
@@ -34,13 +34,13 @@ from agent_squad.forge import (  # noqa: E402
     repository_path,
     unavailable,
 )
-from agent_squad.github import (  # noqa: E402
+from magi_squad.github import (  # noqa: E402
     REVIEWS, CommandFailed, GitHub, actor, database_id, included_answer,
     literal_endpoint, parse_comment, parse_evidence, parse_pullrequest,
     parse_review, rest_pullrequest,
 )
-from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError, Repository,
+from magi_squad.initialization import (  # noqa: E402
+    MagiSquadError, Repository,
 )
 from tests.unit.test_conventions import (  # noqa: E402
     A,
@@ -243,7 +243,7 @@ class ForgeBoundaryTests(unittest.TestCase):
     def setUp(self) -> None:
         path = Path('/repo')
         self.repo = Repository(path, path, path / '.git', config())
-        self.executable = patch('agent_squad.github.shutil.which',
+        self.executable = patch('magi_squad.github.shutil.which',
                                 return_value='/fake/gh')
         self.executable.start()
         self.addCleanup(self.executable.stop)
@@ -252,7 +252,7 @@ class ForgeBoundaryTests(unittest.TestCase):
     def test_factory_selects_protocol_without_accessing_credentials(
         self,
     ) -> None:
-        from agent_squad.forge import Forge, make_forge
+        from magi_squad.forge import Forge, make_forge
 
         with patch.object(GitHub, '_run') as transport:
             for role in ('implementer', 'reviewer'):
@@ -268,9 +268,9 @@ class ForgeBoundaryTests(unittest.TestCase):
 
     def test_factory_selects_forgejo_without_reading_credentials(self) -> None:
         from dataclasses import replace
-        from agent_squad.forge import Forge, make_forge
-        from agent_squad.forgejo import Forgejo
-        from agent_squad.initialization import Configuration
+        from magi_squad.forge import Forge, make_forge
+        from magi_squad.forgejo import Forgejo
+        from magi_squad.initialization import Configuration
 
         data = config().to_dict()
         data["forge"].update(kind="forgejo", base_url="https://forge.example")
@@ -279,7 +279,7 @@ class ForgeBoundaryTests(unittest.TestCase):
         repository = replace(
             self.repo, configuration=Configuration.from_dict(data),
         )
-        with patch("agent_squad.forgejo.read_token") as credential:
+        with patch("magi_squad.forgejo.read_token") as credential:
             forge = make_forge(repository, "implementer")
             self.assertIsInstance(forge, Forge)
             self.assertIsInstance(forge, Forgejo)
@@ -291,8 +291,8 @@ class ForgeBoundaryTests(unittest.TestCase):
     def test_response_states_and_publication_events_are_adapter_owned(
         self,
     ) -> None:
-        from agent_squad.forge import ReviewState, requested_state
-        from agent_squad.github import review_event
+        from magi_squad.forge import ReviewState, requested_state
+        from magi_squad.github import review_event
 
         for wire, neutral, dismissed in (
             ('APPROVED', ReviewState.APPROVED, False),
@@ -322,7 +322,7 @@ class ForgeBoundaryTests(unittest.TestCase):
         # #187: the drafts prepare_review submits, named before any write,
         # in the order of the read; prepare_review submits exactly those.
         from dataclasses import replace
-        from agent_squad.forge import Evidence, Review, ReviewState
+        from magi_squad.forge import Evidence, Review, ReviewState
 
         def draft(ident, author='reviewer', state=ReviewState.PENDING):
             return Review(Evidence(ident, author, '2026-01-01T00:00:00Z',
@@ -363,10 +363,10 @@ class ForgeBoundaryTests(unittest.TestCase):
     def test_single_and_range_anchors_build_exact_publication_payloads(
         self,
     ) -> None:
-        from agent_squad.forge import (
+        from magi_squad.forge import (
             Anchor, ReviewComment, ReviewPublication, ReviewState,
         )
-        from agent_squad.github import anchor_payload
+        from magi_squad.github import anchor_payload
 
         for anchor, expected in (
             (Anchor('example.py', 4),
@@ -550,7 +550,7 @@ class ForgeBoundaryTests(unittest.TestCase):
     ) -> None:
         from contextlib import redirect_stderr
         from io import StringIO
-        from agent_squad.cli import main
+        from magi_squad.cli import main
 
         class UnsupportedForge:
             can_resolve_threads = False
@@ -563,9 +563,9 @@ class ForgeBoundaryTests(unittest.TestCase):
 
         errors = StringIO()
         with (
-            patch('agent_squad.cli.load_initialized_repository',
+            patch('magi_squad.cli.load_initialized_repository',
                   return_value=self.repo),
-            patch('agent_squad.cli.make_forge',
+            patch('magi_squad.cli.make_forge',
                   return_value=UnsupportedForge()),
             redirect_stderr(errors),
         ):
@@ -601,7 +601,7 @@ class ForgeBoundaryTests(unittest.TestCase):
 
     def test_display_labels_cannot_supply_or_remove_approval(self) -> None:
         from dataclasses import replace
-        from agent_squad.forge import ReviewState
+        from magi_squad.forge import ReviewState
         from tests.unit.test_conventions import review
 
         approved = replace(review(10), display_state='display only')
@@ -617,8 +617,8 @@ class ForgeBoundaryTests(unittest.TestCase):
         self,
     ) -> None:
         from unittest.mock import Mock
-        from agent_squad.forge import Forge
-        from agent_squad.merging import merge_pr
+        from magi_squad.forge import Forge
+        from magi_squad.merging import merge_pr
 
         forge = Mock(spec=Forge)
         forge.can_read_branch_rules = False
@@ -629,9 +629,9 @@ class ForgeBoundaryTests(unittest.TestCase):
         state = {'target': {'head': H}, 'approval': {'approved': True},
                  'closes_issue': True, 'reviews': []}
         with (
-            patch('agent_squad.merging.state_for', return_value=state),
-            patch('agent_squad.merging.check_merge_gate', return_value=False),
-            patch('agent_squad.merging.write_merge_record'),
+            patch('magi_squad.merging.state_for', return_value=state),
+            patch('magi_squad.merging.check_merge_gate', return_value=False),
+            patch('magi_squad.merging.write_merge_record'),
         ):
             result = merge_pr(self.repo, forge, 1)
         self.assertEqual(result['branch_rules'], {'visibility': 'not visible'})
@@ -655,7 +655,7 @@ class GraphQLReadTests(unittest.TestCase):
 
     def setUp(self) -> None:
         path = Path('/repo')
-        with patch('agent_squad.github.shutil.which',
+        with patch('magi_squad.github.shutil.which',
                    return_value='/fake/gh'):
             self.forge = GitHub(
                 Repository(path, path, path / '.git', config()), 'reviewer'
@@ -933,7 +933,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
 
     def setUp(self) -> None:
         path = Path('/repo')
-        with patch('agent_squad.github.shutil.which',
+        with patch('magi_squad.github.shutil.which',
                    return_value='/fake/gh'):
             self.forge = GitHub(
                 Repository(path, path, path / '.git', config()), 'reviewer'
@@ -942,7 +942,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
 
     def run_gh(self, arguments, stdout='', stderr='', body=None):
         result = subprocess.CompletedProcess(arguments, 1, stdout, stderr)
-        with patch('agent_squad.github.subprocess.run', return_value=result):
+        with patch('magi_squad.github.subprocess.run', return_value=result):
             return self.forge._run(arguments, authenticated=True, body=body)
 
     def failure(self, arguments, **options) -> ForgeError:
@@ -1016,7 +1016,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
     def test_timeout_of_a_forge_call_and_of_the_token_lookup(self) -> None:
         timeout = subprocess.TimeoutExpired('gh', 45)
         get = GitHub.arguments('/repos/o/r/pulls/1', 'GET', False)
-        with patch('agent_squad.github.subprocess.run',
+        with patch('magi_squad.github.subprocess.run',
                    side_effect=timeout):
             with self.assertRaises(ForgeUnavailable) as caught:
                 self.forge._run(get, authenticated=True)
@@ -1045,7 +1045,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
                                ('gh: HTTP 503', 'busy [redacted]'))):
             result = subprocess.CompletedProcess([], 1, answer, stderr)
             with self.subTest(stderr=stderr), \
-                    patch('agent_squad.github.subprocess.run',
+                    patch('magi_squad.github.subprocess.run',
                           return_value=result), \
                     self.assertRaises(ForgeUnavailable) as caught:
                 self.forge.raw_get('pulls/1?page=2')
@@ -1067,7 +1067,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
         every raw read (REV-6)."""
         result = subprocess.CompletedProcess(
             [], 1, b'', b'gh: \x1b[31mbusy (HTTP 503)\n')
-        with patch('agent_squad.github.subprocess.run', return_value=result), \
+        with patch('magi_squad.github.subprocess.run', return_value=result), \
                 self.assertRaises(ForgeUnavailable) as caught:
             self.forge.raw_get('pulls/1')
         self.assertEqual(caught.exception.status, 503)
@@ -1079,7 +1079,7 @@ class GitHubForgeFailureTests(unittest.TestCase):
         query = 'query SquadChecks($sha:GitObjectID!) {'
         result = subprocess.CompletedProcess(
             [], 1, '', 'unexpected end of JSON input')
-        with patch('agent_squad.github.subprocess.run', return_value=result):
+        with patch('magi_squad.github.subprocess.run', return_value=result):
             with self.assertRaises(ForgeUnavailable) as caught:
                 self.forge.graphql(query, {})
         assert_parts_in_order(self, str(caught.exception), (
@@ -1095,7 +1095,7 @@ class GitHubUndecodableOutputTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        with patch('agent_squad.github.shutil.which',
+        with patch('magi_squad.github.shutil.which',
                    return_value='/fake/gh'):
             self.forge = GitHub(Repository(
                 self.root, self.root, self.root / '.git', config(),
@@ -1165,8 +1165,8 @@ class GitHubBranchDeletionTests(unittest.TestCase):
         repo = Repository(path, path, path / '.git', config())
         self.clock = FakeClock()
         for patcher in (
-            patch('agent_squad.github.shutil.which', return_value='/fake/gh'),
-            patch('agent_squad.github.time', self.clock),
+            patch('magi_squad.github.shutil.which', return_value='/fake/gh'),
+            patch('magi_squad.github.time', self.clock),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1237,7 +1237,7 @@ class GitHubBranchDeletionTests(unittest.TestCase):
 
     def test_wait_never_sleeps_past_the_bound(self) -> None:
         self.clock.now = 0.25
-        with patch('agent_squad.github.AUTO_DELETION_WAIT', 2.5):
+        with patch('magi_squad.github.AUTO_DELETION_WAIT', 2.5):
             self.delete(
                 self.ref(), self.repository(delete_branch_on_merge=True),
                 *[self.ref()] * 3, None, self.absent(),
@@ -1354,10 +1354,10 @@ class IssueListingTests(unittest.TestCase):
     """The GitHub reads behind ``issue list`` (#164)."""
 
     def setUp(self) -> None:
-        from agent_squad.forge import IssueQuery, Milestone
+        from magi_squad.forge import IssueQuery, Milestone
 
         path = Path('/repo')
-        with patch('agent_squad.github.shutil.which',
+        with patch('magi_squad.github.shutil.which',
                    return_value='/fake/gh'):
             self.forge = GitHub(
                 Repository(path, path, path / '.git', config()), 'reviewer'
@@ -1369,7 +1369,7 @@ class IssueListingTests(unittest.TestCase):
         return [{'repository': {'issues': value}} for value in pages]
 
     def test_milestones_read_every_state_and_page(self) -> None:
-        from agent_squad.forge import Milestone
+        from magi_squad.forge import Milestone
 
         rows = [{'number': i, 'title': f'v{i}', 'state': 'open'}
                 for i in range(1, 101)]
@@ -1394,7 +1394,7 @@ class IssueListingTests(unittest.TestCase):
                     self.forge.milestones()
 
     def test_issue_milestone_is_read_and_checked(self) -> None:
-        from agent_squad.github import parse_issue
+        from magi_squad.github import parse_issue
 
         base = dict(forge_evidence('Body'), number=7, title='T',
                     state='open', labels=[])
@@ -1455,7 +1455,7 @@ class IssueListingTests(unittest.TestCase):
         ])
         open_text, _, closed_text = (
             call.args[0] for call in gql.call_args_list)
-        from agent_squad.github import CLOSING_PRS, selection
+        from magi_squad.github import CLOSING_PRS, selection
 
         self.assertNotIn('closedByPullRequestsReferences', open_text)
         # The texts differ only by the closing pull requests' selection.
@@ -1527,7 +1527,7 @@ class IssueListingTests(unittest.TestCase):
     ) -> None:
         # PR #167 REV-2: the first page came with the listing, so a refused
         # further page leaves only that issue's closing pull requests unknown.
-        from agent_squad.github import CommandFailed
+        from magi_squad.github import CommandFailed
 
         def nodes() -> list[dict]:
             return self.listing(page([
@@ -1619,7 +1619,7 @@ class ForgeGetBoundaryTests(unittest.TestCase):
             ("%68ooks", "webhooks"),
         ):
             with self.subTest(path=path):
-                with self.assertRaisesRegex(AgentSquadError, message):
+                with self.assertRaisesRegex(MagiSquadError, message):
                     repository_path(path)
 
     def test_only_one_json_or_text_type_prints(self) -> None:
@@ -1761,15 +1761,15 @@ class ForgeGetBoundaryTests(unittest.TestCase):
         (scratch / "out").write_bytes(b"earlier")
         target = self.target(scratch, scratch)
         failure = OSError(errno.EIO, "Input/output error")
-        for error, raised in ((failure, AgentSquadError),
+        for error, raised in ((failure, MagiSquadError),
                               (KeyboardInterrupt(), KeyboardInterrupt)):
             for place in ("replace", "fdopen"):
                 with self.subTest(error=error, place=place):
-                    with patch(f"agent_squad.commands.os.{place}",
+                    with patch(f"magi_squad.commands.os.{place}",
                                side_effect=error):
                         with self.assertRaises(raised) as caught:
                             target.publish(b"answer")
-                    if raised is AgentSquadError:
+                    if raised is MagiSquadError:
                         self.assertIn("cannot write --output",
                                       str(caught.exception))
                     self.assertEqual((scratch / "out").read_bytes(),
@@ -1781,7 +1781,7 @@ class ForgeGetBoundaryTests(unittest.TestCase):
         (scratch / "moved").mkdir()
         target = self.target(scratch, scratch / "moved")
         (scratch / "moved").rename(outside / "moved")
-        with self.assertRaisesRegex(AgentSquadError, "inside scratch_root"):
+        with self.assertRaisesRegex(MagiSquadError, "inside scratch_root"):
             target.publish(b"answer")
         self.assertEqual(os.listdir(outside / "moved"), [])
 

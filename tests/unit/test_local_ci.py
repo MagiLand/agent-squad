@@ -11,13 +11,13 @@ from tests._support import add_src_to_path
 
 add_src_to_path()
 
-from agent_squad.conventions import (  # noqa: E402
+from magi_squad.conventions import (  # noqa: E402
     first_line, parse_line, render_line,
 )
-from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError, LocalCIConfiguration,
+from magi_squad.initialization import (  # noqa: E402
+    MagiSquadError, LocalCIConfiguration,
 )
-from agent_squad.local_ci import (  # noqa: E402
+from magi_squad.local_ci import (  # noqa: E402
     MARK_NAME, Checkout, Log, Reason, Run, code, comment_body, duration,
     excluded_files, is_executable, read_log, read_plain, refusal_text, shown,
     system_text,
@@ -121,7 +121,7 @@ class ExcludedFilesTests(unittest.TestCase):
                         patch.dict(os.environ, variables):
                     self.assertEqual(
                         is_executable(self.repo.root, head, name), expected)
-        with self.assertRaises(AgentSquadError):
+        with self.assertRaises(MagiSquadError):
             is_executable(self.repo.root, HEAD, "good")
 
 
@@ -179,7 +179,7 @@ class CommentTests(unittest.TestCase):
         for fields in ({"head": HEAD[:7], "result": "passed"},
                        {"head": HEAD, "result": "green"}):
             with self.subTest(fields=fields), self.assertRaises(
-                AgentSquadError
+                MagiSquadError
             ):
                 render_line("local_ci", **fields)
 
@@ -221,7 +221,7 @@ class CommentTests(unittest.TestCase):
             self.assertFalse(checkout.path.exists())
 
     def test_the_system_is_named_with_version_and_machine(self) -> None:
-        with patch("agent_squad.local_ci.platform") as platform:
+        with patch("magi_squad.local_ci.platform") as platform:
             platform.machine.return_value = "x86_64"
             platform.release.return_value = "6.8.0"
             platform.system.return_value = "Linux"

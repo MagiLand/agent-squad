@@ -13,13 +13,13 @@ from tests.forge_support import ForgeFixture, ForgejoFixture
 
 add_src_to_path()
 
-from agent_squad.commands import (  # noqa: E402
+from magi_squad.commands import (  # noqa: E402
     FAILED_LOG_LINES,
     LOG_REASON_LENGTH,
     pr_checks,
 )
-from agent_squad.forge import make_forge  # noqa: E402
-from agent_squad.initialization import (  # noqa: E402
+from magi_squad.forge import make_forge  # noqa: E402
+from magi_squad.initialization import (  # noqa: E402
     load_initialized_repository,
 )
 
@@ -407,7 +407,7 @@ class GitHubFailedLogTests(LogFixtureMixin, unittest.TestCase):
             "logs": {"12": GITHUB_LOG},
         })
         result = self.f.run(
-            [sys.executable, "-m", "agent_squad", "pr", "checks", "--pr", "1",
+            [sys.executable, "-m", "magi_squad", "pr", "checks", "--pr", "1",
              "--failed-logs"], cwd=self.f.worktree,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -438,7 +438,7 @@ class GitHubFailedLogTests(LogFixtureMixin, unittest.TestCase):
         })
         with patch.dict(self.f.env, {"PYTHONIOENCODING": "ascii"}):
             result = self.f.run(
-                [sys.executable, "-m", "agent_squad", "pr", "checks",
+                [sys.executable, "-m", "magi_squad", "pr", "checks",
                  "--pr", "1", "--failed-logs"], cwd=self.f.worktree,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -465,7 +465,7 @@ class GitHubFailedLogTests(LogFixtureMixin, unittest.TestCase):
         clock = FakeClock()
         with patch.dict(os.environ, self.f.env, clear=True):
             repository = load_initialized_repository(self.f.repo)
-            with patch("agent_squad.commands.time", clock):
+            with patch("magi_squad.commands.time", clock):
                 result = pr_checks(
                     make_forge(repository, "implementer"), 1, 60,
                     failed_logs=True,

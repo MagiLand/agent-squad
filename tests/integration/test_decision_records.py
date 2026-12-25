@@ -8,7 +8,7 @@ import unittest
 from tests.forge_support import (
     ForgeFixture, ForgejoFixture, TASK, finding, is_write,
 )
-from agent_squad.conventions import MERGE_INSTRUCTION
+from magi_squad.conventions import MERGE_INSTRUCTION
 
 GENERAL = ("--finding", "none")
 HOLD = {"merge-hold": "Item 3: changes merge authority."}
@@ -312,7 +312,7 @@ class DecisionRecordTests(unittest.TestCase):
         [stale] = [d for d in f.status()["diagnostics"]
                    if d["kind"] == "task_body_stale"]
         program, *words = stale["repair"].split()
-        self.assertEqual(program, "agent-squad")
+        self.assertEqual(program, "magi-squad")
         files = {"<same-task-file>": task,
                  "<decision-file>": f.write("repair.md", QUOTE)}
         repaired = f.cli(*(files.get(word, word) for word in words))

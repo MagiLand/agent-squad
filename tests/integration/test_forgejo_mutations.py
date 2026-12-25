@@ -39,7 +39,7 @@ class ForgejoMutationTests(unittest.TestCase):
 
     def merge(self, expected=0, *options):
         result = self.f.run([
-            sys.executable, "-m", "agent_squad", "pr", "merge", "--as",
+            sys.executable, "-m", "magi_squad", "pr", "merge", "--as",
             "implementer", "--pr", "1", "--json", *options,
         ], cwd=self.f.repo)
         self.assertEqual(result.returncode, expected,
@@ -615,7 +615,7 @@ class ForgejoMutationTests(unittest.TestCase):
         self.assertEqual(result["merge_record"]["result"], "kept")
         self.assertTrue(record.exists())
         self.assertEqual(result["cleanup_command"],
-                         "agent-squad pr cleanup --as implementer --pr 1")
+                         "magi-squad pr cleanup --as implementer --pr 1")
         self.assertTrue(f.worktree.exists())
         self.assertEqual(f.git("rev-parse", "origin/issue-1"), self.head)
         f.settings(branch_delete_403=False)
@@ -671,7 +671,7 @@ class ForgejoMutationTests(unittest.TestCase):
         self.assertEqual(result["merge_record"]["result"], "kept")
         self.assertTrue((f.repo / ".git/agent-squad-merge-pr1.json").exists())
         self.assertEqual(result["cleanup_command"],
-                         "agent-squad pr cleanup --as implementer --pr 1")
+                         "magi-squad pr cleanup --as implementer --pr 1")
         self.assertTrue(f.worktree.exists())
         self.assertEqual(f.git("rev-parse", "origin/issue-1"), self.head)
 
@@ -684,7 +684,7 @@ class ForgejoMutationTests(unittest.TestCase):
         self.assertTrue(result["resources_retained"])
         self.assertIn("merge submitted; confirmation failed", result["error"])
         self.assertEqual(result["cleanup_command"],
-                         "agent-squad pr cleanup --as implementer --pr 1")
+                         "magi-squad pr cleanup --as implementer --pr 1")
         self.assertTrue(f.worktree.exists())
         self.assertEqual(f.git("rev-parse", "origin/issue-1"), self.head)
         self.assertTrue(f.read_model()["prs"]["1"]["merged"])
@@ -702,7 +702,7 @@ class ForgejoMutationTests(unittest.TestCase):
     def cleanup(self, expected=0):
         start = len(self.f.read_model()["calls"])
         result = self.f.run([
-            sys.executable, "-m", "agent_squad", "pr", "cleanup", "--as",
+            sys.executable, "-m", "magi_squad", "pr", "cleanup", "--as",
             "implementer", "--pr", "1", "--json",
         ], cwd=self.f.repo)
         self.assertEqual(result.returncode, expected,

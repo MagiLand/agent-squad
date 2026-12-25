@@ -674,7 +674,7 @@ class ReviewerTests(unittest.TestCase):
         expected_message = (
             f"AGENT_SQUAD/0.5.0 REVIEW_RESULT pr=1 head={self.head}"
             " verdict=approved\n"
-            "Run agent-squad status --pr 1 --json and follow its derived"
+            "Run magi-squad status --pr 1 --json and follow its derived"
             " next_action under the squad-implementer skill."
         )
         scenarios = (

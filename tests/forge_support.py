@@ -83,7 +83,7 @@ def is_write(call: dict) -> bool:
 class ForgeFixture:
     def __init__(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(
-            prefix="agent-squad-forge-"
+            prefix="magi-squad-forge-"
         )
         self.root = Path(self.temporary.name).resolve()
         self.repo = self.root / "repository"
@@ -183,7 +183,7 @@ class ForgeFixture:
 
     def prepare_skills(self) -> None:
         """Provide local prerequisites without reading the user's HOME."""
-        from agent_squad.skills import SKILL_NAMES, packaged_skill
+        from magi_squad.skills import SKILL_NAMES, packaged_skill
 
         self.home = Path(self.env["HOME"])
         for name in SKILL_NAMES:
@@ -316,11 +316,11 @@ class ForgeFixture:
         self, *args: str, expected: int = 0, cwd: Path | None = None
     ) -> dict:
         result = self.run(
-            [sys.executable, "-m", "agent_squad", *args, "--json"],
+            [sys.executable, "-m", "magi_squad", *args, "--json"],
             cwd=cwd or self.worktree,
         )
         self.history.append(
-            {"command": ["agent-squad", *args], "exit": result.returncode}
+            {"command": ["magi-squad", *args], "exit": result.returncode}
         )
         if result.returncode != expected:
             raise AssertionError(
@@ -521,7 +521,7 @@ class ForgejoFixture(ForgeFixture):
         self.configure()
 
     def configure(self) -> None:
-        from agent_squad.initialization import Configuration
+        from magi_squad.initialization import Configuration
 
         tokens = {}
         for role, account in (

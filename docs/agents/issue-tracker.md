@@ -1,8 +1,8 @@
 # Issue Tracker: GitHub
 
-Issues and specifications for this repository live in GitHub Issues. Use the `gh` CLI from within the repository so it resolves `MagiLand/agent-squad` from the configured remote.
+Issues and specifications for this repository live in GitHub Issues. Use the `gh` CLI from within the repository so it resolves `MagiLand/magi-squad` from the configured remote.
 
-File issues only into `MagiLand/agent-squad`, never into `mattpocock/skills`, the repository the engineering skills come from. Before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner`.
+File issues only into `MagiLand/magi-squad`, never into `mattpocock/skills`, the repository the engineering skills come from. Before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner`.
 
 ## Common operations
 
@@ -33,10 +33,10 @@ Create implementation tickets in dependency order so blocking relationships can 
 
 Triage writes its result into the issue body, because the body is what the implementation agent builds from.
 
-1. **The body is the Task.** `agent-squad pr create` copies the issue body into the pull request’s `## Task` section without rewording, and copies nothing else ([spec §7.2](../agent-squad-spec.md#72-pr-body)). A later Developer comment that changes what to build means the issue is no longer the Task, so the Implementer must draft a Task and wait for the Developer’s approval before coding. Triage comments are posted from the Developer’s account, so they count as Developer comments.
-2. **Triage edits the body.** When triage settles open points, changes acceptance criteria, or otherwise changes what to build, rewrite the issue body with `gh issue edit <N> --body-file <file>` so that the body alone is the complete brief: objective, what to build, acceptance criteria, constraints, and out-of-scope items. Keep the original problem statement and evidence in the body; GitHub keeps the edit history. Write each criterion for the way the Reviewer judges it. The Reviewer judges an unmet criterion by ordinary use, as the severity block defines it ([spec §12.3](../agent-squad-spec.md#123-squad-reviewer-mandatory-rules) rule 6): what the repository's documentation and its recorded forge behaviour describe. Triage counts every fault path that they describe as ordinary use, however rare the fault. A criterion that must also hold outside ordinary use describes that very input, fault, or sequence of events. A criterion that need not hold on a described fault path says that best effort is enough there. A criterion that puts a limit on code that already exists, such as a deadline, a cancellation, or a lock that the code must respect, also states its reach: the functions, loops, or steps that must respect the limit, and what may still happen outside them, for example that work already running may finish. “All” or “every” states no reach by itself: the criterion also gives the list, or a rule or a command that yields a finite one.
+1. **The body is the Task.** `magi-squad pr create` copies the issue body into the pull request’s `## Task` section without rewording, and copies nothing else ([spec §7.2](../magi-squad-spec.md#72-pr-body)). A later Developer comment that changes what to build means the issue is no longer the Task, so the Implementer must draft a Task and wait for the Developer’s approval before coding. Triage comments are posted from the Developer’s account, so they count as Developer comments.
+2. **Triage edits the body.** When triage settles open points, changes acceptance criteria, or otherwise changes what to build, rewrite the issue body with `gh issue edit <N> --body-file <file>` so that the body alone is the complete brief: objective, what to build, acceptance criteria, constraints, and out-of-scope items. Keep the original problem statement and evidence in the body; GitHub keeps the edit history. Write each criterion for the way the Reviewer judges it. The Reviewer judges an unmet criterion by ordinary use, as the severity block defines it ([spec §12.3](../magi-squad-spec.md#123-squad-reviewer-mandatory-rules) rule 6): what the repository's documentation and its recorded forge behaviour describe. Triage counts every fault path that they describe as ordinary use, however rare the fault. A criterion that must also hold outside ordinary use describes that very input, fault, or sequence of events. A criterion that need not hold on a described fault path says that best effort is enough there. A criterion that puts a limit on code that already exists, such as a deadline, a cancellation, or a lock that the code must respect, also states its reach: the functions, loops, or steps that must respect the limit, and what may still happen outside them, for example that work already running may finish. “All” or “every” states no reach by itself: the criterion also gives the list, or a rule or a command that yields a finite one.
 3. **The triage comment holds evidence only.** The `## Triage` comment records what was verified: on `main` at which commit, with which probe, and with what result. Its first paragraph after the AI disclaimer says that the body holds the brief and that the comment changes nothing.
-4. **Later changes follow the same rule.** A scope change after an issue is `ready-for-agent` edits the body, and a short comment says what changed and that the body now holds the change. Once a pull request is open, editing the body no longer changes its Task; the Task then changes only by a Developer instruction recorded with `agent-squad decision post --task` (spec §7.2 and §7.6).
+4. **Later changes follow the same rule.** A scope change after an issue is `ready-for-agent` edits the body, and a short comment says what changed and that the body now holds the change. Once a pull request is open, editing the body no longer changes its Task; the Task then changes only by a Developer instruction recorded with `magi-squad decision post --task` (spec §7.2 and §7.6).
 
 ## Blocking relationships
 
@@ -44,17 +44,17 @@ Use GitHub’s native issue dependencies:
 
 - Add a blocker when creating an issue: `gh issue create --blocked-by <number>,<number> ...`
 - Add a blocker afterwards: `gh issue edit <blocked-number> --add-blocked-by <blocker-number>`
-- Count open blockers: `gh api repos/MagiLand/agent-squad/issues/<number> --jq .issue_dependencies_summary.blocked_by`. The count covers open blockers only, so 0 means the issue can start. `gh issue view <number> --json blockedBy` also lists closed blockers, so filter it with `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
+- Count open blockers: `gh api repos/MagiLand/magi-squad/issues/<number> --jq .issue_dependencies_summary.blocked_by`. The count covers open blockers only, so 0 means the issue can start. `gh issue view <number> --json blockedBy` also lists closed blockers, so filter it with `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 
 With a `gh` older than 2.94, add the dependency through the REST API:
 
 1. Resolve the blocking issue’s numeric database ID:
 
-   `gh api repos/MagiLand/agent-squad/issues/<number> --jq .id`
+   `gh api repos/MagiLand/magi-squad/issues/<number> --jq .id`
 
 2. Add the dependency:
 
-   `gh api --method POST repos/MagiLand/agent-squad/issues/<blocked-number>/dependencies/blocked_by -F issue_id=<blocker-database-id>`
+   `gh api --method POST repos/MagiLand/magi-squad/issues/<blocked-number>/dependencies/blocked_by -F issue_id=<blocker-database-id>`
 
 The database ID is not the visible issue number or GraphQL node ID. If native dependencies are unavailable, add `Blocked by: #<number>` to the issue body.
 

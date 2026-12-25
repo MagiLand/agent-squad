@@ -101,7 +101,7 @@ class SubprocessRuleTests(unittest.TestCase):
 class InterfaceRuleTests(unittest.TestCase):
     def test_public_functions_in_the_package_are_annotated(self) -> None:
         found = []
-        for path in sorted((PROJECT_ROOT / "src/agent_squad").rglob("*.py")):
+        for path in sorted((PROJECT_ROOT / "src/magi_squad").rglob("*.py")):
             for node in ast.walk(parse(path)):
                 if not isinstance(
                         node, (ast.FunctionDef, ast.AsyncFunctionDef)):

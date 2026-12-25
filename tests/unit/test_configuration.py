@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.unit.test_conventions import config
-from agent_squad.initialization import (
+from magi_squad.initialization import (
     Configuration,
     ConfigurationError,
     Repository,
@@ -39,15 +39,15 @@ class ConfigurationTests(unittest.TestCase):
                 return "git@unknown-alias:prefix/Owner/repository.git"
 
             with (
-                patch("agent_squad.initialization.discover_git_worktree",
+                patch("magi_squad.initialization.discover_git_worktree",
                       return_value=repository),
-                patch("agent_squad.initialization.git_output",
+                patch("magi_squad.initialization.git_output",
                       side_effect=local_git),
-                patch("agent_squad.initialization.list_worktrees",
+                patch("magi_squad.initialization.list_worktrees",
                       return_value=(Worktree(primary, "a" * 40, "main"),)),
-                patch("agent_squad.forgejo.list_worktrees",
+                patch("magi_squad.forgejo.list_worktrees",
                       return_value=(Worktree(primary, "a" * 40, "main"),)),
-                patch("agent_squad.forge.make_forge") as factory,
+                patch("magi_squad.forge.make_forge") as factory,
             ):
                 for role in ("implementer", "reviewer"):
                     with self.subTest(role=role):
@@ -278,7 +278,7 @@ class ConfigurationTests(unittest.TestCase):
                 Worktree(sibling, "a" * 40, None),
             )
             with patch(
-                "agent_squad.initialization.list_worktrees", return_value=trees
+                "magi_squad.initialization.list_worktrees", return_value=trees
             ):
                 validate_roots(repo, writable=True)
                 for first, second in [
@@ -333,7 +333,7 @@ class ConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "config.json"
             with patch(
-                "agent_squad.initialization.os.replace",
+                "magi_squad.initialization.os.replace",
                 side_effect=OSError("injected"),
             ):
                 with self.assertRaises(OSError):
@@ -390,7 +390,7 @@ class LegacyIdentityKeyTests(unittest.TestCase):
                 data[key] = value
                 with self.assertRaisesRegex(ConfigurationError, (
                     self.REMOVED + "; move config.json aside and rerun"
-                    " agent-squad init with two accounts$"
+                    " magi-squad init with two accounts$"
                 )):
                     Configuration.from_dict(data)
         with self.assertRaisesRegex(ConfigurationError, self.REMOVED):

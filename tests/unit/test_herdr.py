@@ -14,7 +14,7 @@ from tests._support import PROJECT_ROOT, add_src_to_path
 
 add_src_to_path()
 
-from agent_squad.herdr import (  # noqa: E402
+from magi_squad.herdr import (  # noqa: E402
     HerdrClient,
     HerdrError,
     HerdrSessionError,
@@ -23,7 +23,7 @@ from agent_squad.herdr import (  # noqa: E402
     reviewer_name,
     stopped_message,
 )
-from agent_squad.initialization import AgentKind, AgentSquadError  # noqa: E402
+from magi_squad.initialization import AgentKind, MagiSquadError  # noqa: E402
 
 H, B = "a" * 40, "b" * 40
 
@@ -42,16 +42,16 @@ class HandoffTemplateTests(unittest.TestCase):
     def test_result_sentences_are_verbatim(self) -> None:
         expected = {
             "approved": (
-                "Run agent-squad status --pr 43 --json and follow its derived"
+                "Run magi-squad status --pr 43 --json and follow its derived"
                 " next_action under the squad-implementer skill."
             ),
             "changes_requested": (
-                "Run agent-squad status --pr 43, evaluate every blocking"
+                "Run magi-squad status --pr 43, evaluate every blocking"
                 " thread on the PR, and record dispositions before requesting"
                 " another review."
             ),
             "needs_human": (
-                "Run agent-squad status --pr 43 and relay the decision"
+                "Run magi-squad status --pr 43 and relay the decision"
                 " required to the Developer."
             ),
         }
@@ -79,7 +79,7 @@ class HandoffTemplateTests(unittest.TestCase):
                 stopped_message(43, H, reason),
                 f"AGENT_SQUAD/0.5.0 STOPPED pr=43 head={H}"
                 f" reason={reason}\nAutomated review has stopped; run"
-                " agent-squad status --pr 43 and relay the reason and the"
+                " magi-squad status --pr 43 and relay the reason and the"
                 " remaining problems to the Developer.",
             )
 
@@ -99,23 +99,23 @@ class HandoffTemplateTests(unittest.TestCase):
             ):
                 with (
                     self.subTest(head=head),
-                    self.assertRaises(AgentSquadError),
+                    self.assertRaises(MagiSquadError),
                 ):
                     render()
         for pr in (0, -1, "01", "1", True, 10**30):
-            with self.subTest(pr=pr), self.assertRaises(AgentSquadError):
+            with self.subTest(pr=pr), self.assertRaises(MagiSquadError):
                 reviewer_name(pr, H)
         for base in ("main", B[:7], B.upper(), B + "\n"):
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 request_line(AgentKind.CODEX, 1, H, base, "implementer")
         for name in ("", "Implementer", "implementer extra", "x" * 33):
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 request_line(AgentKind.CODEX, 1, H, B, name)
         for verdict in ("APPROVED", "approve", "approved extra", "approved\n"):
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 result_message(1, H, verdict)
         for reason in ("other", "Budget", "budget extra", "budget\n"):
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 stopped_message(1, H, reason)
 
 
@@ -134,7 +134,7 @@ class PaneDirectoryTests(unittest.TestCase):
         self.other.mkdir()
 
     def inside(self, path: Path | str) -> bool:
-        from agent_squad.reviewer import (
+        from magi_squad.reviewer import (
             directory_in_checkout, placed_directory,
         )
 
@@ -143,7 +143,7 @@ class PaneDirectoryTests(unittest.TestCase):
             placed_directory(str(self.checkout)))
 
     def refused(self, path: Path | str) -> str:
-        from agent_squad.initialization import RetainedError
+        from magi_squad.initialization import RetainedError
 
         with self.assertRaises(RetainedError) as caught:
             self.inside(path)
@@ -161,7 +161,7 @@ class PaneDirectoryTests(unittest.TestCase):
     def test_directories_are_placed_by_name_and_through_symlinks(
         self,
     ) -> None:
-        from agent_squad.reviewer import placed_directory
+        from magi_squad.reviewer import placed_directory
 
         link = self.root / "link"
         link.symlink_to(self.checkout)
@@ -351,7 +351,7 @@ class PaneDirectoryTests(unittest.TestCase):
 
     def unused(self, path: Path, **inventory: list):
         from unittest.mock import Mock
-        from agent_squad.reviewer import remove_unused_checkout
+        from magi_squad.reviewer import remove_unused_checkout
 
         worktree = Mock(path=path)
         return worktree, lambda: remove_unused_checkout(
@@ -359,7 +359,7 @@ class PaneDirectoryTests(unittest.TestCase):
             {"workspaces": [], "panes": [], "agents": [], **inventory})
 
     def test_checkout_is_removed_only_when_nothing_uses_it(self) -> None:
-        from agent_squad.initialization import RetainedError
+        from magi_squad.initialization import RetainedError
 
         loop = self.root / "loop"
         loop.symlink_to(loop.name)
@@ -441,8 +441,8 @@ class PaneDirectoryTests(unittest.TestCase):
         self.assertIs(remove(), worktree.remove.return_value)
 
     def test_incomplete_inventory_removes_nothing(self) -> None:
-        from agent_squad.herdr import HerdrError
-        from agent_squad.reviewer import remove_unused_checkout
+        from magi_squad.herdr import HerdrError
+        from magi_squad.reviewer import remove_unused_checkout
         from unittest.mock import Mock
 
         complete = {"workspaces": [], "panes": [], "agents": []}
@@ -458,8 +458,8 @@ class PaneDirectoryTests(unittest.TestCase):
 class LaunchGateTests(unittest.TestCase):
     def test_every_launch_gate_refuses_before_resource_creation(self) -> None:
         from unittest.mock import Mock, call, patch
-        from agent_squad.initialization import GateError
-        from agent_squad.reviewer import launch
+        from magi_squad.initialization import GateError
+        from magi_squad.reviewer import launch
 
         names = (
             "not_pushed",
@@ -478,8 +478,8 @@ class LaunchGateTests(unittest.TestCase):
             client = Mock()
             with (
                 self.subTest(gate=name),
-                patch("agent_squad.reviewer.state_for", return_value=state),
-                patch("agent_squad.reviewer.ReviewWorktree.create") as create,
+                patch("magi_squad.reviewer.state_for", return_value=state),
+                patch("magi_squad.reviewer.ReviewWorktree.create") as create,
             ):
                 with self.assertRaisesRegex(GateError, name):
                     launch(Mock(), Mock(), 1, client=client)
@@ -489,8 +489,8 @@ class LaunchGateTests(unittest.TestCase):
 
     def test_task_amendment_only_bypasses_same_head_gate(self) -> None:
         from unittest.mock import Mock, patch
-        from agent_squad.initialization import GateError
-        from agent_squad.reviewer import launch
+        from magi_squad.initialization import GateError
+        from magi_squad.reviewer import launch
 
         state = {
             "gates": {
@@ -503,8 +503,8 @@ class LaunchGateTests(unittest.TestCase):
             "pr": {"merged": False, "state": "open"},
         }
         with (
-            patch("agent_squad.reviewer.state_for", return_value=state),
-            patch("agent_squad.reviewer.git_output", return_value=""),
+            patch("magi_squad.reviewer.state_for", return_value=state),
+            patch("magi_squad.reviewer.git_output", return_value=""),
         ):
             with self.assertRaisesRegex(GateError, "scope is empty"):
                 launch(Mock(), Mock(), 1, client=Mock())
@@ -517,8 +517,8 @@ class LaunchGateTests(unittest.TestCase):
         # the launch must not depend on it. A name selects only a worktree
         # of this PR that lies directly in the worktree root.
         from unittest.mock import Mock, patch
-        from agent_squad import reviewer
-        from agent_squad.initialization import (
+        from magi_squad import reviewer
+        from magi_squad.initialization import (
             Repository, RetainedError, Worktree,
         )
 
@@ -569,14 +569,14 @@ class LaunchGateTests(unittest.TestCase):
 
     def test_busy_shell_retry_is_bounded(self) -> None:
         from unittest.mock import Mock, patch
-        from agent_squad.herdr import HerdrCommandError
-        from agent_squad.reviewer import start_reviewer
+        from magi_squad.herdr import HerdrCommandError
+        from magi_squad.reviewer import start_reviewer
 
         client = Mock()
         client.start_agent.side_effect = HerdrCommandError(
             "busy", "agent_pane_busy"
         )
-        with patch("agent_squad.reviewer.time.monotonic", side_effect=[0, 6]):
+        with patch("magi_squad.reviewer.time.monotonic", side_effect=[0, 6]):
             with self.assertRaises(HerdrCommandError):
                 start_reviewer(Mock(), client, {"pane_id": "p1"}, ())
         client.start_agent.assert_called_once()
@@ -586,7 +586,7 @@ class SessionResolutionTests(unittest.TestCase):
     """The §8.2 rule against the fake's sessions and a real Git repository."""
 
     def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory(prefix="agent-squad-herdr-")
+        temporary = tempfile.TemporaryDirectory(prefix="magi-squad-herdr-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.primary = self.root / "repository"
@@ -884,7 +884,7 @@ class SessionResolutionTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, inherited),
-            patch("agent_squad.herdr.subprocess.run", side_effect=run),
+            patch("magi_squad.herdr.subprocess.run", side_effect=run),
         ):
             self.client().snapshot()
         self.assertEqual(seen, [

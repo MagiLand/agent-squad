@@ -1,6 +1,6 @@
-# Agent Squad
+# Magi Squad
 
-Agent Squad carries an issue from implementation through review to merge with
+Magi Squad carries an issue from implementation through review to merge with
 two agents, an Implementer and a Reviewer, under the Developer's authority.
 
 ## Language

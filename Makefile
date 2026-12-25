@@ -15,7 +15,7 @@ smoke:
 	$(TEST_PATH)$(PYTHON) scripts/run-smoke-tests
 
 doctor:
-	PYTHONPATH="$(CURDIR)/src" $(PYTHON) -m agent_squad doctor
+	PYTHONPATH="$(CURDIR)/src" $(PYTHON) -m magi_squad doctor
 
 # pycodestyle finds only *.py files in a directory, so the Python scripts
 # without an extension are named explicitly. The commit check compares with

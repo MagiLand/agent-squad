@@ -15,7 +15,7 @@ import unicodedata
 
 from urllib.parse import unquote
 
-from .initialization import AgentSquadError, Repository
+from .initialization import MagiSquadError, Repository
 from .validation import JsonValidator
 
 
@@ -35,10 +35,10 @@ def requested_state(verdict: str) -> ReviewState:
         return ReviewState.COMMENTED
     if verdict in (ReviewState.APPROVED, ReviewState.CHANGES_REQUESTED):
         return ReviewState(verdict)
-    raise AgentSquadError(f"invalid review verdict: {verdict}")
+    raise MagiSquadError(f"invalid review verdict: {verdict}")
 
 
-class ForgeError(AgentSquadError):
+class ForgeError(MagiSquadError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
@@ -418,35 +418,35 @@ def repository_path(path: str) -> str:
     rules apply to the part before the first ``?``.
     """
     if _SCHEME.match(path) or "://" in path:
-        raise AgentSquadError("forge get takes a path, not a URL or a scheme")
+        raise MagiSquadError("forge get takes a path, not a URL or a scheme")
     if path.startswith("/"):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "forge get takes a path relative to the repository, without a"
             " leading /"
         )
     if "\\" in path:
-        raise AgentSquadError("forge get refuses a path with a backslash")
+        raise MagiSquadError("forge get refuses a path with a backslash")
     if "#" in path:
-        raise AgentSquadError("forge get refuses a path with a fragment")
+        raise MagiSquadError("forge get refuses a path with a fragment")
     if any(unicodedata.category(c) == "Cc" for c in path):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "forge get refuses a path with a control character"
         )
     route = path.split("?", 1)[0]
     if _ENCODED_SEPARATOR.search(route):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "forge get refuses a percent-encoded / or \\ in the path"
         )
     for segment in route.split("/"):
         name = unquote(segment)
         if name in (".", ".."):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "forge get refuses a . or .. segment, plain or"
                 " percent-encoded"
             )
         folded = name.casefold()
         if folded in EXCLUDED_SEGMENTS or folded.endswith("token"):
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "forge get does not read credentials, Actions secrets or"
                 " variables, webhooks, deploy keys, or runner tokens"
             )
@@ -953,4 +953,4 @@ def make_forge(repository: Repository, role: Role) -> Forge:
         from .forgejo import Forgejo
 
         return Forgejo(repository, role)
-    raise AgentSquadError(f"unsupported forge.kind: {kind}")
+    raise MagiSquadError(f"unsupported forge.kind: {kind}")
