@@ -20,7 +20,7 @@ from types import ModuleType
 import unittest
 from unittest import mock
 
-from tests._support import PROJECT_ROOT
+from tests._support import PROJECT_ROOT, write_old_layout
 
 SCRIPT = PROJECT_ROOT / "scripts/evaluate-reviewer"
 SKILL = "src/magi_squad/skills/squad-reviewer/SKILL.md"
@@ -150,15 +150,9 @@ class Clone:
             stream.write("\nRuntime B marker.\n")
         git(self.clone, "commit", "--quiet", "-am", "runtime B")
         self.runtime_b = git(self.clone, "rev-parse", "HEAD")
-        # The layout from before #245: the package and the command under
-        # their old names, also inside the files.
-        git(self.clone, "mv", "src/magi_squad", "src/agent_squad")
-        for path in (self.clone / "src/agent_squad").rglob("*"):
-            if path.suffix in (".py", ".md"):
-                path.write_text(path.read_text().replace(
-                    "magi_squad", "agent_squad").replace(
-                    "magi-squad", "agent-squad"))
-        git(self.clone, "commit", "--quiet", "-am", "old layout")
+        write_old_layout(self.clone / "src")
+        git(self.clone, "add", "--all")
+        git(self.clone, "commit", "--quiet", "-m", "old layout")
         self.runtime_old = git(self.clone, "rev-parse", "HEAD")
         git(self.clone, "switch", "--quiet", "--orphan", "main")
         (self.clone / "example.py").write_text("value = 1\n")

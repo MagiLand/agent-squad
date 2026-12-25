@@ -5252,6 +5252,11 @@ class RenameTests(unittest.TestCase):
                 "`agent-squad-implementation.json`",
                 "`agent-squad-owner.json`", "`agent-squad-merge-pr<N>.json`",
                 "`agent-squad-cleanup-`", "`agent-squad-local-ci`",
-                "`agent-squad/events/`", "`AGENT_SQUAD_EVENTS`"):
+                "`agent-squad/events/`", "`AGENT_SQUAD_EVENTS`",
+                "`.agent-squad-absent`", "`AGENT_SQUAD_`",
+                "`AGENT_SQUAD_PROBE`", "`docs/releases/`",
+                "`docs/verification/`", "`.out-of-scope/`",
+                "the recorded Reviewer cases", "the entries of §20",
+                "the tag `v0.6.0`", "`tests/fixtures/forgejo/README.md`"):
             with self.subTest(name=name):
                 self.assertIn(name, layout)

@@ -402,7 +402,7 @@ def capture(source: Path) -> None:
         f = fixture()
         try:
             first_criterion_pr(f)
-            f.env["PYTHONPATH"] = str(source)
+            f.use_source(source)
             shapes[fixture.__name__] = {
                 name: shape(f.cli(*args)) for name, args in (
                     ("launch", ("reviewer", "launch", "--pr", "1")),

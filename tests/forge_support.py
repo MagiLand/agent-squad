@@ -86,6 +86,8 @@ class ForgeFixture:
             prefix="magi-squad-forge-"
         )
         self.root = Path(self.temporary.name).resolve()
+        # The CLI's package, which use_source may replace.
+        self.package = "magi_squad"
         self.repo = self.root / "repository"
         self.origin = self.root / "MagiLand/trial.git"
         self.origin.parent.mkdir()
@@ -196,6 +198,32 @@ class ForgeFixture:
         path = self.home / ".agents/skills/code-review/SKILL.md"
         path.parent.mkdir()
         path.write_text("---\nname: code-review\n---\nScripted skill.\n")
+
+    def use_source(self, source: Path) -> None:
+        """Run the CLI of another commit's ``src`` folder from now on, with
+        that CLI's own skills installed.
+
+        A commit from before #245 holds the package under its old name.
+        Refuse a folder that Python does not load the package from, because
+        an installed copy would then run in its place unnoticed.
+        """
+        package = next((name for name in ("magi_squad", "agent_squad")
+                        if (source / name / "__main__.py").is_file()), None)
+        if package is None:
+            raise ValueError(
+                f"no package magi_squad or agent_squad in {source}")
+        self.env["PYTHONPATH"] = str(source)
+        found = self.run([
+            sys.executable, "-c", "import importlib.util, sys\n"
+            "print(importlib.util.find_spec(sys.argv[1]).origin)", package])
+        if found.returncode or Path(found.stdout.strip()).resolve() != (
+                source / package / "__init__.py").resolve():
+            raise ValueError(f"Python does not load {package} from {source}")
+        self.package = package
+        for skill in (source / package / "skills").glob("*/SKILL.md"):
+            shutil.copyfile(
+                skill, self.home / ".agents/skills" / skill.parent.name
+                / "SKILL.md")
 
     def close(self) -> None:
         try:
@@ -316,7 +344,7 @@ class ForgeFixture:
         self, *args: str, expected: int = 0, cwd: Path | None = None
     ) -> dict:
         result = self.run(
-            [sys.executable, "-m", "magi_squad", *args, "--json"],
+            [sys.executable, "-m", self.package, *args, "--json"],
             cwd=cwd or self.worktree,
         )
         self.history.append(

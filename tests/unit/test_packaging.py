@@ -71,8 +71,9 @@ class PackagingTests(unittest.TestCase):
                 described = BytesParser().parsebytes(
                     archive.extractfile(package_info).read())
                 self.assertEqual(
-                    [described["Name"], described["Version"]],
-                    ["magi-squad", __version__])
+                    [described[key] for key in ("Name", "Version", "Summary")],
+                    ["magi-squad", __version__,
+                     "Independent review for coding agents."])
                 for name in ("squad-implementer", "squad-reviewer"):
                     path = f"magi_squad/skills/{name}/SKILL.md"
                     expected = (PROJECT_ROOT / "src" / path).read_bytes()

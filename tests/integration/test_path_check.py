@@ -346,7 +346,7 @@ def matching_run(f: ForgeFixture, configured: bool,
     f.git("push", "-q", "origin", "HEAD", cwd=f.worktree)
     head = f.git("rev-parse", "HEAD", cwd=f.worktree)
     if source is not None:
-        f.env["PYTHONPATH"] = str(source)
+        f.use_source(source)
     start = len(f.read_model()["calls"])
     herdr = len(f.herdr_model()["calls"])
     outputs = {}
@@ -360,7 +360,7 @@ def matching_run(f: ForgeFixture, configured: bool,
         ("pr", "merge", "--as", "implementer", "--pr", "1"),
     ):
         merge = args[0] == "pr"
-        result = f.run([sys.executable, "-m", "magi_squad", *args, "--json"],
+        result = f.run([sys.executable, "-m", f.package, *args, "--json"],
                        cwd=f.repo if merge else f.worktree)
         if (result.returncode, result.stderr) != (0, ""):
             raise AssertionError(f"{args}: {result.returncode}"

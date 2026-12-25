@@ -4,6 +4,7 @@
 Usage: python scripts/measure-cli-processes BASE_TREE CANDIDATE_TREE OUTPUT_DIR
 The output directory holds raw process records and grouped counts. No real
 forge, Herdr session, or model is used. Use the interpreter being measured.
+A tree may hold the package under its name from before #245.
 """
 
 from collections import Counter
@@ -18,16 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tests.forge_support import ForgeFixture  # noqa: E402
 
 
-def measure(fixture, source, probe, output, label, command):
+def measure(fixture, probe, output, label, command):
     log = output / (label + "-" + command[0] + ".jsonl")
     log.write_text("")
     env = {
         **fixture.env,
-        "PYTHONPATH": os.pathsep.join((str(probe), str(source / "src"))),
+        "PYTHONPATH": os.pathsep.join(
+            (str(probe), fixture.env["PYTHONPATH"])),
         "SQUAD_PROCESS_LOG": str(log),
     }
     with subprocess.Popen(
-        [sys.executable, "-m", "magi_squad", *command, "--json"],
+        [sys.executable, "-m", fixture.package, *command, "--json"],
         cwd=fixture.repo, env=env, text=True, shell=False,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     ) as process:
@@ -68,12 +70,13 @@ def main():
             ("baseline", baseline), ("candidate", candidate),
         ):
             results[label] = []
+            fixture.use_source(source / "src")
             for command in (("pr", "head", "--pr", "1"),
                             ("status", "--pr", "1"), ("doctor",)):
                 fixture.save_model(forge)
                 fixture.save_herdr(herdr)
                 results[label].append(
-                    measure(fixture, source, probe, output, label, command),
+                    measure(fixture, probe, output, label, command),
                 )
     result = {"python": sys.version, "sources": {
         "baseline": str(baseline), "candidate": str(candidate),
