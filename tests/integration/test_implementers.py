@@ -73,9 +73,10 @@ def capture(source: Path) -> None:
     """Write BASE_CALLS from the CLI at ``source``."""
     with ForgeFixture() as f:
         f.initialize()
+        # Before pr create, whose ownership record that CLI must accept.
+        f.use_source(source)
         f.candidate()
         f.create_pr()
-        f.use_source(source)
         calls = one_name_calls(f)
     BASE_CALLS.write_text(json.dumps(calls, indent=1) + "\n")
 
