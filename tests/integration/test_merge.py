@@ -23,6 +23,10 @@ from magi_squad.merging import (
 )
 
 
+# A field that a test leaves out of a record.
+ABSENT = object()
+
+
 def run_pr(
     test: unittest.TestCase, f: ForgeFixture, command: str, expected: int,
 ) -> dict:
@@ -269,11 +273,16 @@ class MergeTests(unittest.TestCase):
             for key, value in (
                 ("pr", 10), ("path", str(f.repo)), ("common", str(f.origin)),
                 ("branch", "main"), ("issue", True), ("issue", 2),
-                ("schema_version", 2),
+                ("pr", None), ("implementer", 1),
+                # Version 1 has no implementer, and version 2 needs it.
+                ("schema_version", 1), ("schema_version", 3),
+                ("implementer", ABSENT), ("pr", ABSENT),
             ):
                 with self.subTest(key=key, value=value):
                     owner = json.loads(original)
                     owner[key] = value
+                    if value is ABSENT:
+                        del owner[key]
                     metadata.write_text(json.dumps(owner))
                     with self.assertRaises(RetainedError):
                         owned_implementation(

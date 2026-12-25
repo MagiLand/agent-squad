@@ -13,9 +13,20 @@ The Developer invokes `$squad-implementer` (Codex) or `/squad-implementer`
 magi-squad issue view --issue 42 --json
 ```
 
-It uses a ready issue unchanged as the Task, creates the configured issue
-worktree from the fetched base, implements, tests, commits, and pushes.
-It writes the report in the configured issue scratch directory, then runs
+It uses a ready issue unchanged as the Task and creates the issue worktree
+and its branch from the fetched base. The command records the Implementer as
+the issue's owner:
+
+```sh
+magi-squad issue start --as implementer --issue 42 \
+  --branch feat/issue-42-example
+```
+
+When several Implementers are configured, the Developer says which one the
+agent is, for example “You are implementer-b.”, and the agent adds
+`--to implementer-b`.
+
+It then implements, tests, commits, and pushes from that worktree. It writes the report in the configured issue scratch directory, then runs
 from the issue worktree:
 
 ```sh

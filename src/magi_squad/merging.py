@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import tempfile
 import uuid
-from typing import Callable, Literal, TypedDict
+from typing import Callable, Iterator, Literal, TypedDict
 
 from .commands import is_ancestor, state_for
 from .conventions import SHA, approved_review_head, closes_issue
@@ -34,6 +37,12 @@ IMPLEMENTATION_OWNER = "agent-squad-implementation.json"
 # A file in the proved implementation Git directory that names one
 # occurrence of the checkout for a retried cleanup (#175).
 CLEANUP_MARKER = "agent-squad-cleanup-"
+# The fields of an ownership record of version 1. Version 2 adds the
+# Implementer's name, and its ``pr`` is null until the issue has a pull
+# request (spec §5.2, #128).
+RECORD_FIELDS = frozenset({
+    "schema_version", "path", "common", "branch", "issue", "pr",
+})
 DIRECTORY_FLAGS = (
     os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 )
@@ -107,57 +116,166 @@ def linked_record(
     return admin / IMPLEMENTATION_OWNER
 
 
+def record_problem(
+    repository: Repository, record: Path, owner: object,
+) -> str | None:
+    """What makes the content of an ownership record not valid, if
+    anything: its fields and their types, this repository, or the worktree
+    whose Git directory holds it. What is checked out there does not matter
+    (spec §5.2, #128)."""
+    version = owner.get("schema_version") if isinstance(owner, dict) else None
+    if type(version) is not int or version not in (1, 2):
+        return "it has no supported schema_version"
+    if set(owner) != RECORD_FIELDS | ({"implementer"} if version == 2
+                                      else set()):
+        return f"its fields are not those of version {version}"
+    for name in ("path", "common", "branch", "implementer"):
+        if name in owner and not isinstance(owner[name], str):
+            return f"{name} is not a string"
+    # type() refuses True, which equals 1 (#175 REV-4).
+    if type(owner["issue"]) is not int or owner["issue"] < 1:
+        return "issue is not a positive integer"
+    if not (version == 2 and owner["pr"] is None) and (
+        type(owner["pr"]) is not int or owner["pr"] < 1
+    ):
+        return "pr is not a positive integer"
+    if owner["common"] != str(repository.common):
+        return "it names another repository"
+    root = repository.resolve_root(repository.configuration.worktree_root)
+    path = root / f"issue-{owner['issue']}"
+    # Git keeps the path of the worktree that a Git directory belongs to.
+    link = record.parent / "gitdir"
+    if (
+        owner["path"] != str(path)
+        or record.parent.is_symlink()
+        or link.is_symlink()
+        or Path(link.read_text().strip()) != path / ".git"
+    ):
+        return "it names another worktree"
+    return None
+
+
+def read_implementation(repository: Repository, record: Path) -> dict:
+    """The ownership record at ``record``, or an error with exit 3 that
+    names the file when it is not valid (#128)."""
+    try:
+        if not stat.S_ISREG(os.lstat(record).st_mode):
+            raise ValueError("it is not a regular file")
+        owner = decode_json(record.read_text(encoding="utf-8"))
+        problem = record_problem(repository, record, owner)
+        if problem is not None:
+            raise ValueError(problem)
+    except (OSError, ValueError) as error:
+        raise RetainedError(
+            f"implementation ownership record is not valid: {record}: {error}"
+        ) from None
+    return owner
+
+
+@contextmanager
+def ownership_lock(record: Path) -> Iterator[None]:
+    """Let one command at a time read and then replace an ownership record.
+
+    Without it, issue reassign and pr create could each replace the file
+    from what it held before the other wrote, and lose the owner or the PR's
+    number (REV-1 of PR #251). The lock is on the worktree's Git directory,
+    which stays when the record is replaced; the system releases it when
+    the process ends.
+    """
+    descriptor = os.open(record.parent, DIRECTORY_FLAGS)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def write_implementation(record: Path, owner: dict) -> None:
+    """Write an ownership record in one step: a failed write leaves the
+    file as it was, or absent."""
+    descriptor, temporary = tempfile.mkstemp(
+        dir=record.parent, prefix=f".{record.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(owner, stream)
+        os.replace(temporary, record)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def new_implementation(
+    repository: Repository, path: Path, branch: str, issue: int,
+    implementer: str,
+) -> dict:
+    """The record of an issue that has no pull request yet."""
+    return {
+        "schema_version": 2,
+        "path": str(path),
+        "common": str(repository.common),
+        "branch": branch,
+        "issue": issue,
+        "pr": None,
+        "implementer": implementer,
+    }
+
+
 def implementation_identity(
     repository: Repository, issue: int, branch: str
 ) -> tuple[Path, dict]:
+    """The issue worktree's ownership record and its content, which is the
+    record still to be written when there is none."""
     path = repository.resolve_root(
         repository.configuration.worktree_root
     ) / f"issue-{issue}"
     if repository.root != path:
         raise RetainedError(f"run pr create from the issue worktree: {path}")
     metadata = implementation_metadata(repository, path, branch)
-    identity = {
-        "schema_version": 1,
-        "path": str(path),
-        "common": str(repository.common),
-        "branch": branch,
-        "issue": issue,
-    }
-    if metadata.is_symlink():
-        raise RetainedError(f"implementation ownership is a symlink: {path}")
-    if metadata.exists():
-        owner = decode_json(metadata.read_text())
-        if not isinstance(owner, dict) or owner != {
-            **identity, "pr": owner.get("pr")
-        }:
-            raise RetainedError(f"implementation ownership differs: {path}")
-    return metadata, identity
+    if not entry_remains(metadata):
+        names = repository.configuration.implementer.agent_names
+        if len(names) != 1:
+            raise MagiSquadError(f"no ownership record: {metadata}")
+        return metadata, new_implementation(
+            repository, path, branch, issue, names[0]
+        )
+    owner = read_implementation(repository, metadata)
+    if owner["branch"] != branch:
+        raise RetainedError(f"implementation ownership differs: {path}")
+    return metadata, owner
 
 
-def record_implementation(metadata: Path, identity: dict, pr: int) -> None:
+def record_implementation(
+    repository: Repository, metadata: Path, identity: dict, pr: int,
+) -> None:
     """Record resources designated by the Implementer through pr create."""
-    owner = {**identity, "pr": pr}
-    if metadata.exists() or metadata.is_symlink():
-        if metadata.is_symlink() or decode_json(metadata.read_text()) != owner:
-            raise RetainedError(
-                f"PR #{pr} created; ownership record differs: {metadata}"
-            )
-        return
-    with metadata.open("x", encoding="utf-8") as stream:
-        json.dump(owner, stream)
+    with ownership_lock(metadata):
+        if entry_remains(metadata):
+            # Read again: issue reassign may have changed the owner.
+            try:
+                current = read_implementation(repository, metadata)
+            except RetainedError as error:
+                raise RetainedError(f"PR #{pr} created; {error}") from None
+            if (
+                current["branch"] != identity["branch"]
+                or current["pr"] not in (None, pr)
+            ):
+                raise RetainedError(
+                    f"PR #{pr} created; ownership record differs: {metadata}"
+                )
+            if current["pr"] == pr:
+                return
+            identity = current
+        write_implementation(metadata, {**identity, "pr": pr})
 
 
 def recorded_pr(repository: Repository, issue: int, branch: str) -> int | None:
     """The PR this worktree's implementation record names, or None when
     there is no such record or it is not this worktree's (#174)."""
     try:
-        metadata, _ = implementation_identity(repository, issue, branch)
-        if not metadata.exists():
-            return None
-        pr = decode_json(metadata.read_text()).get("pr")
-    except (RetainedError, OSError, ValueError):
+        _, owner = implementation_identity(repository, issue, branch)
+    except (MagiSquadError, OSError, ValueError):
         return None
-    return pr if type(pr) is int else None
+    return owner["pr"]
 
 
 def owned_implementation(
@@ -172,54 +290,47 @@ def owned_implementation(
     path = worktree.root
     metadata = implementation_metadata(repository, path, branch)
     try:
-        if metadata.is_symlink():
-            raise ValueError("ownership record is a symlink")
-        owner = decode_json(metadata.read_text())
-        issue = owner.get("issue") if isinstance(owner, dict) else None
-        root = repository.resolve_root(repository.configuration.worktree_root)
-        if (
-            type(issue) is not int
-            or issue < 1
-            # The comparison below would take True for 1 (#175 REV-4).
-            or type(owner.get("pr")) is not int
-            or type(owner.get("schema_version")) is not int
-            or path != root / f"issue-{issue}"
-            or owner != {
-                "schema_version": 1,
-                "path": str(path),
-                "common": str(repository.common),
-                "branch": branch,
-                "issue": issue,
-                "pr": pr,
-            }
-        ):
-            raise ValueError("ownership record does not match the PR")
-    except (OSError, ValueError) as error:
+        owner = read_implementation(repository, metadata)
+    except RetainedError as error:
         raise RetainedError(
             f"cannot prove implementation ownership: {path}: {error}"
         ) from None
-    return path, issue
+    if owner["branch"] != branch or owner["pr"] != pr:
+        raise RetainedError(
+            f"cannot prove implementation ownership: {path}: ownership"
+            " record does not match the PR"
+        )
+    return path, owner["issue"]
 
 
 def cleanup_command(pr: int) -> str:
     return f"magi-squad pr cleanup --as implementer --pr {pr}"
 
 
-def ownership_records(repository: Repository, pr: int) -> list[Path]:
+def implementation_records(repository: Repository) -> Iterator[Path]:
+    """The ownership record of every linked worktree that has one."""
+    admin = repository.common / "worktrees"
+    if not entry_remains(admin):
+        return
+    for directory in sorted(admin.iterdir()):
+        record = directory / IMPLEMENTATION_OWNER
+        if entry_remains(record):
+            yield record
+
+
+def ownership_records(
+    repository: Repository, pr: int, issue: int,
+) -> list[Path]:
     """Every implementation ownership record that may be this PR's.
 
     The record stays in the worktree's Git directory when the worktree is
-    moved or its HEAD changes. Only a readable record that names another PR
-    by a valid number is left out; any other record may be this PR's.
+    moved or its HEAD changes. Two kinds are left out: a readable record
+    that names another PR by a valid number, and a valid record of another
+    issue that has started and has no PR yet (#128). Any other record may be
+    this PR's.
     """
-    admin = repository.common / "worktrees"
-    if not entry_remains(admin):
-        return []
     records = []
-    for directory in sorted(admin.iterdir()):
-        record = directory / IMPLEMENTATION_OWNER
-        if not entry_remains(record):
-            continue
+    for record in implementation_records(repository):
         try:
             owner = (
                 None if record.is_symlink()
@@ -228,9 +339,23 @@ def ownership_records(repository: Repository, pr: int) -> list[Path]:
         except (OSError, ValueError):
             owner = None
         other = owner.get("pr") if isinstance(owner, dict) else None
-        if not (type(other) is int and other >= 1 and other != pr):
-            records.append(record)
+        if type(other) is int and other >= 1 and other != pr:
+            continue
+        if other is None and started_issue(repository, record) not in (
+            None, issue,
+        ):
+            continue
+        records.append(record)
     return records
+
+
+def started_issue(repository: Repository, record: Path) -> int | None:
+    """The issue of a valid record without a PR; None for any other."""
+    try:
+        owner = read_implementation(repository, record)
+    except RetainedError:
+        return None
+    return owner["issue"] if owner["pr"] is None else None
 
 
 def named_implementations(
@@ -707,7 +832,7 @@ def cleanup_merge(
         ):
             return True
         if cleanup_marker is None:
-            survivors = ownership_records(repository, pr)
+            survivors = ownership_records(repository, pr, issue)
         elif entry_remains(cleanup_marker):
             survivors = [cleanup_marker]
         else:

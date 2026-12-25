@@ -424,6 +424,21 @@ def rename_link(destination: str) -> str:
     return ", [#245](https://github.com/MagiLand/magi-squad/issues/245)"
 
 
+# #128: the rows of the specification's section 2.1 that end with its link.
+OWNER_ROWS = (
+    "§3.3", "§3.5", "§4.1", "§4.2", "§5.2", "§6.5", "§7.9", "§7.10", "§8.2",
+    "§8.3", "§8.5", "§8.6", "§8.7", "§9", "§10.1", "§10.2", "§10.3",
+    "§10.4", "§11.0", "§12.2", "§14", "§16.1", "§16.2", "§20",
+)
+
+
+def owner_link(destination: str) -> str:
+    """What #128 added at the end of a row, before its closing bar."""
+    if destination not in OWNER_ROWS:
+        return ""
+    return ", [#128](https://github.com/MagiLand/magi-squad/issues/128)"
+
+
 # #205: paragraphs 2 to 6 of the severity block, word for word.
 SEVERITY_WEIGH = (
     "A finding is blocking when it would be wrong to merge the reviewed "
@@ -770,7 +785,8 @@ class CiResultSkillTests(unittest.TestCase):
                             "§20")
                         else "") + local_ci_link(destination)
                     + reach_link(destination)
-                    + rename_link(destination) + " |"))
+                    + rename_link(destination)
+                    + owner_link(destination) + " |"))
         spec = flat(spec_raw)
         history = section(spec, "## 20. Decision History", "# Appendix A")
         entry = section(
@@ -933,8 +949,9 @@ class PartialDeliverySkillTests(unittest.TestCase):
             "the issue open with its labels.",
             "The PR that completes the issue passes `--task` for its stage "
             "and no `--partial`.",
-            "Start a later stage in a fresh `<worktree_root>/issue-<N>` "
-            "worktree on a branch no earlier PR used",
+            "Start a later stage with `issue start` again, in a fresh "
+            "`<worktree_root>/issue-<N>` worktree on a branch no earlier PR "
+            "used",
         ):
             with self.subTest(rule=rule):
                 self.assertIn(rule, publish)
@@ -2596,15 +2613,15 @@ class FollowUpTitleSkillTests(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             return re.sub(r"\]\([^)]*\)", "]", lines[0].split(" | ")[-1])
         for destination, tail in (
-                ("§4.2", "[#144], [#207], [#203], [#216], [#236] |"),
+                ("§4.2", "[#144], [#207], [#203], [#216], [#236], [#128] |"),
                 ("§7.5", "[#197], [#205], [#225] |"),
                 ("§12.2", "[#197], [#205], [#207], [#203], [#214], [#216],"
-                 " [#225], [#235], [#236], [#234] |"),
+                 " [#225], [#235], [#236], [#234], [#128] |"),
                 ("§12.3", "[#197], [#205], [#202], [#195], [#225],"
                  " [#235], [#236] |"),
                 ("§20", "[#197], [#205], [#200], [#202], [#207], [#203],"
                  " [#198], [#214], [#211], [#216], [#228], [#195],"
-                 " [#225], [#235], [#236], [#234], [#245] |")):
+                 " [#225], [#235], [#236], [#234], [#245], [#128] |")):
             with self.subTest(destination=destination):
                 self.assertTrue(row(destination).endswith(tail))
         history = section(self.spec, "## 20. Decision History",
@@ -2773,7 +2790,8 @@ class FindingDecisionStopSkillTests(unittest.TestCase):
         for destination, tail in (
                 ("§7.6", "[#147], [#197], [#214] |"),
                 ("§7.7", "[#147], [#197], [#214], [#234] |"),
-                ("§7.9", "[#180], [#197], [#214], [#225], [#235], [#236] |"),
+                ("§7.9", "[#180], [#197], [#214], [#225], [#235], [#236],"
+                 " [#128] |"),
                 ("§18.1", "[#114], [#202], [#214] |")):
             with self.subTest(destination=destination):
                 rows = [line for line in spec_raw.splitlines()
@@ -3195,7 +3213,8 @@ class OtherHeadsSkillTests(unittest.TestCase):
                             "§7.10", "§12.2", "§16.1", "§16.2", "§20")
                         else "") + local_ci_link(destination)
                     + reach_link(destination)
-                    + rename_link(destination) + " |"))
+                    + rename_link(destination)
+                    + owner_link(destination) + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/216)" in line for line in self.spec_raw.splitlines()
@@ -3758,7 +3777,8 @@ class ReaderSkillTests(unittest.TestCase):
                     later if destination in ("§7.3", "§12.3", "§20")
                     else "") + local_ci_link(destination)
                     + reach_link(destination)
-                    + rename_link(destination) + " |"))
+                    + rename_link(destination)
+                    + owner_link(destination) + " |"))
         self.assertEqual(sum(
             "issues/195)" in line for line in self.spec_raw.splitlines()
             if line.startswith("| [§")), 7)
@@ -4087,7 +4107,8 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
                     "" if destination in ("§7.5", "§8.3") else later)
                     + local_ci_link(destination)
                     + reach_link(destination)
-                    + rename_link(destination) + " |"))
+                    + rename_link(destination)
+                    + owner_link(destination) + " |"))
         self.assertEqual(raw.count(
             "\n**Dispositions `evidence` and `decided` in v1.0.0.** "), 1)
 
@@ -4484,7 +4505,8 @@ class EarlyStartSkillTests(unittest.TestCase):
                 self.assertTrue(rows[0].endswith(
                     link + local_ci_link(destination)
                     + reach_link(destination)
-                    + rename_link(destination) + " |"))
+                    + rename_link(destination)
+                    + owner_link(destination) + " |"))
         # No other row names this change.
         self.assertEqual(sum(
             "issues/235)" in line for line in self.spec_raw.splitlines()
@@ -4877,7 +4899,8 @@ class LocalCISkillTests(unittest.TestCase):
                 destination = re.match(r"\| \[(§[0-9.]+)\]", row)[1]
                 self.assertTrue(row.endswith(
                     local_ci_link("§9") + reach_link(destination)
-                    + rename_link(destination) + " |"))
+                    + rename_link(destination)
+                    + owner_link(destination) + " |"))
         entry = section(
             section(self.spec, "## 20. Decision History", "# Appendix A"),
             "**A local CI run may stand in for waiting checks in v1.0.0.**",
@@ -5192,7 +5215,8 @@ class CriterionReachSkillTests(unittest.TestCase):
             with self.subTest(row=row[:20]):
                 destination = re.match(r"\| \[(§[0-9.]+)\]", row)[1]
                 self.assertTrue(row.endswith(
-                    reach_link("§20") + rename_link(destination) + " |"))
+                    reach_link("§20") + rename_link(destination)
+                    + owner_link(destination) + " |"))
         entry = section(
             section(self.spec, "## 20. Decision History", "# Appendix A"),
             "**A criterion states its reach, and a second `NOT FIXED` asks "
@@ -5229,7 +5253,9 @@ class RenameTests(unittest.TestCase):
             tuple(re.match(r"\| \[(§[0-9.]+)\]", row)[1] for row in rows),
             RENAME_ROWS)
         for row in rows:
-            self.assertTrue(row.endswith(rename_link("§20") + " |"))
+            self.assertTrue(row.endswith(
+                rename_link("§20") + owner_link(
+                    re.match(r"\| \[(§[0-9.]+)\]", row)[1]) + " |"))
         entry = section(
             section(self.spec, "## 20. Decision History", "# Appendix A"),
             "**The project is renamed to Magi Squad in v1.0.0.**", "\0")
@@ -5260,3 +5286,193 @@ class RenameTests(unittest.TestCase):
                 "the tag `v0.6.0`", "`tests/fixtures/forgejo/README.md`"):
             with self.subTest(name=name):
                 self.assertIn(name, layout)
+
+
+class OwnerSkillTests(unittest.TestCase):
+    """#128: several named Implementers in the skill and the documents."""
+
+    def setUp(self) -> None:
+        self.implementer = flat(packaged_skill("squad-implementer").decode())
+        self.spec_raw = (PROJECT_ROOT / "docs/magi-squad-spec.md").read_text()
+        self.spec = flat(self.spec_raw)
+
+    def assert_each(self, parts: tuple[str, ...], text: str) -> None:
+        for part in parts:
+            with self.subTest(part=part):
+                self.assertIn(part, text)
+
+    def test_section_1_begins_with_the_name_and_the_owner(self) -> None:
+        text = section(
+            self.implementer, "## 1. Read the issue as the Task ",
+            " Run `magi-squad issue view --issue <N> --json`;")
+        self.assertEqual(text, (
+            "First know your own name. The configured Implementer names are "
+            "`implementer.agent_name`, or the list "
+            "`implementer.agent_names`, in `.agent-squad/config.json` of the "
+            "primary checkout. With one configured name, that is your name. "
+            "With several, the Developer's start message gives it, for "
+            "example “Let's start on issue #42. You are implementer-b.” When "
+            "the message does not, ask the Developer before you do anything "
+            "else. Never take your name from a Herdr variable, because a "
+            "harness can hand a command the variables of another pane. "
+            "The owner of an issue or a pull request is the Implementer that "
+            "`implementer` names in `issue view --json` or `status --json`. "
+            "With several names, act only on an issue or a pull request "
+            "whose owner is your own name. Before your first action in a "
+            "session on an existing pull request or a started issue, and on "
+            "every handoff, compare the owner with your own name. When they "
+            "differ, say so and stop. When the value is `null`, ask the "
+            "Developer who the owner is. An issue that has not started has "
+            "no owner yet: `issue start` (section 2) makes you its owner. "
+            "Run `magi-squad issue reassign --as implementer --issue <N> "
+            "--to <name>`, which changes the owner, only on the Developer's "
+            "explicit instruction. When a command's error names `issue "
+            "reassign`, or says that a pull request has no owner, that an "
+            "ownership record is not valid, or that the owner does not run, "
+            "report the error to the Developer and wait."))
+
+    def test_the_worktree_is_created_with_issue_start(self) -> None:
+        publish = section(self.implementer, "## 2. Implement", "## 3.")
+        self.assert_each((
+            "Create the dedicated `<worktree_root>/issue-<N>` worktree with "
+            "`magi-squad issue start --as implementer --issue <N> --branch "
+            "<branch> --json`. With several configured names, add `--to` "
+            "with your own name.",
+            "When the command refuses because you own an unfinished issue, "
+            "report that and wait. Pass `--accept-unfinished` only on the "
+            "Developer's explicit instruction. On every other refusal, and "
+            "on exit 3, report the message and wait. Never create the "
+            "worktree with Git instead,",
+            "run `git worktree remove` for it only on the Developer's "
+            "instruction, and leave its branch.",
+        ), publish)
+        self.assertNotIn("git worktree add", self.implementer)
+
+    def test_later_work_refers_to_the_comparison(self) -> None:
+        for start, end, rule in (
+            ("## 5. Consume", "## 6.",
+             "A `REVIEW_RESULT` prompt, a `STOPPED` prompt, and a \"check "
+             "the PR\" instruction all begin with the owner comparison of "
+             "section 1: read `implementer` in `status --json`, and go on "
+             "only when it is your own name. On any `REVIEW_RESULT` prompt"),
+            ("## 8. Approval", "## 9.",
+             "The owner comparison of section 5 comes before a merge too. "
+             "The `pr cleanup` that finishes your own `pr merge` needs no "
+             "new one,"),
+            ("## 9. Manual", "## 10.",
+             "Work after a stop also begins with the owner comparison of "
+             "section 5. On `STOPPED`,"),
+        ):
+            with self.subTest(section=start):
+                self.assertIn(rule, section(self.implementer, start, end))
+
+    def test_the_reviewer_skill_does_not_change(self) -> None:
+        reviewer = packaged_skill("squad-reviewer").decode()
+        for text in ("issue start", "issue reassign", "agent_names"):
+            self.assertNotIn(text, reviewer)
+
+    def test_the_specification_states_the_rules(self) -> None:
+        for start, end, parts in (
+            ("### 5.2 Worktree", "### 5.3", (
+                "**The implementation ownership record (#128).**",
+                "A record is *valid* when it is a regular file that holds "
+                "exactly the fields of its version",
+                "With one configured name it is always that name, whatever a "
+                "record says,",
+                "A record that counts and is not valid is an error of its "
+                "own, separate from a missing owner.",
+                "`pr merge` and `pr cleanup` do not.",
+                "hold a lock on the worktree's Git directory")),
+            ("### 6.5 Permitted", "### 6.6", (
+                "in `issue start`, fetch the configured base branch,",
+                "the branch stays, because it may be deleted only after a "
+                "verified merge,")),
+            ("### 7.9 Derived", "### 7.10", (
+                "no gate, next action, or approval condition reads it. "
+                "`issue view` reports the same key",)),
+            ("### 7.10 Approval", "## 8.", (
+                "a valid version 2 record (§5.2) whose `pr` is `null` and "
+                "whose `issue` is not the issue of this cleanup,",
+                "a valid one of version 1 or 2 (§5.2) whose `pr` is the "
+                "integer `<N>`.")),
+            ("### 8.2 Herdr", "### 8.3", (
+                "when at least one Implementer *runs* in it, also when the "
+                "read of another name failed there.",)),
+            ("### 8.5 Result", "### 8.6", (
+                "a result reaches the new owner after `issue reassign`.",)),
+            ("### 10.1 Common", "### 10.2", (
+                "`issue start` and `issue reassign` require `--as "
+                "implementer` too,",
+                "without being able to write its ownership record, an "
+                "implementation ownership record that is not valid",
+                "`issue start` refused an issue that an open issue blocks or "
+                "an Implementer that owns an unfinished one")),
+            ("### 12.2 `squad-implementer`:", "### 12.3", (
+                "Before anything else the Implementer knows its own name",
+                "created with `issue start` (§10.2, #128) and never with "
+                "Git,",
+                "begin with the owner comparison of rule 1, and so do a "
+                "merge and work after a stop;")),
+            ("## 14. Failure", "## 15.", (
+                "| Issue or pull request without an owner (#128) |",
+                "| Started worktree without an ownership record (#128) |",
+                "| Issue given up before a merge (#128) |")),
+        ):
+            with self.subTest(section=start):
+                self.assert_each(
+                    parts, section(self.spec, start + " ", end + " "))
+
+    def test_the_other_documents_state_it(self) -> None:
+        readme = flat((PROJECT_ROOT / "README.md").read_text())
+        # REV-12 of PR #251: the destination stands where the work is
+        # described, not only under recovery.
+        self.assertIn(
+            "such as “check the PR”, go to its owner.",
+            section(readme, "## Work through an issue ", "## PR conv"))
+        for path, parts in (
+            ("README.md", (
+                "an issue keeps the owner in its record as long as that "
+                "name stays configured.",
+                '"agent_names": ["implementer-a", "implementer-b"]',
+                "say “Let's start on issue #42” (use your issue number). "
+                "When several Implementers are configured, also say which "
+                "one the agent in that pane is:",
+                "With several Implementers, tell the PR's owner,",
+                "| `issue start`, `issue reassign` |")),
+            ("docs/magi-squad-example.md", (
+                "magi-squad issue start --as implementer --issue 42",)),
+            ("GLOSSARY.md", (
+                "**Owner**: The configured Implementer that an issue and "
+                "its pull request belong to,",
+                "with one configured name it is always that Implementer.")),
+        ):
+            with self.subTest(path=path):
+                self.assert_each(parts, flat(
+                    (PROJECT_ROOT / path).read_text()))
+
+    def test_the_provenance_map_and_the_history_record_it(self) -> None:
+        rows = [line for line in self.spec_raw.splitlines()
+                if line.startswith("| [§") and "issues/128)" in line]
+        self.assertEqual(
+            tuple(re.match(r"\| \[(§[0-9.]+)\]", row)[1] for row in rows),
+            OWNER_ROWS)
+        for row in rows:
+            self.assertTrue(row.endswith(
+                owner_link("§20").removeprefix(", ") + " |"))
+        entry = section(
+            section(self.spec, "## 20. Decision History", "# Appendix A"),
+            "**Several named Implementers in one repository in v1.0.0.**",
+            "\0")
+        self.assert_each((
+            "On 2026-12-24 the Developer made six decisions.",
+            "refusing always, and refusing only with several names, were "
+            "not chosen.",
+            "a failure when none runs was not chosen.",
+            "one issue delivered in stages, and the third part without a "
+            "milestone, were not chosen.",
+            "under items 2, 3, and 5 of the review-before-merge rule",
+        ), entry)
+
+
+if __name__ == "__main__":
+    unittest.main()

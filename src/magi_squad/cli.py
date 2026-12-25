@@ -89,13 +89,16 @@ def parser() -> argparse.ArgumentParser:
         role: str | None = None,
         number: str | None = "pr",
         mutation: bool = False,
+        named: bool = False,
     ) -> None:
+        """``mutation`` marks a forge write, which names its role; ``named``
+        requires --as for another reason."""
         p.set_defaults(forge_mutation=mutation)
         p.add_argument(
             "--as",
             dest="role",
             choices=[role] if role else ["implementer", "reviewer"],
-            required=mutation,
+            required=mutation or named,
         )
         if number:
             p.add_argument(
@@ -103,7 +106,9 @@ def parser() -> argparse.ArgumentParser:
             )
         p.add_argument("--json", action="store_true")
 
-    issue = command("issue", ("view", "list", "comment", "create", "label"))
+    issue = command("issue", (
+        "view", "list", "comment", "create", "label", "start", "reassign",
+    ))
     common(issue["view"], number="issue")
     common(issue["list"], number=None)
     issue["list"].add_argument("--milestone")
@@ -123,6 +128,13 @@ def parser() -> argparse.ArgumentParser:
     common(issue["label"], role="implementer", number="issue", mutation=True)
     for name in ("add", "remove"):
         issue["label"].add_argument("--" + name, action="append", default=[])
+    # Neither writes to the forge, but both change what the Implementer owns.
+    for name in ("start", "reassign"):
+        common(issue[name], role="implementer", number="issue", named=True)
+    issue["start"].add_argument("--branch", required=True)
+    issue["start"].add_argument("--to")
+    issue["start"].add_argument("--accept-unfinished", action="store_true")
+    issue["reassign"].add_argument("--to", required=True)
     skill = command("skill", ("install",))["install"]
     for name in ("claude", "codex", "force", "json"):
         skill.add_argument("--" + name, action="store_true")
@@ -200,8 +212,7 @@ def parser() -> argparse.ArgumentParser:
         stop.add_argument("--" + name, required=True)
     # A read that names its role: the forge sees whose request it is (#172).
     get = command("forge", ("get",))["get"]
-    common(get, number=None)
-    next(a for a in get._actions if a.dest == "role").required = True
+    common(get, number=None, named=True)
     get.add_argument("path")
     get.add_argument("--output")
     status = groups.add_parser("status")
@@ -331,6 +342,17 @@ def execute(
         )
     if key == ("issue", "label"):
         return commands.label_issue(forge, args.issue, args.add, args.remove)
+    if key == ("issue", "start"):
+        from .owners import start_issue
+
+        return start_issue(
+            repository, forge, args.issue, args.branch, args.to,
+            accept_unfinished=args.accept_unfinished,
+        )
+    if key == ("issue", "reassign"):
+        from .owners import reassign_issue
+
+        return reassign_issue(repository, args.issue, args.to)
     if key == ("pr", "create"):
         return commands.create_pr(
             repository,
@@ -472,11 +494,14 @@ def execute(
             "reviews": state["reviews"],
             "diagnostics": state["diagnostics"],
         }
-    # Reported beside the derived state; no other field depends on it (§7.9).
+    from .owners import reported_pr_owner
+
+    # Reported beside the derived state; no other field depends on them
+    # (§7.9).
     head = state["target"]["head"]
     return {**state, "ci": commands.ci_record(
         forge, head, snapshot.head_checks if head == snapshot.pr.head else None
-    )}
+    ), "implementer": reported_pr_owner(repository, args.pr)}
 
 
 def one_line(text: str) -> str:
@@ -698,6 +723,15 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             print(f'Created issue #{result["issue"]} for triage.')
             print(json.dumps(result, indent=2, default=json_default))
         elif (args.group, getattr(args, "command", None)) == (
+            "issue", "start",
+        ):
+            print(f'Issue #{result["issue"]} started for'
+                  f' {result["implementer"]} in'
+                  f' {one_line(result["worktree"])}.')
+            if not result["blockers_shown"]:
+                print("The forge did not show which issues block it.")
+            print(json.dumps(result, indent=2, default=json_default))
+        elif (args.group, getattr(args, "command", None)) == (
             "issue", "label",
         ):
             changes = [f"added {name}" for name in result["added"]] + [
@@ -715,7 +749,7 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     except (MagiSquadError, OSError, ValueError) as error:
         text = str(error)
         if (args.group, getattr(args, "command", None)) in (
-            ("pr", "rerun"), ("pr", "local-ci"),
+            ("pr", "rerun"), ("pr", "local-ci"), ("issue", "start"),
         ):
             # Any error of these commands may carry forge text: show its
             # control characters, whatever the kind of error (REV-5 of

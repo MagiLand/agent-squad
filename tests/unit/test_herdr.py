@@ -624,7 +624,7 @@ class SessionResolutionTests(unittest.TestCase):
         self.repository = SimpleNamespace(
             primary=self.primary,
             configuration=SimpleNamespace(implementer=SimpleNamespace(
-                agent_name="implementer", kind=AgentKind.CODEX,
+                agent_names=("implementer",), kind=AgentKind.CODEX,
             )),
         )
 
@@ -737,6 +737,59 @@ class SessionResolutionTests(unittest.TestCase):
                     " 'implementer' (kind 'codex') working in"
                     f" {self.primary}; sessions examined: fixture",
                 )
+
+    def test_several_names_match_through_any_of_them(self) -> None:
+        """#128 part 5: one Implementer that runs there is enough."""
+        self.repository.configuration.implementer.agent_names = ("a", "b")
+        a, b = {"name": "a"}, {"name": "b"}
+        away = {"cwd": str(self.outside)}
+        wanted = f"Implementer 'a' or 'b' (kind 'codex') working in" \
+                 f" {self.primary}"
+        unread = "could not inspect Implementer session: fixture Herdr is" \
+                 " unreachable"
+        for name, ours, runs in (
+            ("both", {"implementers": [a, b]}, ("a", "b")),
+            ("second", {"implementers": [b]}, ("b",)),
+            ("first is elsewhere", {"implementers": [{**a, **away}, b]},
+             ("b",)),
+            ("first has another kind",
+             {"implementers": [{**a, "kind": "claude"}, b]}, ("b",)),
+            ("the first cannot be read",
+             {"implementers": [a, b], "unreadable_agents": ["a"]}, ("b",)),
+            ("the second cannot be read",
+             {"implementers": [a, b], "unreadable_agents": ["b"]}, ("a",)),
+        ):
+            with self.subTest(name):
+                self.sessions({"implementers": []}, ours=ours)
+                client = self.client()
+                self.assertEqual(client.session().name, "ours")
+                for agent in ("a", "b"):
+                    if agent in runs:
+                        client.require_running(agent)
+                        continue
+                    with self.assertRaisesRegex(
+                        HerdrError, f"'{agent}' does not run in the Herdr"
+                        " session ours" + (
+                            f": {unread}$" if "unreadable_agents" in ours
+                            else "$")
+                    ):
+                        client.require_running(agent)
+        self.sessions({"implementers": [a]}, ours={"implementers": [b]})
+        error = self.refusal()
+        self.assertEqual(error.matches, ("fixture", "ours"))
+        self.assertEqual(
+            str(error), f"several running Herdr sessions hold {wanted}:"
+            " fixture, ours; sessions examined: fixture, ours")
+        # One name cannot be read and the other does not match: the session
+        # counts as one that could not be read.
+        self.sessions({"implementers": [{**b, **away}],
+                       "unreadable_agents": ["a"]},
+                      gone={"unreachable": True}, idle={})
+        self.assertEqual(
+            str(self.refusal()),
+            f"no running Herdr session holds {wanted}; sessions examined:"
+            " fixture, gone, idle; sessions that could not be read:"
+            f" fixture ({unread}), gone ({unread})")
 
     def test_a_record_with_another_name_does_not_match(self) -> None:
         self.sessions({})

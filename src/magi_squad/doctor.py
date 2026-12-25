@@ -417,14 +417,31 @@ def diagnose(
         "Herdr Implementer discovery and integration",
         lambda: discovery("Implementer"),
     )
-    if herdr_ok:
+    names = config.implementer.agent_names
+    for name in names:
+        if not herdr_ok:
+            add("Implementer identity", "warn",
+                f"Implementer {name!r} was not checked, because a Herdr"
+                " discovery failed")
+            continue
         try:
-            client.inspect_agent(config.implementer.agent_name,
-                                 config.implementer.kind, role="Implementer")
-            add("Implementer identity", "pass", config.implementer.agent_name)
-        except HerdrError as error:
+            agent = client.inspect_agent(
+                name, config.implementer.kind, role="Implementer"
+            )
+            # Another Implementer may have matched the session, so this
+            # agent can belong to another repository (§8.2, #128).
+            if len(names) > 1 and not client.works_in(repository, agent):
+                add("Implementer identity", "warn",
+                    f"Implementer {name!r} does not work in"
+                    f" {repository.primary}")
+            else:
+                add("Implementer identity", "pass", name)
+        except MagiSquadError as error:
             severity = "warn" if "is not available" in str(error) else "fail"
-            add("Implementer identity", severity, error)
+            text = str(error)
+            if repr(name) not in text:
+                text = f"Implementer {name!r}: {text}"
+            add("Implementer identity", severity, text)
 
     home = Path.home()
     for name in SKILL_NAMES:

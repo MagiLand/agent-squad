@@ -19,6 +19,10 @@ to do next; where it disagrees with loop state, loop state governs and the
 disagreement is reported.
 _Avoid_: forge data, forge state
 
+**Owner**:
+The configured Implementer that an issue and its pull request belong to, by the record in the issue's worktree; with one configured name it is always that Implementer. Review requests name the owner, and only the owner receives the results and acts on them.
+_Avoid_: assignee, holder
+
 **Rerun**:
 A request that makes the forge run failed jobs again at the same commit, without a new push. The Implementer sends one only when the evidence shows that the change did not cause the failure.
 _Avoid_: retry, re-trigger

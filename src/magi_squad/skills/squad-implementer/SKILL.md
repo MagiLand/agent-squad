@@ -92,6 +92,30 @@ Every forge mutation below uses `--as implementer`; the CLI handles identity.
 
 ## 1. Read the issue as the Task
 
+First know your own name. The configured Implementer names are
+`implementer.agent_name`, or the list `implementer.agent_names`, in
+`.agent-squad/config.json` of the primary checkout. With one configured name,
+that is your name. With several, the Developer's start message gives it, for
+example “Let's start on issue #42. You are implementer-b.” When the message
+does not, ask the Developer before you do anything else. Never take your name
+from a Herdr variable, because a harness can hand a command the variables of
+another pane.
+
+The owner of an issue or a pull request is the Implementer that `implementer`
+names in `issue view --json` or `status --json`. With several names, act only
+on an issue or a pull request whose owner is your own name. Before your first
+action in a session on an existing pull request or a started issue, and on
+every handoff, compare the owner with your own name. When they differ, say so
+and stop. When the value is `null`, ask the Developer who the owner is. An
+issue that has not started has no owner yet: `issue start` (section 2) makes
+you its owner.
+
+Run `magi-squad issue reassign --as implementer --issue <N> --to <name>`,
+which changes the owner, only on the Developer's explicit instruction. When a
+command's error names `issue reassign`, or says that a pull request has no
+owner, that an ownership record is not valid, or that the owner does not run,
+report the error to the Developer and wait.
+
 Run `magi-squad issue view --issue <N> --json`; read its title, body, labels,
 and comments. The issue is the Task when it is open, states what to build and
 its acceptance criteria, carries none of `needs-triage`, `needs-info`,
@@ -162,10 +186,21 @@ issue scratch directory when needed for reports and other file inputs.
 ## 2. Implement and publish
 
 Use the primary checkout and configured paths reported by `issue view`.
-Create the dedicated `<worktree_root>/issue-<N>` worktree with Git, from the
-fetched configured base branch. Follow the consuming repository's branch
-naming policy, defaulting to `<type>/issue-<N>-<slug>`. Do not reuse an unrelated
-checkout. Understand the issue, repository instructions, and relevant existing
+Create the dedicated `<worktree_root>/issue-<N>` worktree with
+`magi-squad issue start --as implementer --issue <N> --branch <branch>
+--json`. With several configured names, add `--to` with your own name. The
+command creates the worktree on that new branch from the fetched configured
+base branch and records you as the owner. Follow the consuming repository's
+branch naming policy, defaulting to `<type>/issue-<N>-<slug>`. When the command
+refuses because you own an unfinished issue, report that and wait. Pass
+`--accept-unfinished` only on the Developer's explicit instruction. On every
+other refusal, and on exit 3, report the message and wait. Never create the
+worktree with Git instead, and do not reuse an unrelated checkout. An issue
+that is given up before a merge stays unfinished until its worktree is
+removed: run `git worktree remove` for it only on the Developer's instruction,
+and leave its branch.
+
+Understand the issue, repository instructions, and relevant existing
 code; implement the requested scope; run relevant tests, checks, and validation;
 commit and push the branch. Keep the interactive session in the primary
 checkout and execute implementation commands with the issue worktree as cwd.
@@ -203,9 +238,9 @@ instead of `Closes #<N>`, so merging it leaves the issue open with its labels.
 The PR that completes the issue passes `--task` for its stage and no
 `--partial`. While a PR is partial, `pr create`, `pr report`, and
 `decision post --task` refuse a Task or report in which a closing keyword such
-as `Fixes` precedes `#<N>`; reword the text instead. Start a later stage in a
-fresh `<worktree_root>/issue-<N>` worktree on a branch no earlier PR used:
-`pr create` refuses a branch that already has a PR, even a merged one.
+as `Fixes` precedes `#<N>`; reword the text instead. Start a later stage with
+`issue start` again, in a fresh `<worktree_root>/issue-<N>` worktree on a
+branch no earlier PR used: `pr create` refuses a branch that already has a PR, even a merged one.
 
 When the configuration sets `pr_hold_label`, every PR that `pr create` opens
 carries that hold label, which keeps the forge's own merging (such as a merge
@@ -555,6 +590,10 @@ After successful `reviewer launch` or `reviewer adopt`:
 
 ## 5. Consume feedback from the PR
 
+A `REVIEW_RESULT` prompt, a `STOPPED` prompt, and a "check the PR" instruction
+all begin with the owner comparison of section 1: read `implementer` in
+`status --json`, and go on only when it is your own name.
+
 On any `REVIEW_RESULT` prompt or "check the PR" instruction, first run
 `magi-squad status --pr <PR> --json`. Verify the PR and full reviewed SHA;
 act on the derived `next_action`; `merge` proceeds through section 8 without
@@ -868,6 +907,9 @@ Apply this rule to the whole PR at creation and after every push:
 When you apply this rule, treat a deferred finding whose latest verification
 is not `VERIFIED fixed` as item 6.
 
+The owner comparison of section 5 comes before a merge too. The `pr cleanup`
+that finishes your own `pr merge` needs no new one, because the merge may have
+removed the ownership record already.
 Verify approval through `status`, never from the Herdr notification alone.
 Reply on every unsettled thread, blocking or optional, before merging or
 reporting approval.
@@ -1027,6 +1069,7 @@ then applies as after any merge: the read of the push run with
 
 ## 9. Manual intervention
 
+Work after a stop also begins with the owner comparison of section 5.
 On `STOPPED`, or when status reports `stopped`, make no further review-driven
 changes and do not request another review automatically. Preserve the PR,
 branch, commits, and worktree. Report the reason and remaining problems;
