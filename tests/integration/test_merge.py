@@ -12,12 +12,12 @@ from unittest.mock import patch
 
 from tests._support import FakeClock
 from tests.forge_support import ForgeFixture
-from agent_squad.github import GitHub
-from agent_squad.initialization import (
-    AgentSquadError, RetainedError, git_output, list_worktrees,
+from magi_squad.github import GitHub
+from magi_squad.initialization import (
+    MagiSquadError, RetainedError, git_output, list_worktrees,
     load_initialized_repository, run_git,
 )
-from agent_squad.merging import (
+from magi_squad.merging import (
     cleanup_merge, fast_forward_primary, merge_pr,
     implementation_identity, implementation_metadata, owned_implementation,
 )
@@ -27,7 +27,7 @@ def run_pr(
     test: unittest.TestCase, f: ForgeFixture, command: str, expected: int,
 ) -> dict:
     result = f.run([
-        sys.executable, "-m", "agent_squad", "pr", command,
+        sys.executable, "-m", "magi_squad", "pr", command,
         "--as", "implementer", "--pr", "1", "--json",
     ], cwd=f.repo)
     test.assertEqual(result.returncode, expected,
@@ -192,7 +192,7 @@ class MergeTests(unittest.TestCase):
     ) -> dict:
         f = self.f
         result = f.run([
-            sys.executable, "-m", "agent_squad", "pr", "merge",
+            sys.executable, "-m", "magi_squad", "pr", "merge",
             "--as", "implementer", "--pr", "1", "--json", *options,
         ], cwd=cwd or f.repo)
         self.assertEqual(result.returncode, expected,
@@ -312,7 +312,7 @@ class MergeTests(unittest.TestCase):
                         return git_output(root, *arguments)
 
                     with patch(
-                        "agent_squad.merging.git_output", side_effect=altered
+                        "magi_squad.merging.git_output", side_effect=altered
                     ), self.assertRaisesRegex(RetainedError, "Git identity"):
                         implementation_metadata(
                             repository, f.worktree, "issue-1"
@@ -324,7 +324,7 @@ class MergeTests(unittest.TestCase):
             foreign.write_text(original)
             try:
                 with patch(
-                    "agent_squad.merging.list_worktrees",
+                    "magi_squad.merging.list_worktrees",
                     return_value=registered,
                 ):
                     backlink.unlink()
@@ -503,7 +503,7 @@ class MergeTests(unittest.TestCase):
         self.f.save_model(model)
         with patch.dict(os.environ, self.f.env, clear=True):
             repository = load_initialized_repository(self.f.repo)
-            with patch("agent_squad.github.time", clock):
+            with patch("magi_squad.github.time", clock):
                 return merge_pr(
                     repository, GitHub(repository, "implementer"), 1
                 )
@@ -840,7 +840,7 @@ class MergeTests(unittest.TestCase):
 
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.cleanup_merge",
+            with patch("magi_squad.merging.cleanup_merge",
                        side_effect=move_tracking_ref):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1
@@ -868,7 +868,7 @@ class MergeTests(unittest.TestCase):
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
             with patch.object(GitHub, "merge", merge_then_advance_base):
-                with patch("agent_squad.merging.cleanup_merge",
+                with patch("magi_squad.merging.cleanup_merge",
                            side_effect=record_head):
                     result = merge_pr(
                         repository, GitHub(repository, "implementer"), 1
@@ -915,12 +915,12 @@ class MergeTests(unittest.TestCase):
         def timeout_after_merge(root, *arguments):
             completed = run_git(root, *arguments)
             if arguments[:1] == ("merge",):
-                raise AgentSquadError("git merge timed out after update")
+                raise MagiSquadError("git merge timed out after update")
             return completed
 
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.run_git",
+            with patch("magi_squad.merging.run_git",
                        side_effect=timeout_after_merge):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1
@@ -938,12 +938,12 @@ class MergeTests(unittest.TestCase):
 
         def timeout_before_merge(root, *arguments):
             if arguments[:1] == ("merge",):
-                raise AgentSquadError("git merge timed out before update")
+                raise MagiSquadError("git merge timed out before update")
             return run_git(root, *arguments)
 
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.run_git",
+            with patch("magi_squad.merging.run_git",
                        side_effect=timeout_before_merge):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1
@@ -965,12 +965,12 @@ class MergeTests(unittest.TestCase):
             if arguments == ("rev-parse", "HEAD"):
                 head_reads += 1
                 if head_reads == 2:
-                    raise AgentSquadError("cannot read HEAD after merge")
+                    raise MagiSquadError("cannot read HEAD after merge")
             return git_output(root, *arguments)
 
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.git_output",
+            with patch("magi_squad.merging.git_output",
                        side_effect=fail_head_once):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1
@@ -994,17 +994,17 @@ class MergeTests(unittest.TestCase):
             nonlocal attempted
             if arguments[:1] == ("merge",):
                 attempted = True
-                raise AgentSquadError("git merge interrupted")
+                raise MagiSquadError("git merge interrupted")
             return run_git(root, *arguments)
 
         def fail_recovery_read(root, *arguments):
             if attempted and arguments == ("rev-parse", "HEAD"):
-                raise AgentSquadError("cannot read HEAD during recovery")
+                raise MagiSquadError("cannot read HEAD during recovery")
             return git_output(root, *arguments)
 
         with patch.dict(os.environ, f.env, clear=True):
-            with patch("agent_squad.merging.run_git", side_effect=interrupt):
-                with patch("agent_squad.merging.git_output",
+            with patch("magi_squad.merging.run_git", side_effect=interrupt):
+                with patch("magi_squad.merging.git_output",
                            side_effect=fail_recovery_read):
                     result = fast_forward_primary(f.repo, "main", self.head)
         self.assertEqual(result["result"], "refused")
@@ -1021,11 +1021,11 @@ class MergeTests(unittest.TestCase):
 
         def interrupt(root, *arguments):
             if arguments[:1] == ("merge",):
-                raise AgentSquadError("git merge interrupted")
+                raise MagiSquadError("git merge interrupted")
             return run_git(root, *arguments)
 
         with patch.dict(os.environ, f.env, clear=True):
-            with patch("agent_squad.merging.run_git", side_effect=interrupt):
+            with patch("magi_squad.merging.run_git", side_effect=interrupt):
                 result = fast_forward_primary(f.repo, "main", f.base)
         self.assertEqual(result, {
             "result": "up to date", "from": f.base, "to": f.base,
@@ -1036,8 +1036,8 @@ class MergeTests(unittest.TestCase):
         f = self.f
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.cleanup_merge",
-                       side_effect=AgentSquadError("inventory failed")):
+            with patch("magi_squad.merging.cleanup_merge",
+                       side_effect=MagiSquadError("inventory failed")):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1
                 )
@@ -1054,12 +1054,12 @@ class MergeTests(unittest.TestCase):
 
         def fail_status(root, *arguments):
             if arguments[:1] == ("status",):
-                raise AgentSquadError("cannot inspect tracked files")
+                raise MagiSquadError("cannot inspect tracked files")
             return git_output(root, *arguments)
 
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.git_output",
+            with patch("magi_squad.merging.git_output",
                        side_effect=fail_status):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1
@@ -1149,7 +1149,7 @@ class MergeTests(unittest.TestCase):
 class ResumedCleanupTests(unittest.TestCase):
     """#121: pr cleanup finishes a merge that pr merge started."""
 
-    COMMAND = "agent-squad pr cleanup --as implementer --pr 1"
+    COMMAND = "magi-squad pr cleanup --as implementer --pr 1"
 
     def setUp(self) -> None:
         self.f = ForgeFixture()
@@ -1263,7 +1263,7 @@ class ResumedCleanupTests(unittest.TestCase):
         # A page that never advances: any read of the reviews fails.
         f.settings(page_sizes={"PullRequest.reviews": 0})
         self.assertEqual(f.run([
-            sys.executable, "-m", "agent_squad", "status", "--pr", "1",
+            sys.executable, "-m", "magi_squad", "status", "--pr", "1",
             "--json",
         ], cwd=f.repo).returncode, 1)
         calls = len(f.read_model()["calls"])
@@ -1346,12 +1346,12 @@ class ResumedCleanupTests(unittest.TestCase):
 
         def fail_fetch(root, *arguments):
             if arguments[:1] == ("fetch",):
-                raise AgentSquadError("fetch failed")
+                raise MagiSquadError("fetch failed")
             return git_output(root, *arguments)
 
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.git_output",
+            with patch("magi_squad.merging.git_output",
                        side_effect=fail_fetch):
                 result = merge_pr(
                     repository, GitHub(repository, "implementer"), 1

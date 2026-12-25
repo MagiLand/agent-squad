@@ -10,7 +10,7 @@ from typing import Callable
 from .forge import (
     Comment, Evidence, ReviewState, Snapshot, requested_state,
 )
-from .initialization import AgentSquadError, Configuration, Worktree
+from .initialization import MagiSquadError, Configuration, Worktree
 
 PROTOCOL_VERSION = "0.5.0"
 TAG = f"AGENT_SQUAD/{PROTOCOL_VERSION}"
@@ -130,7 +130,7 @@ def parse_line(line: str) -> TaggedLine | None:
                 {k: v for k, v in match.groupdict().items() if v is not None},
             )
     if line.lstrip().startswith(PREFIXES):
-        raise AgentSquadError(f"malformed tagged line: {line}")
+        raise MagiSquadError(f"malformed tagged line: {line}")
     return None
 
 
@@ -167,10 +167,10 @@ def render_line(kind: str, **fields: object) -> str:
     elif kind == "verification":
         line = VERIFICATIONS.get(str(fields["verification"]), "")
     else:
-        raise AgentSquadError(f"cannot compose {kind} header")
+        raise MagiSquadError(f"cannot compose {kind} header")
     parsed = parse_line(line)
     if parsed is None or parsed.kind != kind:
-        raise AgentSquadError(f"invalid {kind} header")
+        raise MagiSquadError(f"invalid {kind} header")
     return line
 
 
@@ -178,7 +178,7 @@ def is_note(body: str) -> bool:
     """Report whether a comment opens with the Implementer's NOTE line."""
     try:
         parsed = parse_line(first_line(body))
-    except AgentSquadError:
+    except MagiSquadError:
         return False
     return parsed is not None and parsed.kind == "note"
 
@@ -230,7 +230,7 @@ def section(
     if not matches:
         return None
     if len(matches) != 1:
-        raise AgentSquadError(f"duplicate ## {name} section")
+        raise MagiSquadError(f"duplicate ## {name} section")
     i = matches[0]
     end = found[i + 1][1] if i + 1 < len(found) else len(body)
     return body[found[i][1]:end].strip()
@@ -241,7 +241,7 @@ def section_content(
 ) -> str:
     value = section(body, name, stop_at)
     if value is None:
-        raise AgentSquadError(f"missing ## {name} section")
+        raise MagiSquadError(f"missing ## {name} section")
     return value.partition("\n")[2].strip()
 
 
@@ -257,22 +257,22 @@ def merge_hold_text(body: str) -> str | None:
 def validate_pr_body(body: str) -> None:
     names = [h[0] for h in headings(body)]
     if names.count("Task") != 1 or names.count("Implementation report") != 1:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "PR body needs exactly one ## Task and ## Implementation report"
         )
     if names.index("Task") > names.index("Implementation report"):
-        raise AgentSquadError("## Task must precede ## Implementation report")
+        raise MagiSquadError("## Task must precede ## Implementation report")
 
 
 def validate_section(body: str, name: str) -> str:
     if [h[0] for h in headings(body)] != [name] or not body.startswith(
         f"## {name}\n"
     ):
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"file must contain one complete ## {name} section"
         )
     if not section_content(body, name):
-        raise AgentSquadError(f"## {name} must not be empty")
+        raise MagiSquadError(f"## {name} must not be empty")
     if name == "Implementation report":
         expected = [
             "Summary",
@@ -285,7 +285,7 @@ def validate_section(body: str, name: str) -> str:
         ]
         names = re.findall(r"^### (.+)$", body, re.MULTILINE)
         if names != expected:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "Implementation report must contain the seven prescribed"
                 " level-3 fields in order"
             )
@@ -323,7 +323,7 @@ def refuse_closing_reference(text: str, issue: int, name: str) -> None:
     )
     if match:
         line = text.count("\n", 0, match.start()) + 1
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"a partial PR must not close issue #{issue}: the {name} names"
             f' it after a closing keyword on line {line} ("'
             + " ".join(match[0].split())
@@ -357,9 +357,9 @@ def replace_section(body: str, name: str, replacement: str) -> str:
 def require_open_issue(issue: dict) -> None:
     """Refuse a pull request or a closed issue as the issue a PR closes."""
     if issue["is_pull_request"]:
-        raise AgentSquadError("Task requires an issue, not a pull request")
+        raise MagiSquadError("Task requires an issue, not a pull request")
     if issue["state"] != "open":
-        raise AgentSquadError("Task requires an open issue")
+        raise MagiSquadError("Task requires an open issue")
 
 
 def task_from_issue(issue: dict) -> str:
@@ -367,7 +367,7 @@ def task_from_issue(issue: dict) -> str:
     require_open_issue(issue)
     body = issue["body"].replace("\r\n", "\n").replace("\r", "\n")
     if not body.strip():
-        raise AgentSquadError("issue body must not be empty")
+        raise MagiSquadError("issue body must not be empty")
     lines = []
     fence = None
     for line in body.splitlines(keepends=True):
@@ -417,7 +417,7 @@ def opens_with(body: str, text: str) -> bool:
 def render_record(kind: str, recommendation: str) -> str:
     line = f"{DECISION_RECORD}: kind={kind} recommendation={recommendation}"
     if RECORD_LINE.fullmatch(line) is None:
-        raise AgentSquadError("invalid decision record line")
+        raise MagiSquadError("invalid decision record line")
     return line
 
 
@@ -481,7 +481,7 @@ def validate_merge_directive(
         finding != "none" or budget is not None or task is not None
         or re.search(r"\bbudget=", body)
     ):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "standing merge decisions must be general decisions without"
             " a Task amendment or budget="
         )
@@ -497,11 +497,11 @@ def review_findings(body: str) -> list[dict[str, str]]:
     for line in content.splitlines():
         match = LIST_PATTERN.fullmatch(line)
         if not match or not match["title"].strip() or match["finding"] in seen:
-            raise AgentSquadError("invalid or duplicate ## Findings entry")
+            raise MagiSquadError("invalid or duplicate ## Findings entry")
         seen.add(match["finding"])
         result.append(match.groupdict())
     if not result:
-        raise AgentSquadError("## Findings must list findings or say none")
+        raise MagiSquadError("## Findings must list findings or say none")
     return result
 
 
@@ -518,20 +518,20 @@ def validate_review_body(body: str) -> list[dict[str, str]]:
         "Unanchored findings",
     ]
     if names[:3] != allowed[:3] or len(names) != len(set(names)):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "review requires Summary, Verified dispositions, Findings in order"
         )
     if any(n not in allowed for n in names) or names != sorted(
         names, key=allowed.index
     ):
-        raise AgentSquadError("review sections are unknown or out of order")
+        raise MagiSquadError("review sections are unknown or out of order")
     for name in allowed[:2]:
         if not section_content(body, name, FALLBACK):
-            raise AgentSquadError(f"## {name} must not be empty")
+            raise MagiSquadError(f"## {name} must not be empty")
     if "Merge hold" in names and not section_content(
         body, "Merge hold", FALLBACK
     ):
-        raise AgentSquadError("## Merge hold must not be empty")
+        raise MagiSquadError("## Merge hold must not be empty")
     return review_findings(body)
 
 
@@ -614,7 +614,7 @@ def unanchored_text(body: str) -> dict[str, str]:
             if match:
                 current = match["finding"]
                 if current in result:
-                    raise AgentSquadError(
+                    raise MagiSquadError(
                         "duplicate Unanchored findings entry"
                     )
                 result[current] = line + "\n"
@@ -624,18 +624,18 @@ def unanchored_text(body: str) -> dict[str, str]:
     listed = {f["finding"] for f in review_findings(body)}
     marks = list(entry_marker(first[1]).finditer(content))
     if marks[-1][1] is not None or content[marks[-1].end():].strip():
-        raise AgentSquadError(
+        raise MagiSquadError(
             "Unanchored findings must end with their end marker"
         )
     result = {}
     for mark, following in zip(marks, marks[1:]):
         fid = mark[1]
         if fid is None or fid not in listed:
-            raise AgentSquadError(
+            raise MagiSquadError(
                 "Unanchored findings entry of no listed finding"
             )
         if fid in result:
-            raise AgentSquadError("duplicate Unanchored findings entry")
+            raise MagiSquadError("duplicate Unanchored findings entry")
         result[fid] = content[mark.end():following.start()].strip()
     return result
 
@@ -680,7 +680,7 @@ def allocate_id(snapshot: Snapshot) -> int:
                     ]
                 for fid in found:
                     maximum = max(maximum, int(fid[4:]))
-        except AgentSquadError:
+        except MagiSquadError:
             continue
     return maximum + 1
 
@@ -840,7 +840,7 @@ def derive(
     def tagged(e: Evidence, kinds: set[str]) -> TaggedLine | None:
         try:
             parsed = parse_line(first_line(e.body))
-        except AgentSquadError as error:
+        except MagiSquadError as error:
             diagnostic("malformed", e, str(error))
             return None
         # A NOTE carries no authority anywhere, whoever posts it (§7.1).
@@ -892,7 +892,7 @@ def derive(
                     task = section(comment.body, "Task")
                     if task is not None:
                         if entry["finding"] != "none":
-                            raise AgentSquadError(
+                            raise MagiSquadError(
                                 "a Task amendment must be a general decision"
                             )
                         validate_section(task + "\n", "Task")
@@ -901,7 +901,7 @@ def derive(
                     entry["merge_directive"] = validate_merge_directive(
                         prose, entry["finding"], entry.get("budget"), task,
                     )
-                except AgentSquadError as error:
+                except MagiSquadError as error:
                     diagnostic("malformed", comment, str(error))
                     continue
                 # A rejected record line leaves the decision in force as an
@@ -1010,12 +1010,12 @@ def derive(
                 or not ancestor(fields["base"], fields["head"])
                 or not ancestor(fields["base"], base_tip)
             ):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     "review target, commit, base ancestry, or submission is"
                     " invalid"
                 )
             if any(f["finding"] in seen_ids for f in listed):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     "finding ID is listed by more than one tagged review"
                 )
             verdict = fields["verdict"]
@@ -1027,7 +1027,7 @@ def derive(
                     for f in findings
                 )
             ):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     "approved review has unsettled blocking findings"
                 )
             prior = reviews[-1] if reviews else None
@@ -1043,12 +1043,12 @@ def derive(
                 and not any(f["severity"] == "blocking" for f in listed)
                 and not not_fixed
             ):
-                raise AgentSquadError(
+                raise MagiSquadError(
                     "changes_requested has no blocking finding or NOT FIXED in"
                     " this pass"
                 )
             fallback = unanchored_text(e.body)
-        except AgentSquadError as error:
+        except MagiSquadError as error:
             diagnostic("malformed_review", e, str(error))
             continue
         entry = {
@@ -1164,13 +1164,13 @@ def derive(
                         "optional_unanchored",
                         e,
                         f"{fid} has no root; advisory only",
-                        "agent-squad thread open --as reviewer --pr"
+                        "magi-squad thread open --as reviewer --pr"
                         f" {pr.number} --finding {fid} --path <path> --line"
                         " <line>",
                     )
         if incomplete:
             repair = (
-                f"agent-squad review post --as reviewer --pr {pr.number}"
+                f"magi-squad review post --as reviewer --pr {pr.number}"
                 f' --resume {e.id} --head {fields["head"]} --base'
                 f' {fields["base"]} --verdict {fields["verdict"]} --summary'
                 " <file> --verified-dispositions <file> [--merge-hold <file>]"
@@ -1178,7 +1178,7 @@ def derive(
                 " --threads <file>"
                 if entry["current"]
                 else (
-                    "agent-squad thread open --as implementer --pr"
+                    "magi-squad thread open --as implementer --pr"
                     f" {pr.number} --finding <REV-n> --path <path> --line"
                     " <line>"
                 )
@@ -1248,7 +1248,7 @@ def derive(
         validate_pr_body(pr.evidence.body)
         task = section(pr.evidence.body, "Task")
         report = section(pr.evidence.body, "Implementation report")
-    except AgentSquadError as error:
+    except MagiSquadError as error:
         diagnostic("malformed_pr_body", pr.evidence, str(error))
         task = report = None
     effective_task = amendment["task"] if amendment else task
@@ -1263,7 +1263,7 @@ def derive(
             "task_body_stale",
             pr.evidence,
             "PR Task differs from the latest amendment",
-            f"agent-squad decision post --as implementer --pr {pr.number}"
+            f"magi-squad decision post --as implementer --pr {pr.number}"
             " --finding none --kind task-amendment"
             f" --recommendation {recommendation}"
             " --task <same-task-file> --body <decision-file>",

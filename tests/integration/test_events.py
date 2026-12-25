@@ -16,14 +16,14 @@ from unittest.mock import patch
 from tests.forge_support import (
     REVIEW, TASK, ForgeFixture, ForgejoFixture, finding, plumbing_commit,
 )
-from agent_squad import commands
-from agent_squad.anchors import (
+from magi_squad import commands
+from magi_squad.anchors import (
     changed_line_count, changed_lines, commentable_lines, parse_diff,
 )
-from agent_squad.cli import parser
-from agent_squad.initialization import AgentSquadError
-from agent_squad.events import FIELDS, OUTCOME_FIELDS, subcommands
-from agent_squad.skills import packaged_skill
+from magi_squad.cli import parser
+from magi_squad.initialization import MagiSquadError
+from magi_squad.events import FIELDS, OUTCOME_FIELDS, subcommands
+from magi_squad.skills import packaged_skill
 
 
 def month() -> str:
@@ -41,7 +41,7 @@ class EventStoreTests(unittest.TestCase):
         saved = dict(self.f.env)
         self.f.env.update(env)
         try:
-            return self.f.run([sys.executable, "-m", "agent_squad", *args],
+            return self.f.run([sys.executable, "-m", "magi_squad", *args],
                               cwd=self.f.worktree)
         finally:
             self.f.env = saved
@@ -480,7 +480,7 @@ RECORD_VALUE_HOOK = '''
 import os
 
 if os.environ.get("RECORD_VALUE_LOG"):
-    from agent_squad import commands
+    from magi_squad import commands
 
     _original = commands.record_value
 
@@ -488,7 +488,7 @@ if os.environ.get("RECORD_VALUE_LOG"):
         with open(os.environ["RECORD_VALUE_LOG"], "a") as stream:
             stream.write("called\\n")
         if os.environ.get("RECORD_VALUE_FAIL"):
-            raise commands.AgentSquadError("synthetic outcome error")
+            raise commands.MagiSquadError("synthetic outcome error")
         return _original(value)
 
     commands.record_value = _logged
@@ -769,7 +769,7 @@ class OutcomeTests:
         start = len(f.read_model()["calls"])
         try:
             result = f.run(
-                [sys.executable, "-m", "agent_squad", *arguments, "--json"],
+                [sys.executable, "-m", "magi_squad", *arguments, "--json"],
                 cwd=f.worktree)
         finally:
             f.env = saved
@@ -1195,7 +1195,7 @@ class OutcomeTests:
         )
         (tools / "git").chmod(0o755)
         result = subprocess.run(
-            [sys.executable, "-m", "agent_squad", "review", "post", "--as",
+            [sys.executable, "-m", "magi_squad", "review", "post", "--as",
              "reviewer", "--pr", "1", "--head", self.head, "--base",
              f.base, "--verdict", "changes_requested", "--summary",
              f.summary, "--verified-dispositions", f.verified, "--threads",
@@ -1366,11 +1366,11 @@ class OutcomeTests:
         self.assertTrue(commands.strictly_ancestor(f.repo, f.base, self.head))
         self.assertFalse(
             commands.strictly_ancestor(f.repo, self.head, f.base))
-        with self.assertRaises(AgentSquadError):
+        with self.assertRaises(MagiSquadError):
             commands.strictly_ancestor(f.repo, "0" * 40, self.head)
-        with patch.object(commands, "run_git", side_effect=AgentSquadError(
+        with patch.object(commands, "run_git", side_effect=MagiSquadError(
                 "git merge-base failed: timed out")):
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 commands.strictly_ancestor(f.repo, f.base, self.head)
 
     def test_the_read_decides_the_verdict_and_the_findings(self) -> None:
@@ -1562,7 +1562,7 @@ class OutcomeTests:
             start = len(f.read_model()["calls"])
             try:
                 result = f.run(
-                    [sys.executable, "-m", "agent_squad", *arguments,
+                    [sys.executable, "-m", "magi_squad", *arguments,
                      "--json"], cwd=f.worktree)
             finally:
                 f.env = saved
@@ -1929,7 +1929,7 @@ class LocalMeasureTests(unittest.TestCase):
         clone, first, second = self.clone, self.first, self.second
         for measure in (changed_line_count, changed_lines):
             with self.subTest(measure=measure.__name__):
-                with self.assertRaises(AgentSquadError):
+                with self.assertRaises(MagiSquadError):
                     measure(clone, first, second)
                 self.assertFalse(self.present())
         self.assertTrue(commands.strictly_ancestor(clone, first, second))
@@ -1976,7 +1976,7 @@ class ForgejoEventTests(unittest.TestCase):
     def test_forgejo_events_hash_the_configured_base_url(self) -> None:
         with ForgejoFixture() as f:
             f.initialize()
-            result = f.run([sys.executable, "-m", "agent_squad", "issue",
+            result = f.run([sys.executable, "-m", "magi_squad", "issue",
                             "view", "--issue", "1"], cwd=f.repo)
             self.assertEqual(result.returncode, 0, result.stderr)
             store = Path(f.env["XDG_STATE_HOME"]) / "agent-squad/events"

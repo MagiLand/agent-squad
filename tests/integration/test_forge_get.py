@@ -67,7 +67,7 @@ class ForgeGetContract:
 
     def get(self, *args: str, role: str = "reviewer", **env: str):
         return subprocess.run(
-            [sys.executable, "-m", "agent_squad", "forge", "get",
+            [sys.executable, "-m", "magi_squad", "forge", "get",
              "--as", role, *args],
             cwd=self.f.repo, env={**self.f.env, **env}, capture_output=True,
             timeout=90, shell=False,

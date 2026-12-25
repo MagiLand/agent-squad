@@ -8,14 +8,14 @@ from tests._support import PROJECT_ROOT, add_src_to_path
 
 add_src_to_path()
 
-from agent_squad import __version__  # noqa: E402
-from agent_squad.cli import parser  # noqa: E402
-from agent_squad.conventions import PROTOCOL_VERSION, TAG  # noqa: E402
+from magi_squad import __version__  # noqa: E402
+from magi_squad.cli import parser  # noqa: E402
+from magi_squad.conventions import PROTOCOL_VERSION, TAG  # noqa: E402
 
 
 class CliSurfaceTests(unittest.TestCase):
     def test_command_surface_equals_specification_table(self) -> None:
-        spec = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        spec = (PROJECT_ROOT / "docs/magi-squad-spec.md").read_text()
         table = spec.split("### 10.2 Command table\n", 1)[1].split(
             "### 10.3", 1)[0]
         expected = set()
@@ -41,7 +41,7 @@ class CliSurfaceTests(unittest.TestCase):
         self.assertEqual(leaves(parser()), expected)
 
     def test_command_options_equal_specification_table(self) -> None:
-        spec = (PROJECT_ROOT / "docs/agent-squad-spec.md").read_text()
+        spec = (PROJECT_ROOT / "docs/magi-squad-spec.md").read_text()
         table = spec.split("### 10.2 Command table\n", 1)[1].split(
             "### 10.3", 1)[0]
         checked = 0
@@ -85,9 +85,9 @@ class CliSurfaceTests(unittest.TestCase):
             ("README.md", r"The\s+version\s+is\s+`([^`]+)`"),
             ("docs/workflow-verification.md",
              r"require\s+package\s+metadata\s+`([^`]+)`"),
-            ("docs/agent-squad-spec.md",
+            ("docs/magi-squad-spec.md",
              r"(?m)^- \*\*Package version:\*\* (\S+)$"),
-            ("docs/agent-squad-spec.md",
+            ("docs/magi-squad-spec.md",
              r"baseline\s+for\s+package\s+version\s+`([^`]+)`"),
         ]
         for path, pattern in statements:

@@ -9,9 +9,9 @@ from unittest.mock import patch
 from tests._support import ADVICE, assert_parts_in_order, between
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
 
-from agent_squad.forge import ForgeUnavailable
-from agent_squad.github import GitHub
-from agent_squad.initialization import load_initialized_repository
+from magi_squad.forge import ForgeUnavailable
+from magi_squad.github import GitHub
+from magi_squad.initialization import load_initialized_repository
 
 LOST = "unexpected end of JSON input"
 REPLY = "The cited code already handles this case."

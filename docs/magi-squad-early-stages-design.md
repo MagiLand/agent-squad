@@ -1,8 +1,8 @@
-# Agent Squad Early Stages Design
+# Magi Squad Early Stages Design
 
 Status: proposal for issue #139 until merged. Merging approves the design; it changes no rule. The specification and the skills change only through the implementation issues of section 9.
 
-Evidence baseline: `main` at `689e7a49fc8a5ff84148e6cff376f7dacb09c370`, with the forge read on 2026-11-10. Counts of issues cover numbers #1 to #159. A reference `§N` names a section of `docs/agent-squad-spec.md`.
+Evidence baseline: `main` at `689e7a49fc8a5ff84148e6cff376f7dacb09c370`, with the forge read on 2026-11-10. Counts of issues cover numbers #1 to #159. A reference `§N` names a section of `docs/magi-squad-spec.md`.
 
 ## 1. Purpose and scope
 
@@ -71,7 +71,7 @@ The result is a comment posted by a new command, `issue check --as reviewer`, wh
 AGENT_SQUAD/0.5.0 BRIEF_CHECK issue=<N> body=<sha256> base=<full-sha> result=<pass|findings>
 ```
 
-Findings follow in prose. An issue body has no commit, and `IssueRecord` in `src/agent_squad/forge.py` exposes no revision, so `body=` binds the check to the exact text and `base=` to the commit its claims were checked against. The checker supplies the digest it read, and `issue check` refuses if the body has changed since. `issue view` gains the digest of the current body and a state: `current`, `stale`, or `none`. Like `NOTE` (§7.1), the line carries no authority.
+Findings follow in prose. An issue body has no commit, and `IssueRecord` in `src/magi_squad/forge.py` exposes no revision, so `body=` binds the check to the exact text and `base=` to the commit its claims were checked against. The checker supplies the digest it read, and `issue check` refuses if the body has changed since. `issue view` gains the digest of the current body and a state: `current`, `stale`, or `none`. Like `NOTE` (§7.1), the line carries no authority.
 
 **Approval and record.** The Developer reads the brief and its check, then moves the label from `needs-triage` to `ready-for-agent`. The label on the forge is the record, and §7.2 reads it. `issue label` refuses to remove `needs-triage` (§10.2), so no command of the loop can approve a brief.
 
@@ -79,7 +79,7 @@ Findings follow in prose. An issue body has no commit, and `IssueRecord` in `src
 
 ## 4. Stage 2: design document
 
-**Artefact.** A Markdown file at the path its Task names, as `docs/agent-squad-early-stages-design.md` is here; a preferred location for such documents stays project-local (§3.6). Its fixed sections are: purpose and scope; evidence from practice; the design; answers to the design questions, each with alternatives, a recommendation, and a reason; rule changes, quoted exactly; open questions for the Developer; and implementation issues. An implementation Task references it with one line, `Design: <path> at <full-sha>`, where the object ID (§6.2) is the merge commit.
+**Artefact.** A Markdown file at the path its Task names, as `docs/magi-squad-early-stages-design.md` is here; a preferred location for such documents stays project-local (§3.6). Its fixed sections are: purpose and scope; evidence from practice; the design; answers to the design questions, each with alternatives, a recommendation, and a reason; rule changes, quoted exactly; open questions for the Developer; and implementation issues. An implementation Task references it with one line, `Design: <path> at <full-sha>`, where the object ID (§6.2) is the merge commit.
 
 **Writer.** The Implementer, through the existing worktree, pull request, and report (§§4.2, 7.2), as on #79, #81, and #125. In a document posture, `Validation performed` gives the command or reading behind each count and citation.
 

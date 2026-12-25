@@ -11,7 +11,7 @@ import unittest
 from tests.forge_support import (
     FINDING_BODY, ForgeFixture, ForgejoFixture, TASK, finding, is_write,
 )
-from agent_squad.conventions import DEFERRED_LINE
+from magi_squad.conventions import DEFERRED_LINE
 
 GENERAL = ("--finding", "none")
 FOLLOW = ("--recommendation", "followed")
@@ -141,7 +141,7 @@ class ClosingPassTests(unittest.TestCase):
         self.assertEqual(state["diagnostics"], [])
         # The human-readable output names the closing pass.
         text = f.run(
-            [sys.executable, "-m", "agent_squad", "status", "--pr", "1"],
+            [sys.executable, "-m", "magi_squad", "status", "--pr", "1"],
             cwd=f.worktree,
         ).stdout
         self.assertIn(
@@ -344,7 +344,7 @@ class ClosingPassTests(unittest.TestCase):
             "## Findings\n\nREV-4 [optional] Deferred finding\n"
             "REV-5 [optional] Plain\n", state["reviews"][-1]["body"])
         text = f.run(
-            [sys.executable, "-m", "agent_squad", "status", "--pr", "1"],
+            [sys.executable, "-m", "magi_squad", "status", "--pr", "1"],
             cwd=f.worktree,
         ).stdout
         self.assertIn("Deferred findings: REV-4\n", text)

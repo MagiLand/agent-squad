@@ -7,7 +7,7 @@ import re
 import subprocess
 
 from .forge import Anchor
-from .initialization import AgentSquadError, local_git_environment
+from .initialization import MagiSquadError, local_git_environment
 
 # How Git draws a difference, fixed for an outcome's measures so that the
 # same two commits give the same counts whatever diff.algorithm,
@@ -93,9 +93,9 @@ def path_diff(
             env=pathspec_environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise AgentSquadError(f"git diff failed: {error}") from None
+        raise MagiSquadError(f"git diff failed: {error}") from None
     if result.returncode:
-        raise AgentSquadError(
+        raise MagiSquadError(
             result.stderr.decode("utf-8", "replace").strip()
             or f"git exited {result.returncode}"
         )
@@ -217,7 +217,7 @@ def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
             elif line.startswith("-") or line.startswith("\\ No newline"):
                 continue
             else:
-                raise AgentSquadError("invalid unified diff hunk")
+                raise MagiSquadError("invalid unified diff hunk")
         elif line.startswith("+++ "):
             header = line[4:]
             if header.endswith("\t"):
@@ -243,7 +243,7 @@ def parse_diff(diff: str, measure: bool = False) -> dict[str, set[int]]:
         elif line.startswith("@@ "):
             match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
             if match is None:
-                raise AgentSquadError("invalid unified diff header")
+                raise MagiSquadError("invalid unified diff header")
             line_number = int(match[1])
             remaining = int(match[2]) if match[2] is not None else 1
     return result
@@ -262,9 +262,9 @@ def patch_output(root: Path, *arguments: str, local: bool = False) -> str:
             timeout=45, env=local_git_environment() if local else None,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
+        raise MagiSquadError(f"git {arguments[0]} failed: {error}") from None
     if result.returncode:
-        raise AgentSquadError(
+        raise MagiSquadError(
             result.stderr.decode("utf-8", "replace").strip()
             or f"git exited {result.returncode}"
         )
@@ -365,7 +365,7 @@ def validate_anchor(anchor: Anchor, lines: dict[str, set[int]]) -> None:
             )
         )
     ):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "anchor is outside the right-side diff:"
             f" {anchor.path}:{anchor.line}"
         )

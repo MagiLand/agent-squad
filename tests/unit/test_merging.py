@@ -1,8 +1,8 @@
 """The fixed approval, moved-base, and integration rules."""
 
 from tests.unit.test_conventions import A, H
-from agent_squad.merging import check_merge_gate, verify_integration
-from agent_squad.initialization import AgentSquadError, GateError, Worktree
+from magi_squad.merging import check_merge_gate, verify_integration
+from magi_squad.initialization import MagiSquadError, GateError, Worktree
 from copy import deepcopy
 from pathlib import Path
 import unittest
@@ -111,19 +111,19 @@ class MergeRulesTests(unittest.TestCase):
                     check_merge_gate(state, accept_moved_base=True)
 
     def test_squash_requires_unmoved_base_and_identical_tree(self) -> None:
-        with patch("agent_squad.merging.is_ancestor", return_value=True):
-            with patch("agent_squad.merging.git_output", side_effect=[A, A]):
+        with patch("magi_squad.merging.is_ancestor", return_value=True):
+            with patch("magi_squad.merging.git_output", side_effect=[A, A]):
                 self.assertEqual(
                     verify_integration(None, "squash", H, A,
                                        A, moved_base=False),
                     "verified by tree identity",
                 )
-            with patch("agent_squad.merging.git_output", side_effect=[A, H]):
-                with self.assertRaisesRegex(AgentSquadError, "tree differs"):
+            with patch("magi_squad.merging.git_output", side_effect=[A, H]):
+                with self.assertRaisesRegex(MagiSquadError, "tree differs"):
                     verify_integration(None, "squash", H, A,
                                        A, moved_base=False)
-            with patch("agent_squad.merging.git_output") as git:
-                with self.assertRaisesRegex(AgentSquadError, "not verifiable"):
+            with patch("magi_squad.merging.git_output") as git:
+                with self.assertRaisesRegex(MagiSquadError, "not verifiable"):
                     verify_integration(None, "squash", H, A,
                                        A, moved_base=True)
                 git.assert_not_called()
@@ -137,12 +137,12 @@ class MergeRulesTests(unittest.TestCase):
         ]:
             with self.subTest(ancestry=ancestry):
                 with patch(
-                    "agent_squad.merging.is_ancestor", side_effect=ancestry
+                    "magi_squad.merging.is_ancestor", side_effect=ancestry
                 ):
-                    with self.assertRaisesRegex(AgentSquadError, message):
+                    with self.assertRaisesRegex(MagiSquadError, message):
                         verify_integration(
                             None, "merge", H, A, A, moved_base=False)
-        with patch("agent_squad.merging.is_ancestor", return_value=True):
+        with patch("magi_squad.merging.is_ancestor", return_value=True):
             self.assertEqual(
                 verify_integration(None, "merge", H, A, A, moved_base=True),
                 "verified by ancestry",
@@ -154,16 +154,16 @@ class TrackingCleanupTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.merging import cleanup_merge
+        from magi_squad.merging import cleanup_merge
 
         repository = cleanup_repository()
         forge = Mock()
         forge.branch_head.return_value = H
-        with patch("agent_squad.merging.owned_implementation",
+        with patch("magi_squad.merging.owned_implementation",
                    return_value=(Path("/owned"), 1)), patch(
-                       "agent_squad.merging.list_worktrees",
+                       "magi_squad.merging.list_worktrees",
                        return_value=[IMPLEMENTATION]), patch(
-                       "agent_squad.merging.run_git") as git:
+                       "magi_squad.merging.run_git") as git:
             result = cleanup_merge(repository, 1, H, "feature", 1, forge)
         self.assertEqual(result[-1]["step"], "remote-tracking ref")
         self.assertFalse(result[-1]["ok"])
@@ -174,19 +174,19 @@ class TrackingCleanupTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.merging import cleanup_merge
+        from magi_squad.merging import cleanup_merge
 
         repository = cleanup_repository()
         forge = Mock()
         forge.branch_head.return_value = None
-        with patch("agent_squad.merging.owned_implementation",
+        with patch("magi_squad.merging.owned_implementation",
                    return_value=(Path("/owned"), 1)), patch(
-                       "agent_squad.merging.list_worktrees",
+                       "magi_squad.merging.list_worktrees",
                        return_value=[IMPLEMENTATION]), patch(
-                       "agent_squad.merging.run_git",
+                       "magi_squad.merging.run_git",
                        return_value=SimpleNamespace(returncode=0)), patch(
-                           "agent_squad.merging.git_output",
-                           side_effect=AgentSquadError("ref moved")) as git:
+                           "magi_squad.merging.git_output",
+                           side_effect=MagiSquadError("ref moved")) as git:
             result = cleanup_merge(repository, 1, H, "feature", 1, forge)
         git.assert_called_once_with(
             Path("/primary"), "update-ref", "--no-deref", "-d",
@@ -199,12 +199,12 @@ class TrackingCleanupTests(unittest.TestCase):
     def test_ownership_of_another_issue_stops_before_any_deletion(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.merging import cleanup_merge
+        from magi_squad.merging import cleanup_merge
 
         forge = Mock()
-        with patch("agent_squad.merging.owned_implementation",
+        with patch("magi_squad.merging.owned_implementation",
                    return_value=(Path("/owned"), 2)), patch(
-                       "agent_squad.merging.list_worktrees",
+                       "magi_squad.merging.list_worktrees",
                        return_value=[IMPLEMENTATION]):
             result = cleanup_merge(
                 cleanup_repository(), 1, H, "feature",
@@ -224,7 +224,7 @@ class CleanupMarkerTests(unittest.TestCase):
     def setUp(self) -> None:
         import os
         from tempfile import TemporaryDirectory
-        from agent_squad.merging import DIRECTORY_FLAGS
+        from magi_squad.merging import DIRECTORY_FLAGS
 
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -239,8 +239,8 @@ class CleanupMarkerTests(unittest.TestCase):
                 for m in d.glob("agent-squad-cleanup-*")]
 
     def refused(self, descriptor: int | None = -1) -> None:
-        from agent_squad.initialization import RetainedError
-        from agent_squad.merging import create_cleanup_marker
+        from magi_squad.initialization import RetainedError
+        from magi_squad.merging import create_cleanup_marker
 
         with self.assertRaisesRegex(
             RetainedError, "^implementation Git directory changed$",
@@ -251,7 +251,7 @@ class CleanupMarkerTests(unittest.TestCase):
             )
 
     def test_marker_is_created_in_the_directory_held_open(self) -> None:
-        from agent_squad.merging import (
+        from magi_squad.merging import (
             create_cleanup_marker, remove_cleanup_marker, same_directory,
         )
 
@@ -269,7 +269,7 @@ class CleanupMarkerTests(unittest.TestCase):
         remove_cleanup_marker(self.descriptor, marker.name)
 
     def test_directory_put_in_its_place_gets_no_marker(self) -> None:
-        from agent_squad.merging import same_directory
+        from magi_squad.merging import same_directory
 
         parked = self.root / "parked"
         self.directory.rename(parked)
@@ -296,7 +296,7 @@ class CleanupMarkerTests(unittest.TestCase):
         """Replaced between the check and the creation: the marker goes
         into the directory held open, never into the one now at the path,
         and is removed again."""
-        from agent_squad import merging
+        from magi_squad import merging
 
         parked = self.root / "parked"
         real = merging.same_directory
@@ -311,7 +311,7 @@ class CleanupMarkerTests(unittest.TestCase):
                          len(self.markers(self.directory))))
             return same
 
-        with patch("agent_squad.merging.same_directory",
+        with patch("magi_squad.merging.same_directory",
                    side_effect=replaced_after_the_check):
             self.refused()
         # Checked: the same directory. Rechecked: not the same, with the
@@ -335,7 +335,7 @@ class SavedMarkerPathTests(unittest.TestCase):
         self.slots = f"{self.common}/worktrees"
 
     def accepted(self, value: object) -> bool:
-        from agent_squad.merging import marker_in_worktree_slot
+        from magi_squad.merging import marker_in_worktree_slot
 
         return marker_in_worktree_slot(self.repository, value)
 
@@ -369,7 +369,7 @@ class SavedMarkerPathTests(unittest.TestCase):
                 self.assertFalse(self.accepted(value))
 
     def test_saved_text_must_be_able_to_name_a_file(self) -> None:
-        from agent_squad.merging import file_name_text
+        from magi_squad.merging import file_name_text
 
         for value in ("main", "feature/issue-1", "a b", "é"):
             with self.subTest(value=value):
@@ -380,7 +380,7 @@ class SavedMarkerPathTests(unittest.TestCase):
                 self.assertFalse(file_name_text(value))
 
     def test_marker_is_gone_only_when_its_name_is_absent(self) -> None:
-        from agent_squad.merging import entry_remains
+        from magi_squad.merging import entry_remains
 
         slot = self.common / "worktrees" / "issue-1"
         slot.mkdir(parents=True)
@@ -406,7 +406,7 @@ class SavedMarkerPathTests(unittest.TestCase):
 
     def test_unreadable_marker_fails_the_ownership_step(self) -> None:
         from unittest.mock import Mock
-        from agent_squad.merging import cleanup_merge
+        from magi_squad.merging import cleanup_merge
 
         repository = cleanup_repository()
         repository.common = self.common
@@ -414,7 +414,7 @@ class SavedMarkerPathTests(unittest.TestCase):
         slot.parent.mkdir()
         slot.symlink_to(slot.name)
         forge = Mock()
-        with patch("agent_squad.merging.list_worktrees", return_value=[]):
+        with patch("magi_squad.merging.list_worktrees", return_value=[]):
             steps = cleanup_merge(
                 repository, 2, H, "feature", 1, forge,
                 cleanup_marker=slot / self.name,
@@ -430,10 +430,10 @@ class CompleteMergeTests(unittest.TestCase):
     def test_merged_pr_without_merge_commit_is_not_verified(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.merging import complete_merge
+        from magi_squad.merging import complete_merge
 
         record = {"pr": 1, "base_branch": "main"}
-        with patch("agent_squad.merging.git_output") as git:
+        with patch("magi_squad.merging.git_output") as git:
             result = complete_merge(
                 SimpleNamespace(primary=Path("/primary")), Mock(), record,
                 None, {"merge_record": {"result": "kept"}},
@@ -445,12 +445,12 @@ class CompleteMergeTests(unittest.TestCase):
         self.assertEqual(result["cleanup"], [])
         self.assertEqual(result["merge_record"], {"result": "kept"})
         self.assertEqual(result["cleanup_command"],
-                         "agent-squad pr cleanup --as implementer --pr 1")
+                         "magi-squad pr cleanup --as implementer --pr 1")
 
     def test_failed_record_deletion_keeps_cleanup_incomplete(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.merging import complete_merge
+        from magi_squad.merging import complete_merge
 
         record = {
             "pr": 1, "base_branch": "main", "merge_method": "merge",
@@ -464,14 +464,14 @@ class CompleteMergeTests(unittest.TestCase):
             primary=Path("/primary"),
             configuration=SimpleNamespace(base_branch="main"),
         )
-        with patch("agent_squad.merging.git_output", return_value=A), patch(
-            "agent_squad.merging.verify_integration",
+        with patch("magi_squad.merging.git_output", return_value=A), patch(
+            "magi_squad.merging.verify_integration",
             return_value="verified by ancestry",
         ), patch(
-            "agent_squad.merging.cleanup_merge",
+            "magi_squad.merging.cleanup_merge",
             return_value=[{"step": "s", "ok": True, "detail": "done"}],
-        ), patch("agent_squad.merging.fast_forward_primary"), patch(
-            "agent_squad.merging.merge_record_path", return_value=path,
+        ), patch("magi_squad.merging.fast_forward_primary"), patch(
+            "magi_squad.merging.merge_record_path", return_value=path,
         ):
             result = complete_merge(
                 repository, Mock(), record, A,
@@ -481,7 +481,7 @@ class CompleteMergeTests(unittest.TestCase):
         self.assertEqual(result["merge_record"],
                          {"result": "kept", "reason": "record busy"})
         self.assertEqual(result["cleanup_command"],
-                         "agent-squad pr cleanup --as implementer --pr 1")
+                         "magi-squad pr cleanup --as implementer --pr 1")
 
 
 class MergeRecordRefusalTests(unittest.TestCase):
@@ -493,8 +493,8 @@ class MergeRecordRefusalTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.forge import Forge
-        from agent_squad.merging import merge_pr
+        from magi_squad.forge import Forge
+        from magi_squad.merging import merge_pr
 
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -521,15 +521,15 @@ class MergeRecordRefusalTests(unittest.TestCase):
             {"return_value": False} if error
             else {"side_effect": GateError("pr merge refused: x")}
         )
-        with patch("agent_squad.merging.state_for", return_value=state), \
-                patch("agent_squad.merging.check_merge_gate", **gate), \
-                patch("agent_squad.merging.write_merge_record"):
+        with patch("magi_squad.merging.state_for", return_value=state), \
+                patch("magi_squad.merging.check_merge_gate", **gate), \
+                patch("magi_squad.merging.write_merge_record"):
             return merge_pr(repository, forge, 1), common
 
     def test_merged_pr_is_refused_from_the_pr_read_alone(self):
         """#175: a merged PR is refused before the branch rules and the
         snapshot, whose reads of reviews and conversation may fail."""
-        from agent_squad.forge import ForgeError
+        from magi_squad.forge import ForgeError
 
         with self.assertRaises(GateError) as caught:
             self.merge(merged=True, snapshot_error=ForgeError("unreadable"))
@@ -545,8 +545,8 @@ class MergeRecordRefusalTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from agent_squad.forge import Forge
-        from agent_squad.merging import merge_pr
+        from magi_squad.forge import Forge
+        from magi_squad.merging import merge_pr
 
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -561,7 +561,7 @@ class MergeRecordRefusalTests(unittest.TestCase):
         forge.branch_rules.return_value = {}
         forge.pr.return_value.merged = False
         forge.snapshot.return_value.pr.merged = True
-        with patch("agent_squad.merging.state_for",
+        with patch("magi_squad.merging.state_for",
                    side_effect=AssertionError("live state derived")):
             with self.assertRaises(GateError) as caught:
                 merge_pr(repository, forge, 1)
@@ -577,7 +577,7 @@ class MergeRecordRefusalTests(unittest.TestCase):
         of its reviews and conversation then fails: the PR alone is read
         once more, and the refusal names the command."""
         from types import SimpleNamespace
-        from agent_squad.forge import ForgeError
+        from magi_squad.forge import ForgeError
 
         unreadable = ForgeError("conversation unreadable")
         opened = SimpleNamespace(merged=False, base_branch="main")
@@ -613,7 +613,7 @@ class MergeRecordRefusalTests(unittest.TestCase):
     def test_record_that_cannot_be_deleted_after_a_refusal_is_reported(
         self,
     ):
-        from agent_squad.forge import ForgeError
+        from magi_squad.forge import ForgeError
 
         with patch("pathlib.Path.unlink", side_effect=OSError("busy")):
             result, common = self.merge(
@@ -628,7 +628,7 @@ class MergeRecordRefusalTests(unittest.TestCase):
         self,
     ):
         """#142: the Forgejo adapter's read classified the answer."""
-        from agent_squad.forge import MergeRefused
+        from magi_squad.forge import MergeRefused
 
         result, common = self.merge(
             merged=False, error=MergeRefused("injected", 500))
@@ -641,14 +641,14 @@ class MergeRecordRefusalTests(unittest.TestCase):
 
     def test_unclassified_server_error_stays_unknown_without_a_read(self):
         """GitHub's answers are classified by status alone, as before."""
-        from agent_squad.forge import ForgeError
+        from magi_squad.forge import ForgeError
 
         result, common = self.merge(
             merged=False, error=ForgeError("server error", 500))
         self.assertIsNone(result["merged"])
         self.assertEqual(result["merge_record"]["result"], "kept")
         self.assertEqual(result["cleanup_command"],
-                         "agent-squad pr cleanup --as implementer --pr 1")
+                         "magi-squad pr cleanup --as implementer --pr 1")
         self.assertTrue((common / "agent-squad-merge-pr1.json").exists())
         # Only the read that opens merge_pr; none follows the answer.
         self.forge.pr.assert_called_once_with(1)
@@ -659,7 +659,7 @@ class SurvivingOwnerTests(unittest.TestCase):
         import json
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock
-        from agent_squad.merging import cleanup_merge
+        from magi_squad.merging import cleanup_merge
 
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -671,7 +671,7 @@ class SurvivingOwnerTests(unittest.TestCase):
             json.dumps(owner))
         forge = Mock()
         forge.branch_head.return_value = H
-        with patch("agent_squad.merging.list_worktrees", return_value=[]):
+        with patch("magi_squad.merging.list_worktrees", return_value=[]):
             return cleanup_merge(repository, 2, H, "feature", 1, forge)
 
     def test_boolean_pr_is_not_another_prs_number(self):
@@ -692,7 +692,7 @@ class SurvivingOwnerTests(unittest.TestCase):
         registered, after ``arrange`` set up ``<common>/worktrees``."""
         from tempfile import TemporaryDirectory
         from unittest.mock import Mock
-        from agent_squad.merging import cleanup_merge
+        from magi_squad.merging import cleanup_merge
 
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -701,7 +701,7 @@ class SurvivingOwnerTests(unittest.TestCase):
         arrange(repository.common / "worktrees")
         forge = Mock()
         forge.branch_head.return_value = H
-        with patch("agent_squad.merging.list_worktrees", return_value=[]):
+        with patch("magi_squad.merging.list_worktrees", return_value=[]):
             steps = cleanup_merge(repository, 2, H, "feature", 1, forge)
         if not steps[0]["ok"]:
             self.assertEqual(len(steps), 1)

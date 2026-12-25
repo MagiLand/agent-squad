@@ -8,8 +8,8 @@ import json
 from pathlib import Path
 import unittest
 
-from agent_squad.herdr import reviewer_name
-from agent_squad.reviewer import OWNER_FILE, recorded_head
+from magi_squad.herdr import reviewer_name
+from magi_squad.reviewer import OWNER_FILE, recorded_head
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
 from tests.integration.test_base_copies import first_criterion_pr, wrap_git
 

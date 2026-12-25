@@ -150,7 +150,7 @@ class IssueLabelContract:
              ("DELETE", f"{REPO}/issues/3/labels/area%3A%20cli%2Fforge")],
         )
         self.assertEqual(self.labels_of("3"), ["ready-for-agent", "wontfix"])
-        human = f.run([sys.executable, "-m", "agent_squad", "issue", "label",
+        human = f.run([sys.executable, "-m", "magi_squad", "issue", "label",
                        "--as", "implementer", "--issue", "6", "--add",
                        "ready-for-agent"], cwd=f.worktree)
         self.assertEqual(human.returncode, 0, human.stderr)

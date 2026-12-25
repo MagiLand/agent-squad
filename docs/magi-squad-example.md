@@ -10,7 +10,7 @@ The Developer invokes `$squad-implementer` (Codex) or `/squad-implementer`
 (Claude Code) with “Let's start on issue #42”. The Implementer reads:
 
 ```sh
-agent-squad issue view --issue 42 --json
+magi-squad issue view --issue 42 --json
 ```
 
 It uses a ready issue unchanged as the Task, creates the configured issue
@@ -19,7 +19,7 @@ It writes the report in the configured issue scratch directory, then runs
 from the issue worktree:
 
 ```sh
-agent-squad pr create --as implementer --issue 42 --report "$REPORT"
+magi-squad pr create --as implementer --issue 42 --report "$REPORT"
 ```
 
 Suppose the returned PR is 43. Unless the Developer retained the merge or a
@@ -28,9 +28,9 @@ instruction in a general decision. `$DECISION` quotes that instruction; the
 CLI opens the decision with `Standing merge instruction: merge when approved.`
 
 ```sh
-agent-squad decision post --as implementer --pr 43 --finding none \
+magi-squad decision post --as implementer --pr 43 --finding none \
   --merge-instruction record --body "$DECISION"
-agent-squad reviewer launch --pr 43
+magi-squad reviewer launch --pr 43
 ```
 
 A successful launch hands off and the Implementer becomes idle. The fresh
@@ -44,7 +44,7 @@ On notification, or when the Developer says “check the PR”, the Implementer
 reads authoritative state:
 
 ```sh
-agent-squad status --pr 43 --json
+magi-squad status --pr 43 --json
 ```
 
 Valid findings receive fixes or evidence-backed dispositions, posted with
@@ -72,16 +72,16 @@ A reported merge hold still requires the Developer's explicit merge instruction.
 It runs from the primary checkout:
 
 ```sh
-agent-squad pr merge --as implementer --pr 43
+magi-squad pr merge --as implementer --pr 43
 ```
 
 Only a Developer-released hold permits adding `--accept-merge-hold`, and the
 Implementer first records the release; `$RELEASE` quotes the Developer:
 
 ```sh
-agent-squad decision post --as implementer --pr 43 --finding none \
+magi-squad decision post --as implementer --pr 43 --finding none \
   --kind hold-release --recommendation followed --body "$RELEASE"
-agent-squad pr merge --as implementer --pr 43 --accept-merge-hold
+magi-squad pr merge --as implementer --pr 43 --accept-merge-hold
 ```
 
 If the base moved, the Implementer merges the fetched base into its branch,

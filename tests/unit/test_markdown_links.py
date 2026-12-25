@@ -18,8 +18,8 @@ import subprocess
 import tempfile
 import unittest
 
-from agent_squad.conventions import fence_marker
-from agent_squad.reviewer import shown
+from magi_squad.conventions import fence_marker
+from magi_squad.reviewer import shown
 from tests._support import PROJECT_ROOT
 
 QUOTE = re.compile(r"^(?:\s*>)+")

@@ -24,19 +24,19 @@ REVIEW_DIRECTORY_NAME = ".agent-squad-review"
 LOCAL_EXCLUDE_PATTERNS = (".agent-squad/", ".agent-squad-review/")
 
 
-class AgentSquadError(Exception):
+class MagiSquadError(Exception):
     """An actionable command failure."""
 
 
-class ConfigurationError(AgentSquadError):
+class ConfigurationError(MagiSquadError):
     """An invalid configuration."""
 
 
-class GateError(AgentSquadError):
+class GateError(MagiSquadError):
     """An action refused by the review protocol (exit 4)."""
 
 
-class RetainedError(AgentSquadError):
+class RetainedError(MagiSquadError):
     """Resources retained, or a published Task mirror to repair (exit 3)."""
 
 
@@ -129,7 +129,7 @@ class Configuration:
         if data.get("schema_version") == 1:
             raise ConfigurationError(
                 "schema 1 is unsupported; move config.json aside and rerun "
-                "agent-squad init with both accounts"
+                "magi-squad init with both accounts"
             )
         V.check_fields(
             data,
@@ -227,7 +227,7 @@ class Configuration:
         ):
             raise ConfigurationError(
                 "single-identity mode was removed in v0.7.0; move config.json"
-                " aside and rerun agent-squad init with two accounts"
+                " aside and rerun magi-squad init with two accounts"
             )
         if accounts[0].casefold() == accounts[1].casefold():
             raise ConfigurationError(
@@ -446,13 +446,13 @@ def run_git(
             env=local_git_environment() if local else environment,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise AgentSquadError(f"git {arguments[0]} failed: {error}") from None
+        raise MagiSquadError(f"git {arguments[0]} failed: {error}") from None
 
 
 def git_output(root: Path, *arguments: str) -> str:
     result = run_git(root, *arguments)
     if result.returncode:
-        raise AgentSquadError(result.stderr.strip() or result.stdout.strip())
+        raise MagiSquadError(result.stderr.strip() or result.stdout.strip())
     return result.stdout.rstrip("\n")
 
 
@@ -522,9 +522,9 @@ def discover_git_worktree(start: Path) -> Repository:
     )
     # Git emits the bare flag before --show-toplevel fails in a bare repo.
     if result.stdout.split("\n", 1)[0] == "true":
-        raise AgentSquadError("a non-bare Git worktree is required")
+        raise MagiSquadError("a non-bare Git worktree is required")
     if result.returncode:
-        raise AgentSquadError(result.stderr.strip() or result.stdout.strip())
+        raise MagiSquadError(result.stderr.strip() or result.stdout.strip())
     _, root_text, common_text = result.stdout.rstrip("\n").split("\n", 2)
     # The top-level path is ./ or a sequence of ../ components, so a newline
     # in the directory's name cannot be mistaken for a field separator.
@@ -532,7 +532,7 @@ def discover_git_worktree(start: Path) -> Repository:
     common = (start / common_text).resolve()
     worktrees = list_worktrees(root)
     if not worktrees:
-        raise AgentSquadError("cannot discover the primary worktree")
+        raise MagiSquadError("cannot discover the primary worktree")
     return Repository(
         root, worktrees[0].root, common, discovered_worktrees=worktrees,
     )
@@ -591,7 +591,7 @@ def load_initialized_repository(start: Path) -> Repository:
         validate_token_files(repository)
         return repository
     except (OSError, ValueError, ConfigurationError) as error:
-        raise ConfigurationError(f"{error}; run agent-squad init") from None
+        raise ConfigurationError(f"{error}; run magi-squad init") from None
 
 
 def validate_token_files(repository: Repository) -> None:

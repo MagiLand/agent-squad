@@ -15,8 +15,8 @@ from tests._support import add_src_to_path
 
 add_src_to_path()
 
-from agent_squad import events  # noqa: E402
-from agent_squad.cli import main, parser  # noqa: E402
+from magi_squad import events  # noqa: E402
+from magi_squad.cli import main, parser  # noqa: E402
 
 P1, P2 = "1111111111111111", "2222222222222222"
 LAUNCH = {"reviewer_kind": "claude", "model": None, "effort": None,
@@ -83,7 +83,7 @@ class Store:
     """A store in a temporary state directory, written as the CLI does."""
 
     def __init__(self, test: unittest.TestCase) -> None:
-        temporary = tempfile.TemporaryDirectory(prefix="agent-squad-report-")
+        temporary = tempfile.TemporaryDirectory(prefix="magi-squad-report-")
         test.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.state = self.root / "state"

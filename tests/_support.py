@@ -1,6 +1,7 @@
 """Import helpers and test doubles shared by the deterministic tests."""
 
 from pathlib import Path
+import shutil
 import sys
 from typing import AnyStr, Callable, Iterable
 import unittest
@@ -13,6 +14,19 @@ def add_src_to_path() -> None:
     """Import the src-layout package without installation."""
     if str(SRC_ROOT) not in sys.path:
         sys.path.insert(0, str(SRC_ROOT))
+
+
+def write_old_layout(source: Path) -> None:
+    """Replace ``magi_squad`` in the folder ``source`` by the package as it
+    was before #245: the package and the command under their old names, also
+    inside the files."""
+    package = source / "agent_squad"
+    shutil.move(source / "magi_squad", package)
+    for path in package.rglob("*"):
+        if path.suffix in (".py", ".md"):
+            path.write_text(path.read_text().replace(
+                "magi_squad", "agent_squad").replace(
+                "magi-squad", "agent-squad"))
 
 
 class FakeClock:

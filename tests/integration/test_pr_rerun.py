@@ -22,20 +22,20 @@ from tests.forge_support import ForgeFixture, ForgejoFixture
 
 add_src_to_path()
 
-from agent_squad.commands import (  # noqa: E402
+from magi_squad.commands import (  # noqa: E402
     CHECK_POLL_INTERVAL,
     RERUN_CONFIRM_LIMIT,
     RERUN_LIMIT,
     RERUN_WAITS,
     pr_rerun,
 )
-from agent_squad.cli import main  # noqa: E402
-from agent_squad.events import SCHEMA_VERSION  # noqa: E402
-from agent_squad.forge import make_forge  # noqa: E402
-from agent_squad.forgejo import Forgejo  # noqa: E402
-from agent_squad.github import GitHub  # noqa: E402
-from agent_squad.initialization import (  # noqa: E402
-    AgentSquadError,
+from magi_squad.cli import main  # noqa: E402
+from magi_squad.events import SCHEMA_VERSION  # noqa: E402
+from magi_squad.forge import make_forge  # noqa: E402
+from magi_squad.forgejo import Forgejo  # noqa: E402
+from magi_squad.github import GitHub  # noqa: E402
+from magi_squad.initialization import (  # noqa: E402
+    MagiSquadError,
     GateError,
     load_initialized_repository,
 )
@@ -160,11 +160,11 @@ class RerunMixin:
             forge = make_forge(repository, "implementer")
             if forge_hook is not None:
                 forge_hook(forge)
-            with patch("agent_squad.commands.time", clock):
+            with patch("magi_squad.commands.time", clock):
                 try:
                     result = pr_rerun(forge, 1, wait,
                                       merge_commit=merge_commit)
-                except AgentSquadError as error:
+                except MagiSquadError as error:
                     return error, clock
         return result, clock
 
@@ -177,7 +177,7 @@ class RerunMixin:
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, self.f.env, clear=True), \
                 contextlib.chdir(self.f.worktree), \
-                patch("agent_squad.commands.time", self.clock), \
+                patch("magi_squad.commands.time", self.clock), \
                 contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             status = main(["pr", "rerun", "--as", "implementer", "--pr", "1",
@@ -227,7 +227,7 @@ class RerunMixin:
     def test_plain_text_names_the_commit_and_each_unit(self) -> None:
         self.seed([job("unit")])
         result = self.f.run(
-            [sys.executable, "-m", "agent_squad", "pr",
+            [sys.executable, "-m", "magi_squad", "pr",
              "rerun", "--as", "implementer", "--pr", "1"],
             cwd=self.f.worktree,
         )
@@ -646,7 +646,7 @@ class RerunMixin:
             forge.read_unit = read_unit
 
         failed, _ = self.on_clock(1000, forge_hook=hook)
-        self.assertIsInstance(failed, AgentSquadError)
+        self.assertIsInstance(failed, MagiSquadError)
         self.assertNotIsInstance(failed, GateError)
         self.assertIn("not visible yet after 60 seconds", str(failed))
         self.assertEqual(len(self.rerun_requests()), 1)
@@ -675,7 +675,7 @@ class RerunMixin:
             forge.rerun, forge.read_unit = rerun, read_unit
 
         failed, clock = self.on_clock(10_000, forge_hook=hook)
-        self.assertIsInstance(failed, AgentSquadError)
+        self.assertIsInstance(failed, MagiSquadError)
         self.assertIn("not visible yet after 60 seconds", str(failed))
         first = starts[0]
         self.assertEqual([start - first for start in starts],
@@ -935,7 +935,7 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
             forge.rerun = rerun
 
         failed, _ = self.on_clock(10_000, forge_hook=hook)
-        self.assertIsInstance(failed, AgentSquadError)
+        self.assertIsInstance(failed, MagiSquadError)
         self.assertIn("the forge accepted 1 rerun request before the request"
                       " for workflow run 502 failed", str(failed))
         self.assertIn("This workflow is already running", str(failed))
@@ -1007,7 +1007,7 @@ class GitHubRerunTests(RerunMixin, unittest.TestCase):
         self.seed([job("unit", ended=ENDED)])
         self.f.settings(rerun_lag=1000)
         failed, clock = self.on_clock(10_000)
-        self.assertIsInstance(failed, AgentSquadError)
+        self.assertIsInstance(failed, MagiSquadError)
         self.assertNotIsInstance(failed, GateError)
         self.assertEqual(
             str(failed),

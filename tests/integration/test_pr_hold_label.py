@@ -103,7 +103,7 @@ class HoldLabelContract:
         self.assertIn(
             f"PR #1 created without the hold label {HOLD}", refused["error"])
         self.assertIn(
-            "run agent-squad pr create --as implementer --issue 1"
+            "run magi-squad pr create --as implementer --issue 1"
             f" --report {f.report} to add the label", refused["error"])
         self.assertEqual(self.pr_labels(), [])
         # The PR stays the loop's PR.
@@ -146,7 +146,7 @@ class HoldLabelContract:
                       refused["error"])
         self.assertIn(f"it may lack the hold label {HOLD}", refused["error"])
         self.assertIn(
-            "run agent-squad pr create --as implementer --issue 1"
+            "run magi-squad pr create --as implementer --issue 1"
             f" --report {f.report} to add it", refused["error"])
         self.assertEqual(json.loads(self.ownership.read_text())["pr"], 1)
         self.assertEqual(self.pr_labels(), [])

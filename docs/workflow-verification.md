@@ -1,6 +1,6 @@
 # Workflow verification
 
-The [Agent Squad specification](agent-squad-spec.md#16-testing-strategy) defines the
+The [Magi Squad specification](magi-squad-spec.md#16-testing-strategy) defines the
 release proof. Deterministic tests establish command behavior; live trials
 establish delivery, independent review, human decisions, and integration in
 actual repositories. Passing one does not establish the other.
@@ -68,7 +68,7 @@ cleanup failure reports the path requiring attention.
 
 ```bash
 make doctor
-PYTHONPATH=src python3 -m agent_squad doctor --live-reviewer --json
+PYTHONPATH=src python3 -m magi_squad doctor --live-reviewer --json
 ```
 
 These commands use the real configured accounts, repository, and Herdr.
@@ -82,7 +82,7 @@ The v0.6.0 release trials, recorded in the
 [#61 evidence](verification/2026-09-29-issue-61.md), ran the GitHub regression
 and two Forgejo trials (a disposable local container and a network instance)
 in the identity mode that v0.7.0 removed
-([specification §20](agent-squad-spec.md#20-decision-history)). Their
+([specification §20](magi-squad-spec.md#20-decision-history)). Their
 transport, publication, recovery, and merge observations remain evidence within
 their stated scope; their approval path is not current behavior. The
 trial-specific permissions recorded there do not change the default setup
@@ -95,7 +95,7 @@ version, merge method, whether branch deletion was explicit or already done,
 and whether issue GET and PR-body PATCH were exercised. Keep unexercised
 paths marked unverified. The [#98 record](verification/2026-10-07-issue-98.md)
 establishes one supervised two-account loop on a local 16.0.3 container in one
-agent direction; its limitations stay unverified. [#99](https://github.com/MagiLand/agent-squad/issues/99) tracks standalone
+agent direction; its limitations stay unverified. [#99](https://github.com/MagiLand/magi-squad/issues/99) tracks standalone
 specification consolidation.
 
 Any deliberately seeded input or failed notification must be identified as
@@ -110,7 +110,7 @@ release readiness. In-progress or missing trials remain explicit blockers;
 a package version or successful deterministic smoke is not release approval.
 Both Forgejo trials completed and their disposable instances were removed.
 The observed Herdr Reviewer startup defect is tracked in
-[#100](https://github.com/MagiLand/agent-squad/issues/100). The Developer chose
+[#100](https://github.com/MagiLand/magi-squad/issues/100). The Developer chose
 separate tracking and kept release acceptance pending a verified fix.
 
 [Issue #46 evidence](verification/2026-09-16-issue-46.md) records the prior

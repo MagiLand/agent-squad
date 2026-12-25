@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_squad.anchors import path_check
-from agent_squad.events import OUTCOME_FIELDS
+from magi_squad.anchors import path_check
+from magi_squad.events import OUTCOME_FIELDS
 from tests._support import PROJECT_ROOT
 from tests.forge_support import ForgeFixture, ForgejoFixture, finding
 from tests.integration.test_events import (
@@ -346,7 +346,7 @@ def matching_run(f: ForgeFixture, configured: bool,
     f.git("push", "-q", "origin", "HEAD", cwd=f.worktree)
     head = f.git("rev-parse", "HEAD", cwd=f.worktree)
     if source is not None:
-        f.env["PYTHONPATH"] = str(source)
+        f.use_source(source)
     start = len(f.read_model()["calls"])
     herdr = len(f.herdr_model()["calls"])
     outputs = {}
@@ -360,7 +360,7 @@ def matching_run(f: ForgeFixture, configured: bool,
         ("pr", "merge", "--as", "implementer", "--pr", "1"),
     ):
         merge = args[0] == "pr"
-        result = f.run([sys.executable, "-m", "agent_squad", *args, "--json"],
+        result = f.run([sys.executable, "-m", f.package, *args, "--json"],
                        cwd=f.repo if merge else f.worktree)
         if (result.returncode, result.stderr) != (0, ""):
             raise AssertionError(f"{args}: {result.returncode}"
@@ -561,7 +561,7 @@ class ReviewPostContract:
             start = len(f.read_model()["calls"])
             try:
                 result = f.run(
-                    [sys.executable, "-m", "agent_squad", *arguments,
+                    [sys.executable, "-m", "magi_squad", *arguments,
                      "--json"], cwd=f.worktree)
             finally:
                 f.env = saved
@@ -662,7 +662,7 @@ class ConfigurationContract:
         ):
             with self.subTest(value=value):
                 self.configure(value)
-                result = f.run([sys.executable, "-m", "agent_squad", "issue",
+                result = f.run([sys.executable, "-m", "magi_squad", "issue",
                                 "view", "--issue", "1"])
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")

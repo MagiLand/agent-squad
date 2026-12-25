@@ -12,7 +12,7 @@ import subprocess
 
 from .initialization import (
     AgentKind,
-    AgentSquadError,
+    MagiSquadError,
     Repository,
     decode_json,
     list_worktrees,
@@ -20,7 +20,7 @@ from .initialization import (
 from .conventions import SHA, TAG, render_line
 
 
-class HerdrError(AgentSquadError):
+class HerdrError(MagiSquadError):
     """Raised when installed Herdr capabilities or delivery are unusable."""
 
 
@@ -55,12 +55,12 @@ AGENT_STATES = {"idle", "working", "blocked", "done", "unknown"}
 def reviewer_name(pr: int, head: str) -> str:
     """Return the reserved name after validating the complete target."""
     if type(pr) is not int or pr < 1 or re.fullmatch(SHA, head) is None:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "review target requires a PR number and full SHA"
         )
     name = f"reviewer-pr{pr}-{head[:7]}"
     if re.fullmatch(AGENT_NAME, name) is None:
-        raise AgentSquadError("PR number exceeds the Herdr agent-name limit")
+        raise MagiSquadError("PR number exceeds the Herdr agent-name limit")
     return name
 
 
@@ -73,7 +73,7 @@ def request_line(
         re.fullmatch(SHA, base) is None
         or re.fullmatch(AGENT_NAME, implementer) is None
     ):
-        raise AgentSquadError("invalid review base or Implementer agent name")
+        raise MagiSquadError("invalid review base or Implementer agent name")
     prefix = {AgentKind.CLAUDE: "/", AgentKind.CODEX: "$"}[kind]
     return (
         f"{prefix}squad-reviewer pr={pr} head={head} base={base}"
@@ -87,16 +87,16 @@ def result_message(pr: int, head: str, verdict: str) -> str:
     render_line("review", pr=pr, head=head, base=head, verdict=verdict)
     sentences = {
         "approved": (
-            f"Run agent-squad status --pr {pr} --json and follow its derived"
+            f"Run magi-squad status --pr {pr} --json and follow its derived"
             " next_action under the squad-implementer skill."
         ),
         "changes_requested": (
-            f"Run agent-squad status --pr {pr}, evaluate every blocking thread"
+            f"Run magi-squad status --pr {pr}, evaluate every blocking thread"
             " on the PR, and record dispositions before requesting another"
             " review."
         ),
         "needs_human": (
-            f"Run agent-squad status --pr {pr} and relay the decision required"
+            f"Run magi-squad status --pr {pr} and relay the decision required"
             " to the Developer."
         ),
     }
@@ -112,7 +112,7 @@ def stopped_message(pr: int, head: str, reason: str) -> str:
     render_line("stop", head=head, reason=reason)
     return (
         f"{TAG} STOPPED pr={pr} head={head} reason={reason}\n"
-        f"Automated review has stopped; run agent-squad status --pr {pr} and"
+        f"Automated review has stopped; run magi-squad status --pr {pr} and"
         " relay the reason and the remaining problems to the Developer."
     )
 
@@ -142,7 +142,7 @@ class HerdrSession:
 
 
 class HerdrClient:
-    """Small adapter for the exact Herdr surface Agent Squad needs.
+    """Small adapter for the exact Herdr surface Magi Squad needs.
 
     Given a repository, every call is addressed to the one running session
     that holds its Implementer, whatever session the calling process inherited.

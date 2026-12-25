@@ -1,4 +1,4 @@
-"""Agent Squad test suite.
+"""Magi Squad test suite.
 
 In-process CLI calls keep the caller's HOME and XDG_STATE_HOME, so the suite
 turns the user-level event store off (docs/events.md). The fixtures direct

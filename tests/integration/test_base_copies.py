@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_squad.initialization import AgentSquadError
-from agent_squad.reviewer import base_copies, prepare
+from magi_squad.initialization import MagiSquadError
+from magi_squad.reviewer import base_copies, prepare
 from tests._support import PROJECT_ROOT
 from tests.forge_support import FINDING_BODY, ForgeFixture, ForgejoFixture
 from tests.integration.test_path_check import isolated_environment, shape
@@ -215,7 +215,7 @@ class FunctionTests(unittest.TestCase):
                     "/" in name and (tree / name).parent.exists())
                 before = listing(tree)
                 if aliased:
-                    with self.assertRaisesRegex(AgentSquadError, message):
+                    with self.assertRaisesRegex(MagiSquadError, message):
                         prepare(tree, base_sha, copies)
                     self.assertEqual(listing(tree), before)
                     self.assertEqual(self.status(tree), "")
@@ -268,7 +268,7 @@ class FunctionTests(unittest.TestCase):
         # Shared, not per worktree: git config --worktree would write here.
         self.repo.git("config", "core.sparseCheckout", "true")
         before = listing(tree)
-        with self.assertRaises(AgentSquadError) as caught:
+        with self.assertRaises(MagiSquadError) as caught:
             prepare(tree, base_sha, base_copies(self.repo.root, base_sha,
                                                 head_sha))
         self.assertIn("extensions.worktreeConfig", str(caught.exception))
@@ -314,7 +314,7 @@ class FunctionTests(unittest.TestCase):
                 self.assertIn(entry, reason)
                 tree = self.repo.worktree(head_sha)
                 before = listing(tree)
-                with self.assertRaises(AgentSquadError):
+                with self.assertRaises(MagiSquadError):
                     prepare(tree, base_sha, copies)
                 self.assertEqual(listing(tree), before)
                 self.assertEqual(self.status(tree), "")
@@ -402,7 +402,7 @@ def capture(source: Path) -> None:
         f = fixture()
         try:
             first_criterion_pr(f)
-            f.env["PYTHONPATH"] = str(source)
+            f.use_source(source)
             shapes[fixture.__name__] = {
                 name: shape(f.cli(*args)) for name, args in (
                     ("launch", ("reviewer", "launch", "--pr", "1")),
@@ -596,15 +596,15 @@ class LaunchContract:
             [("REV-1", "AGENTS.md", 3)])
         self.assertEqual(
             [entry["command"][:3] for entry in f.history[-4:]],
-            [["agent-squad", "status", "--pr"],
-             ["agent-squad", "review", "post"],
-             ["agent-squad", "handoff", "review-result"],
-             ["agent-squad", "status", "--pr"]])
+            [["magi-squad", "status", "--pr"],
+             ["magi-squad", "review", "post"],
+             ["magi-squad", "handoff", "review-result"],
+             ["magi-squad", "status", "--pr"]])
         self.assert_prepared()
         # reviewer close too, from the worktree that it removes (REV-1).
         f.cli("reviewer", "close", "--pr", "1")
         self.assertEqual(f.history[-1]["command"][:3],
-                         ["agent-squad", "reviewer", "close"])
+                         ["magi-squad", "reviewer", "close"])
         self.assertFalse(self.path.exists())
         f.worktree = implementer
 
@@ -629,8 +629,8 @@ class LaunchContract:
         f = self.f
         self.retain()
         with patch.dict(os.environ, f.env, clear=True):
-            from agent_squad.forge import make_forge
-            from agent_squad.initialization import (
+            from magi_squad.forge import make_forge
+            from magi_squad.initialization import (
                 load_initialized_repository,
             )
             repository = load_initialized_repository(f.repo)
@@ -652,7 +652,7 @@ class LaunchContract:
         expected["status"]["local_ci"] = shape(None)
         for name, args in (("launch", ("reviewer", "launch")),
                            ("status", ("status",))):
-            result = f.run([sys.executable, "-m", "agent_squad", *args,
+            result = f.run([sys.executable, "-m", "magi_squad", *args,
                             "--pr", "1", "--json"], cwd=f.worktree)
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             self.assertEqual(shape(json.loads(result.stdout)),

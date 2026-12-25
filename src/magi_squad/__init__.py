@@ -1,4 +1,4 @@
-"""Agent Squad's public package metadata."""
+"""Magi Squad's public package metadata."""
 
 __version__ = "0.10.0"
 

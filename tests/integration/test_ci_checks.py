@@ -13,9 +13,9 @@ from tests.forge_support import ForgeFixture, ForgejoFixture
 
 add_src_to_path()
 
-from agent_squad.commands import pr_checks  # noqa: E402
-from agent_squad.forge import make_forge  # noqa: E402
-from agent_squad.initialization import (  # noqa: E402
+from magi_squad.commands import pr_checks  # noqa: E402
+from magi_squad.forge import make_forge  # noqa: E402
+from magi_squad.initialization import (  # noqa: E402
     load_initialized_repository,
 )
 
@@ -147,7 +147,7 @@ class CheckFixtureMixin:
         clock = FakeClock()
         with patch.dict(os.environ, self.f.env, clear=True):
             repository = load_initialized_repository(self.f.repo)
-            with patch("agent_squad.commands.time", clock):
+            with patch("magi_squad.commands.time", clock):
                 result = pr_checks(
                     make_forge(repository, "implementer"), 1, limit,
                     merge_commit=merge_commit,
@@ -213,7 +213,7 @@ class CheckFixtureMixin:
         before = self.f.status()
         self.f.settings(checks_denied=["developer"])
         result = self.f.run([
-            sys.executable, "-m", "agent_squad", "status", "--pr", "1",
+            sys.executable, "-m", "magi_squad", "status", "--pr", "1",
             "--as", "implementer", "--json",
         ], cwd=self.f.worktree)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -308,7 +308,7 @@ class CheckFixtureMixin:
         self.seed(self.failing())
         start = len(f.read_model()["calls"])
         result = f.run([
-            sys.executable, "-m", "agent_squad", "pr", "merge",
+            sys.executable, "-m", "magi_squad", "pr", "merge",
             "--as", "implementer", "--pr", "1", "--json",
         ], cwd=f.repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -419,7 +419,7 @@ class CheckFixtureMixin:
     def test_plain_text_names_the_commit_it_read(self) -> None:
         self.close_pr()
         self.seed(self.failing(), MERGE_COMMIT)
-        command = [sys.executable, "-m", "agent_squad", "pr", "checks",
+        command = [sys.executable, "-m", "magi_squad", "pr", "checks",
                    "--pr", "1"]
         at_merge = self.f.run([*command, "--merge-commit"], cwd=self.f.repo)
         self.assertEqual(at_merge.returncode, 0, at_merge.stderr)
@@ -768,7 +768,7 @@ class GitHubCheckTests(CheckFixtureMixin, unittest.TestCase):
                     self.assertEqual(len(self.run_list_reads()) - start, 1)
 
     def test_plain_text_names_the_unfinished_runs(self) -> None:
-        command = [sys.executable, "-m", "agent_squad", "pr", "checks",
+        command = [sys.executable, "-m", "magi_squad", "pr", "checks",
                    "--pr", "1"]
         checks = self.unfinished()
         checks["workflow_runs"].append(workflow_run(17, "queued", suite=2))

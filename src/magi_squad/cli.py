@@ -26,7 +26,7 @@ from .doctor import diagnose
 from .forge import make_forge, visible
 from .herdr import HerdrClient
 from .initialization import (
-    AgentSquadError,
+    MagiSquadError,
     GateError,
     RetainedError,
     decode_json,
@@ -58,7 +58,7 @@ def date_argument(value: str) -> str:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="agent-squad")
+    root = argparse.ArgumentParser(prog="magi-squad")
     root.add_argument("--version", action="version", version=__version__)
     groups = root.add_subparsers(dest="group", required=True)
     init = groups.add_parser("init")
@@ -277,9 +277,9 @@ def execute(
     forge = make_forge(repository, role)
     key = (args.group, getattr(args, "command", None))
     if key == ("thread", "resolve") and not forge.can_resolve_threads:
-        raise AgentSquadError("thread resolve is not supported on this forge")
+        raise MagiSquadError("thread resolve is not supported on this forge")
     if getattr(args, "forge_mutation", False) and not forge.can_mutate:
-        raise AgentSquadError(forge.mutation_unavailable_message)
+        raise MagiSquadError(forge.mutation_unavailable_message)
     if args.group == "review-worktree":
         worktree = reviewer.ReviewWorktree.for_pr(
             repository, args.pr, args.head
@@ -341,7 +341,7 @@ def execute(
             args.title,
             partial=args.partial,
             rerun=shlex.join([
-                "agent-squad", "pr", "create", "--as", "implementer",
+                "magi-squad", "pr", "create", "--as", "implementer",
                 "--issue", str(args.issue),
                 *(("--task", args.task) if args.task else ()),
                 *(("--partial",) if args.partial else ()),
@@ -712,7 +712,7 @@ def run(root: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             "exit_code",
             1 if args.group == "doctor" and not result["ok"] else 0,
         )
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         text = str(error)
         if (args.group, getattr(args, "command", None)) in (
             ("pr", "rerun"), ("pr", "local-ci"),

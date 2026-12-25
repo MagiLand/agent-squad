@@ -18,7 +18,7 @@ from .conventions import SHA, approved_review_head, closes_issue
 from .forge import ForgeError, Forge, MergeRefused, PullRequest
 from .herdr import HerdrClient, HerdrError
 from .initialization import (
-    AgentSquadError,
+    MagiSquadError,
     GateError,
     Repository,
     RetainedError,
@@ -202,7 +202,7 @@ def owned_implementation(
 
 
 def cleanup_command(pr: int) -> str:
-    return f"agent-squad pr cleanup --as implementer --pr {pr}"
+    return f"magi-squad pr cleanup --as implementer --pr {pr}"
 
 
 def ownership_records(repository: Repository, pr: int) -> list[Path]:
@@ -255,7 +255,7 @@ def named_implementations(
             if record.is_symlink() or not record.exists():
                 continue
             owner = decode_json(record.read_text())
-        except (AgentSquadError, OSError, ValueError):
+        except (MagiSquadError, OSError, ValueError):
             continue
         if (
             isinstance(owner, dict)
@@ -367,7 +367,7 @@ def forge_merged_record(
             not same_directory(descriptor, directory)
         ):
             raise RetainedError("implementation Git directory changed")
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         if descriptor is not None:
             os.close(descriptor)
         raise GateError(f"{refused}; {error}") from None
@@ -488,7 +488,7 @@ def load_merge_record(repository: Repository, pr: int) -> dict | None:
     """The merge record for ``pr``, or None when there is none."""
     path = merge_record_path(repository, pr)
     if path.is_symlink():
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"pr cleanup refused: merge record is a symlink: {path}"
         )
     if not path.exists():
@@ -496,7 +496,7 @@ def load_merge_record(repository: Repository, pr: int) -> dict | None:
     try:
         record = decode_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"pr cleanup refused: unreadable merge record: {path}: {error}"
         ) from None
     if isinstance(record, dict) and set(record) == EARLIER_MERGE_RECORD_FIELDS:
@@ -533,16 +533,16 @@ def load_merge_record(repository: Repository, pr: int) -> dict | None:
             for key in ("head_branch", "base_branch")
         )
     ):
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"pr cleanup refused: malformed merge record: {path}"
         )
     if record["common"] != str(repository.common):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "pr cleanup refused: merge record names another repository:"
             f" {record['common']}"
         )
     if record["pr"] != pr:
-        raise AgentSquadError(
+        raise MagiSquadError(
             f"pr cleanup refused: merge record names PR #{record['pr']}"
         )
     return record
@@ -589,19 +589,19 @@ def verify_integration(
     *, moved_base: bool,
 ) -> str:
     if not is_ancestor(root, merge_commit, base_tip):
-        raise AgentSquadError("merge commit is not an ancestor of base branch")
+        raise MagiSquadError("merge commit is not an ancestor of base branch")
     if method == "merge":
         if not is_ancestor(root, head, merge_commit):
-            raise AgentSquadError("approved head is not in merge ancestry")
+            raise MagiSquadError("approved head is not in merge ancestry")
         return "verified by ancestry"
     if method != "squash":
-        raise AgentSquadError(f"unsupported merge method: {method}")
+        raise MagiSquadError(f"unsupported merge method: {method}")
     if moved_base:
-        raise AgentSquadError("integration not verifiable by tree identity")
+        raise MagiSquadError("integration not verifiable by tree identity")
     if git_output(root, "rev-parse", f"{merge_commit}^{{tree}}") != git_output(
         root, "rev-parse", f"{head}^{{tree}}"
     ):
-        raise AgentSquadError("squash merge tree differs from approved head")
+        raise MagiSquadError("squash merge tree differs from approved head")
     return "verified by tree identity"
 
 
@@ -622,13 +622,13 @@ def verify_forge_merge(
     head: a squash onto a base that had not moved (Developer, #175).
     """
     if not is_ancestor(root, merge_commit, base_tip):
-        raise AgentSquadError("merge commit is not an ancestor of base branch")
+        raise MagiSquadError("merge commit is not an ancestor of base branch")
     if is_ancestor(root, head, merge_commit):
         return "verified by ancestry"
     if git_output(root, "rev-parse", f"{merge_commit}^{{tree}}") != (
         git_output(root, "rev-parse", f"{head}^{{tree}}")
     ):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "merge commit contains neither the local head in its ancestry"
             " nor its tree"
         )
@@ -637,13 +637,13 @@ def verify_forge_merge(
         f"refs/remotes/origin/{branch}^{{commit}}",
     )
     if pushed.returncode or pushed.stdout.strip() != head:
-        raise AgentSquadError(
+        raise MagiSquadError(
             "squash merge not verifiable: the local head is not the last"
             f" pushed head refs/remotes/origin/{branch}"
         )
     above = parents(root, merge_commit)
     if len(above) != 1 or not is_ancestor(root, above[0], head):
-        raise AgentSquadError(
+        raise MagiSquadError(
             "squash merge not verifiable: the merge commit's parent is not"
             " an ancestor of the local head"
         )
@@ -685,7 +685,7 @@ def cleanup_merge(
     def step(name: str, operation: Callable[[], object]) -> bool:
         try:
             detail = operation()
-        except (AgentSquadError, OSError, ValueError) as error:
+        except (MagiSquadError, OSError, ValueError) as error:
             steps.append({"step": name, "ok": False, "detail": str(error)})
             return False
         steps.append({"step": name, "ok": True, "detail": detail})
@@ -900,7 +900,7 @@ def fast_forward_primary(
             result["reason"] = "primary checkout has a detached HEAD"
             return result
         if branch.returncode:
-            raise AgentSquadError(branch.stderr.strip())
+            raise MagiSquadError(branch.stderr.strip())
         if branch.stdout.strip() != f"refs/heads/{base_branch}":
             result["reason"] = (
                 f"primary checkout is on {branch.stdout.strip()}, "
@@ -927,7 +927,7 @@ def fast_forward_primary(
             == result["from"] else "fast-forwarded"
         )
         result["command"] = None
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         # This best-effort step never changes the merge/cleanup exit status.
         result["reason"] = str(error)
         if result["result"] == "refused":
@@ -938,7 +938,7 @@ def fast_forward_primary(
                         else "fast-forwarded"
                     )
                     result["command"] = None
-            except (AgentSquadError, OSError, ValueError):
+            except (MagiSquadError, OSError, ValueError):
                 # Keep the attempted result and original failure message.
                 pass
     return result
@@ -959,7 +959,7 @@ def complete_merge(
     base = record["base_branch"]
     try:
         if merge_commit is None:
-            raise AgentSquadError("the merged PR reports no merge commit")
+            raise MagiSquadError("the merged PR reports no merge commit")
         git_output(
             repository.primary, "fetch", "origin",
             f"+refs/heads/{base}:refs/remotes/origin/{base}",
@@ -980,7 +980,7 @@ def complete_merge(
             repository.primary, record["head"], merge_commit,
             result["integration"],
         )
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         return {
             **result, "exit_code": 1, "integration": str(error),
             "cleanup": [], "resources_retained": True,
@@ -1003,7 +1003,7 @@ def complete_merge(
                 repository, pr, record, method, False, outside=True,
                 implementation_record=str(marker),
             )
-        except (AgentSquadError, OSError, ValueError) as error:
+        except (MagiSquadError, OSError, ValueError) as error:
             result["merge_record"]["reason"] = str(error)
             if marker is not None:
                 # No record names it; leave the Git directory as it was.
@@ -1023,7 +1023,7 @@ def complete_merge(
                 if record["outside_pr_merge"] else None
             ),
         )
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         result["cleanup"] = [{
             "step": "cleanup inventory", "ok": False, "detail": str(error),
         }]
@@ -1119,7 +1119,7 @@ def merge_pr(
     }
     try:
         record = write_merge_record(repository, pr, target, method, moved)
-    except (AgentSquadError, OSError, ValueError) as error:
+    except (MagiSquadError, OSError, ValueError) as error:
         result["merge_record"]["reason"] = str(error)
         return {
             **result, "exit_code": 1, "merged": False,
@@ -1131,7 +1131,7 @@ def merge_pr(
     result["merge_record"]["result"] = "kept"
     try:
         merged = forge.merge(pr, target["head"], method)
-    except AgentSquadError as error:
+    except MagiSquadError as error:
         # A Forgejo error answer has already been classified by a read of
         # the PR (#142); another forge's refusal is known by its status.
         refused = isinstance(error, MergeRefused) or (

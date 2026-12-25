@@ -10,9 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from tests.forge_support import ForgeFixture
-from agent_squad.doctor import diagnose
-from agent_squad.herdr import HerdrClient, HerdrError
-from agent_squad.initialization import AgentKind, git_output
+from magi_squad.doctor import diagnose
+from magi_squad.herdr import HerdrClient, HerdrError
+from magi_squad.initialization import AgentKind, git_output
 
 
 class DoctorTests(unittest.TestCase):
@@ -123,7 +123,7 @@ class DoctorTests(unittest.TestCase):
         f = self.f
         f.settings(version="fixture version\nsecond line")
         (f.repo / ".gitmodules").write_text("")
-        result = f.run([sys.executable, "-m", "agent_squad", "doctor"])
+        result = f.run([sys.executable, "-m", "magi_squad", "doctor"])
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertTrue(all(line.startswith(("PASS ", "WARN ", "FAIL "))
@@ -329,7 +329,7 @@ class DoctorTests(unittest.TestCase):
     def test_control_root_write_failure_does_not_hide_other_checks(
             self) -> None:
         f = self.f
-        import agent_squad.doctor as doctor
+        import magi_squad.doctor as doctor
         original = doctor.tempfile.TemporaryFile
 
         def probe(*args, **kwargs):
@@ -351,14 +351,14 @@ class DoctorTests(unittest.TestCase):
         for operation in ("add", "remove"):
             def git(root, *args):
                 if args[:2] == ("worktree", operation):
-                    from agent_squad.initialization import AgentSquadError
-                    raise AgentSquadError("scripted worktree failure")
+                    from magi_squad.initialization import MagiSquadError
+                    raise MagiSquadError("scripted worktree failure")
                 return git_output(root, *args)
 
             with (
                 self.subTest(operation=operation),
                 patch.dict(os.environ, f.env, clear=True),
-                patch("agent_squad.doctor.git_output", side_effect=git),
+                patch("magi_squad.doctor.git_output", side_effect=git),
             ):
                 result = diagnose(f.repo)
             item = self.diagnostic(result, "disposable worktree")
@@ -596,10 +596,10 @@ class DoctorTests(unittest.TestCase):
         f.create_pr()
         scratch = f.repo / ".agent-squad/review-scratch/pr1"
         scratch.mkdir()
-        from agent_squad.forge import ForgeError
+        from magi_squad.forge import ForgeError
         with (
             patch.dict(os.environ, f.env, clear=True),
-            patch("agent_squad.github.GitHub.pr",
+            patch("magi_squad.github.GitHub.pr",
                   side_effect=ForgeError("API unavailable")),
         ):
             result = diagnose(f.repo)
@@ -730,7 +730,7 @@ class DoctorTests(unittest.TestCase):
             with (
                 self.subTest(snapshot=snapshot),
                 patch.dict(os.environ, f.env, clear=True),
-                patch("agent_squad.doctor.HerdrClient.snapshot",
+                patch("magi_squad.doctor.HerdrClient.snapshot",
                       return_value=snapshot),
             ):
                 result = diagnose(f.repo)

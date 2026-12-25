@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-squad"
+name = "magi-squad"
 dynamic = ["version"]
-description = "Coordinate an implementation agent and an independent review agent through Herdr."
+description = "Independent review for coding agents."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -13,21 +13,22 @@ license-files = ["LICENSE"]
 dependencies = []
 
 [project.scripts]
-agent-squad = "agent_squad.cli:main"
+magi-squad = "magi_squad.cli:main"
+agent-squad = "magi_squad.cli:main"
 
 [project.urls]
-Repository = "https://github.com/MagiLand/agent-squad"
+Repository = "https://github.com/MagiLand/magi-squad"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 
 [tool.setuptools.dynamic]
-version = {attr = "agent_squad.__version__"}
+version = {attr = "magi_squad.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["agent_squad*"]
+include = ["magi_squad*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-agent_squad = ["skills/*/SKILL.md"]
+magi_squad = ["skills/*/SKILL.md"]

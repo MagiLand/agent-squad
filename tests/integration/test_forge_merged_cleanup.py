@@ -13,16 +13,16 @@ from unittest.mock import patch
 from tests.forge_support import (
     REVIEW, ForgeFixture, ForgejoFixture, finding, is_write,
 )
-from agent_squad import merging
-from agent_squad.forge import ForgeError, make_forge
-from agent_squad.initialization import (
+from magi_squad import merging
+from magi_squad.forge import ForgeError, make_forge
+from magi_squad.initialization import (
     GateError, load_initialized_repository,
 )
-from agent_squad.conventions import approved_review_head, render_line
-from agent_squad.herdr import HerdrError
-from agent_squad.merging import cleanup_pr
+from magi_squad.conventions import approved_review_head, render_line
+from magi_squad.herdr import HerdrError
+from magi_squad.merging import cleanup_pr
 
-COMMAND = "agent-squad pr cleanup --as implementer --pr 1"
+COMMAND = "magi-squad pr cleanup --as implementer --pr 1"
 
 
 def open_directories() -> int:
@@ -128,7 +128,7 @@ class ForgeMergedCleanup:
 
     def pr(self, command: str, expected: int) -> dict:
         result = self.f.run([
-            sys.executable, "-m", "agent_squad", "pr", command,
+            sys.executable, "-m", "magi_squad", "pr", command,
             "--as", "implementer", "--pr", "1", "--json",
         ], cwd=self.f.repo)
         self.assertEqual(result.returncode, expected,
@@ -568,7 +568,7 @@ class ForgeMergedCleanup:
         self.assertEqual(partial.comments, whole.comments)
         self.assertTrue(whole.reviews and whole.comments)
         self.assertEqual(f.run([
-            sys.executable, "-m", "agent_squad", "status", "--pr", "1",
+            sys.executable, "-m", "magi_squad", "status", "--pr", "1",
             "--json",
         ], cwd=f.repo).returncode, 1)
         writes = self.writes()
@@ -938,7 +938,7 @@ class ForgeMergedCleanup:
         writes = self.writes()
         with patch.dict(os.environ, f.env, clear=True):
             repository = load_initialized_repository(f.repo)
-            with patch("agent_squad.merging.write_merge_record",
+            with patch("magi_squad.merging.write_merge_record",
                        side_effect=OSError("disk full")):
                 result = cleanup_pr(
                     repository, make_forge(repository, "implementer"), 1)
@@ -1284,7 +1284,7 @@ class GitHubForgeMergedCleanupTests(ForgeMergedCleanup, unittest.TestCase):
         review, workspace = self.unregistered_reviewer()
         merge_commit = self.forge_merge("merge")
         with patch.dict(os.environ, f.env, clear=True), patch(
-            "agent_squad.reviewer.ReviewWorktree.save_owner",
+            "magi_squad.reviewer.ReviewWorktree.save_owner",
             side_effect=OSError("disk full"),
         ):
             repository = load_initialized_repository(f.repo)
@@ -1322,7 +1322,7 @@ class GitHubForgeMergedCleanupTests(ForgeMergedCleanup, unittest.TestCase):
                     model["workspaces"] = [extra]
                     f.save_herdr(model)
                 with patch.dict(os.environ, f.env, clear=True), patch(
-                    "agent_squad.herdr.HerdrClient.workspace",
+                    "magi_squad.herdr.HerdrClient.workspace",
                     side_effect=HerdrError("lookup failed"),
                 ):
                     repository = load_initialized_repository(f.repo)

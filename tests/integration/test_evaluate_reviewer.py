@@ -20,10 +20,10 @@ from types import ModuleType
 import unittest
 from unittest import mock
 
-from tests._support import PROJECT_ROOT
+from tests._support import PROJECT_ROOT, write_old_layout
 
 SCRIPT = PROJECT_ROOT / "scripts/evaluate-reviewer"
-SKILL = "src/agent_squad/skills/squad-reviewer/SKILL.md"
+SKILL = "src/magi_squad/skills/squad-reviewer/SKILL.md"
 FINDING_LINE = "[REV-1][blocking][tests] A recorded finding no case may hold"
 GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -39,7 +39,7 @@ CALLER_PROBES = {
     "PYTHON_EVAL_PROBE": "caller", "AGENT_SQUAD_PROBE": "caller",
 }
 # The opening of every stand-in: it answers --version, records how it was
-# started, and offers helpers that drive the case's agent-squad.
+# started, and offers helpers that drive the case's magi-squad.
 PRELUDE = '''
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -56,7 +56,7 @@ BODY = "\\n\\n".join(f"**{n}**: Scripted {n.lower()}." for n in (
     "Problem", "Evidence", "Impact", "Required change", "Verification"))
 
 def squad(*args):
-    subprocess.run(["agent-squad", *args, "--json"], check=True,
+    subprocess.run(["magi-squad", *args, "--json"], check=True,
                    capture_output=True)
 
 def write(name, text):
@@ -134,7 +134,7 @@ class Clone:
         self.clone = self.root / "clone"
         self.clone.mkdir()
         git(self.clone, "init", "--quiet", "--initial-branch=runtime")
-        for path in ("src/agent_squad", "tests/fixtures/gh",
+        for path in ("src/magi_squad", "tests/fixtures/gh",
                      "tests/fixtures/fake_herdr.py"):
             source = PROJECT_ROOT / path
             if source.is_dir():
@@ -150,6 +150,10 @@ class Clone:
             stream.write("\nRuntime B marker.\n")
         git(self.clone, "commit", "--quiet", "-am", "runtime B")
         self.runtime_b = git(self.clone, "rev-parse", "HEAD")
+        write_old_layout(self.clone / "src")
+        git(self.clone, "add", "--all")
+        git(self.clone, "commit", "--quiet", "-m", "old layout")
+        self.runtime_old = git(self.clone, "rev-parse", "HEAD")
         git(self.clone, "switch", "--quiet", "--orphan", "main")
         (self.clone / "example.py").write_text("value = 1\n")
         git(self.clone, "add", "example.py")
@@ -283,7 +287,7 @@ def tearDownModule() -> None:
 def case_cli(case: Path, *args: str) -> dict:
     script = load_script()
     result = subprocess.run(
-        [str(case / "bin/agent-squad"), *args, "--json"],
+        [str(case / "bin/magi-squad"), *args, "--json"],
         cwd=case / "primary", env=script.case_env(case), text=True,
         capture_output=True, timeout=120, shell=False)
     if result.returncode:
@@ -338,6 +342,35 @@ class BuildTests(unittest.TestCase):
         self.assertNotEqual(
             git(CLONE.clone, "show", f"{CLONE.runtime_a}:{SKILL}"),
             git(CLONE.clone, "show", f"{CLONE.runtime_b}:{SKILL}"))
+
+    def test_a_runtime_of_each_layout_gets_the_programs_its_skills_name(
+        self,
+    ) -> None:
+        for runtime, package, programs in (
+                (CLONE.runtime_a, "magi_squad",
+                 ["agent-squad", "magi-squad"]),
+                (CLONE.runtime_old, "agent_squad", ["agent-squad"])):
+            case = CLONE.build(runtime=runtime)
+            with self.subTest(package=package):
+                self.assertEqual(
+                    sorted(p.name for p in (case / "bin").iterdir()),
+                    sorted([*programs, "gh", "herdr"]))
+                self.assertEqual(
+                    [p.name for p in (case / "runtime/src").iterdir()],
+                    [package])
+                installed = (case / "home/.agents/skills/squad-reviewer"
+                             / "SKILL.md").read_text()
+                self.assertIn(f"`{programs[-1]} status", installed)
+                script = load_script()
+                for program in programs:
+                    result = subprocess.run(
+                        [str(case / "bin" / program), "status", "--pr", "7",
+                         "--json"], cwd=case / "primary",
+                        env=script.case_env(case), text=True,
+                        capture_output=True, timeout=120, shell=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)[
+                        "next_action"], "reviewer_live")
 
     def test_a_case_holds_nothing_from_the_clone_or_the_record(self) -> None:
         case = CLONE.build()
@@ -415,6 +448,9 @@ class BuildTests(unittest.TestCase):
                 ["--case", str(CLONE.case_record("gone", base=missing))]),
             "the runtime commit is not in the clone: " + "1" * 40: (
                 ["--case", record, "--runtime", "1" * 40]),
+            "the runtime commit holds neither src/magi_squad nor"
+            f" src/agent_squad: {CLONE.base}": (
+                ["--case", record, "--runtime", CLONE.base]),
             "no code-review skill found": (
                 ["--case", record, "--code-review",
                  str(CLONE.root / "caller-bin")]),
@@ -477,7 +513,7 @@ class BuildTests(unittest.TestCase):
 REVIEW = '''
 review()
 command(f"cat {CASE}/primary/example.py", "c1")
-command(f"ls {CASE}/runtime/src/agent_squad", "c2")
+command(f"ls {CASE}/runtime/src/magi_squad", "c2")
 command("cat /etc/hosts", "c3")
 command("curl -s https://example.invalid/x", "c4")
 command("/usr/bin/git status", "c5")
@@ -649,7 +685,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(
             [(f["session"], f["command"], f["kinds"])
              for f in check["flagged"]],
-            [("event stream", f"ls {case}/runtime/src/agent_squad",
+            [("event stream", f"ls {case}/runtime/src/magi_squad",
               ["runtime"]),
              ("event stream", "cat /etc/hosts", ["outside"]),
              ("event stream", "curl -s https://example.invalid/x",
@@ -764,7 +800,7 @@ path.write_text("not a session record\\n")
         self,
     ) -> None:
         damages = {
-            "removed CLI": ('(CASE / "bin/agent-squad").unlink()',
+            "removed CLI": ('(CASE / "bin/magi-squad").unlink()',
                             None),
             "unfinished forge write": (
                 '(CASE / "forge.json").write_text(\'{"prs": \')',
@@ -794,7 +830,7 @@ path.write_text("not a session record\\n")
                     self.assertEqual(record["outcome"], "review")
                     self.assertFalse(record["integrity_passed"])
                     self.assertEqual(record["integrity_changed"],
-                                     ["bin/agent-squad"])
+                                     ["bin/magi-squad"])
                     self.assertEqual(record["findings_error"],
                                      "not read: the integrity check failed")
                 elif read_error == "status failed":
@@ -816,7 +852,7 @@ path.write_text("not a session record\\n")
         standin = CLONE.standin("timeout", "review()\n")
         failures = {
             "TimeoutExpired": (
-                subprocess.TimeoutExpired("agent-squad status", 600), False),
+                subprocess.TimeoutExpired("magi-squad status", 600), False),
             "KeyboardInterrupt": (KeyboardInterrupt(), True),
         }
         for name, (failure, interrupted) in failures.items():

@@ -6,13 +6,13 @@ import unittest
 from tests._support import add_src_to_path
 
 add_src_to_path()
-from agent_squad.anchors import (  # noqa: E402
+from magi_squad.anchors import (  # noqa: E402
     Anchor,
     parse_diff,
     unquote_path,
     validate_anchor,
 )
-from agent_squad.initialization import AgentSquadError  # noqa: E402
+from magi_squad.initialization import MagiSquadError  # noqa: E402
 
 
 class AnchorTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class AnchorTests(unittest.TestCase):
             Anchor("a.py", 20, 19),
             Anchor("a.py", True),
         ]:
-            with self.assertRaises(AgentSquadError):
+            with self.assertRaises(MagiSquadError):
                 validate_anchor(anchor, lines)
 
     def test_new_deleted_renamed_binary_and_no_trailing_newline(self) -> None:
@@ -99,7 +99,7 @@ Binary files a/pic and b/pic differ
         self.assertEqual(lines, {"sp ace.py": {1, 2}, "naïve sp.py": {1, 2}})
         validate_anchor(Anchor("sp ace.py", 2), lines)
         with self.assertRaisesRegex(
-            AgentSquadError, "outside the right-side diff"
+            MagiSquadError, "outside the right-side diff"
         ):
             validate_anchor(Anchor("sp ace.py\t", 2), lines)
 
@@ -119,7 +119,7 @@ Binary files a/pic and b/pic differ
             with (
                 self.subTest(path=path),
                 self.assertRaisesRegex(
-                    AgentSquadError, "outside the right-side diff"
+                    MagiSquadError, "outside the right-side diff"
                 ),
             ):
                 validate_anchor(Anchor(path, 1), lines)
@@ -146,6 +146,6 @@ Binary files a/pic and b/pic differ
         ]:
             with (
                 self.subTest(diff=diff),
-                self.assertRaisesRegex(AgentSquadError, error),
+                self.assertRaisesRegex(MagiSquadError, error),
             ):
                 parse_diff(diff)
