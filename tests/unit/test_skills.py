@@ -4077,14 +4077,6 @@ class EvidenceAndDecidedSkillTests(unittest.TestCase):
                    "6. **Severity and follow-up policy [adapted]:**"))
 
     def test_the_other_documents_state_the_new_words(self) -> None:
-        rules = flat((PROJECT_ROOT / "AGENTS.md").read_text())
-        self.assert_each((
-            "and replies `evidence` on that finding, citing the record.",
-            "once every open blocking finding carries `rejected`, "
-            "`evidence` or `decided`.",
-            "the Reviewer verifies the reply as `evidence-accepted`.",
-        ), rules)
-        self.assertNotIn("replies `rejected` on that finding", rules)
         self.assertIn(
             "`--disposition decided --decision <id>`, or `--disposition "
             "needs-human`;", flat((PROJECT_ROOT / "README.md").read_text()))

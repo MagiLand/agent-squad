@@ -700,6 +700,7 @@ set `AGENT_SQUAD_EVENTS=off` in the environment. The
 
 ```bash
 make venv
+make check
 make test
 make lint
 make smoke
@@ -721,11 +722,18 @@ failed file, and a summary in unittest's `Ran <n> tests in <s>s` form.
 `python -m unittest discover -s tests` runs the same tests serially in one
 process.
 
+`make check` is the shorter check before a push. It runs `make lint`, and then
+every test file under `tests/unit/` and each test file under
+`tests/integration/` that differs from the merge base of `HEAD` and
+`origin/main`, whether the change is committed or not. It needs `origin/main`,
+and it takes `JOBS` as `make test` does. CI runs the whole suite on every pull
+request.
+
 The automated suite runs the twelve-step smoke scenario twice, on fake GitHub
 and on a loopback fake Forgejo server, each with two accounts. Both use
 temporary repositories and fake Herdr; they never call models or a real forge.
-Source-export smoke runs both forges without `.git`; CI reserves that duplicate
-export run for main pushes and the weekly schedule.
+Source-export smoke runs both forges without `.git`; CI runs that duplicate
+export run on every pull request.
 `make doctor` checks your real configured environment. Live reviews, decisions,
 and merges are separate evidence in [workflow verification](docs/workflow-verification.md).
 Magi Squad's own implementation PRs use this review loop, and so do its

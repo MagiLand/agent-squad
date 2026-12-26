@@ -18,7 +18,7 @@ from tests._support import PROJECT_ROOT
 
 SUBPROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output"}
 LOCAL_STATE = ("/.local/", "/.agent-squad/", "/.agent-squad-review/")
-MAKE_TARGETS = ("test", "smoke", "doctor", "lint", "venv")
+MAKE_TARGETS = ("test", "check", "smoke", "doctor", "lint", "venv")
 
 
 def python_sources() -> list[Path]:
@@ -195,6 +195,14 @@ class LocalStateRuleTests(unittest.TestCase):
                       "tests.unit.test_ci_groups",
                       "tests.unit.test_repository_rules"):
             self.assertIn(check, lint)
+        # A plain make runs the first target.
+        rules = [line for line in makefile.splitlines()
+                 if ":" in line and line[0].isalpha()
+                 and "=" not in line.split(":", 1)[0]]
+        self.assertEqual(rules[0], "test:")
+        self.assertIn("check: lint", rules)
+        self.assertIn("scripts/run-test-files --quick",
+                      makefile.split("\ncheck: lint\n", 1)[1].split("\n\n")[0])
 
 
 class CommitSubjectTests(unittest.TestCase):

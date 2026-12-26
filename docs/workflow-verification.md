@@ -117,10 +117,11 @@ separate tracking and kept release acceptance pending a verified fix.
 v0.5.0 release trials. It establishes both agent directions for that release,
 not Forgejo behavior.
 
-CI's pull-request `smoke` group runs both forge scenarios. The source-export
-variant remains in `main-only`, executed on main pushes and weekly runs.
-`make test` continues to run the full suite, including both variants. This
-increment changes no CI actions, permissions, or triggers.
+CI runs both forge scenarios and their source-export variant on every pull
+request, in the weekly run, and in a run started by hand. Each is an ordinary
+test file, `tests/integration/test_smoke_workflow.py` and
+`tests/integration/test_source_export.py`, in one of the four parts of the
+suite. `make test` runs the full suite, including both variants.
 
 Earlier increment evidence remains useful within its stated scope:
 

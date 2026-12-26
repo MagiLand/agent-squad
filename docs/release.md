@@ -222,7 +222,7 @@ the file has no top-level heading. It has these sections, in this order:
   marked unknown, and the known limitations are exactly the open issues
   labelled `bug`.
 - The checks at the head passed (`ci` in `magi-squad status --pr <N>
-  --json`).
+  --json`), or the review names them under `Required before merge:`.
 
 ## Review before merging
 
@@ -272,7 +272,7 @@ instructs, each step on the Developer's instruction. They are not part of the
 Implementer skill, whose work ends with its report after the merge. Run them
 in this order, in one shell, from the primary checkout, with `version` set.
 
-### Step 1. Wait for the run at the merge commit
+### Step 1. Run the tests at the merge commit
 
 Find the release pull request's merge commit on `main`: the first commit on
 `main` whose change against its first parent sets `__version__` to the
@@ -286,24 +286,56 @@ merge=$(git log --first-parent --format=%H \
 git show --no-patch --format='%H %s' "${merge:?no commit on main sets $version}"
 ```
 
-Then wait for the push run of the test workflow at that commit:
+A push to `main` starts no run, so start a run of the test workflow by hand.
+It includes the macOS jobs, which do not run on pull requests. The run must
+test exactly the merge commit, and a run started from `main` tests the newest
+commit there. Look whether `main` has moved on since the merge:
+
+```bash
+git log --oneline "$merge..origin/main"
+```
+
+When this prints nothing, start the run from `main`:
+
+```bash
+gh workflow run test.yml --repo MagiLand/magi-squad --ref main
+```
+
+When it prints a commit, `main` has moved on. Start the run from a temporary
+branch at the merge commit instead:
+
+```bash
+git push origin "$merge:refs/heads/chore/release-run-v$version"
+gh workflow run test.yml --repo MagiLand/magi-squad \
+  --ref "chore/release-run-v$version"
+```
+
+Then wait for the run at the merge commit:
 
 ```bash
 run=$(gh run list --repo MagiLand/magi-squad --workflow test.yml \
-  --event push --commit "$merge" --limit 1 --json databaseId \
+  --event workflow_dispatch --commit "$merge" --limit 1 --json databaseId \
   --jq '.[0].databaseId')
-gh run watch "${run:?no push run at $merge yet}" --repo MagiLand/magi-squad \
-  --exit-status
+gh run watch "${run:?no manual run at $merge yet}" \
+  --repo MagiLand/magi-squad --exit-status
 ```
 
-The push run includes the macOS jobs and the `main-only` job, which do not
-run on pull requests. If the first command finds no run, the run has not
-started yet; wait a minute and repeat it. Go on only when `gh run watch`
-exits 0. A job that was cancelled at its timeout without ever getting a
-runner points to a runner shortage, not a defect; rerun the failed jobs with
+If the first command finds no run, the run has not started yet; wait a minute
+and repeat it. If it still finds none, `main` moved on before the run started,
+so the run tests another commit: start one from the temporary branch. Go on
+only when `gh run watch` exits 0. A job that was cancelled at its timeout
+without ever getting a runner points to a runner shortage, not a defect; rerun
+the failed jobs with
 `gh run rerun "$run" --repo MagiLand/magi-squad --failed` and watch again.
 Any other failure stops the release until the Developer decides how to fix
 it.
+
+If you made the temporary branch, delete it once the run has ended and needs
+no rerun:
+
+```bash
+git push origin --delete "chore/release-run-v$version"
+```
 
 ### Step 2. Tag the merge commit
 
@@ -401,8 +433,8 @@ package.
 ## 4. What a release does not do
 
 A release is not a release acceptance. A merged release pull request, a
-passing push run, a tag, and a release page establish the published version
-and its deterministic checks, not live behavior. Whether a release is
-accepted is the Developer's separate decision, made on the recorded evidence,
-as the [README](../README.md) and the
+passing run at the merge commit, a tag, and a release page establish the
+published version and its deterministic checks, not live behavior. Whether a
+release is accepted is the Developer's separate decision, made on the recorded
+evidence, as the [README](../README.md) and the
 [workflow verification](workflow-verification.md) document already say.
