@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run every test file under tests/ in its own unittest process,
-several at a time, and report one line per file and a summary."""
+"""Run the test files under tests/, each in its own unittest process,
+several at a time, and report one line per file and a summary. Without
+--part or --quick, every test file runs."""
 
 import argparse
 from collections import Counter
@@ -27,6 +28,7 @@ COUNT_ORDER = ("failures", "errors", "skipped", "expected failures",
 POLL_SECONDS = 0.05
 STOP_GRACE_SECONDS = 5.0
 RULE = "-" * 70
+BASE = "origin/main"
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,57 @@ def job_limit(text: str) -> int:
         raise argparse.ArgumentTypeError(
             f"must be a positive integer, not {text!r}")
     return int(text)
+
+
+def part_of(text: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([0-9]+)/([0-9]+)", text)
+    if not match or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError(
+            f"must be <i>/<n> with integers 1 <= i <= n, not {text!r}")
+    return int(match[1]), int(match[2])
+
+
+def test_files(root: Path) -> list[str]:
+    """Every test file, largest first, so that a long one starts early."""
+    paths = [path for path in (root / "tests").rglob("test_*.py")
+             if path.is_file()]
+    sizes = {path.relative_to(root).as_posix(): path.stat().st_size
+             for path in paths}
+    return sorted(sizes, key=lambda path: (-sizes[path], path))
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True,
+        text=True, encoding="utf-8", errors="surrogateescape", shell=False,
+    ).stdout
+
+
+def changed_paths(root: Path) -> set[str]:
+    """The paths whose files differ from the merge base of HEAD and BASE,
+    whether the change is committed, staged, unstaged, or an untracked file.
+
+    Raise ValueError when there is no BASE or no merge base.
+    """
+    ref = f"refs/remotes/{BASE}"
+    try:
+        git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
+    except subprocess.CalledProcessError:
+        raise ValueError(f"no {BASE} to compare with") from None
+    try:
+        merge_base = git(root, "merge-base", "HEAD", ref).strip()
+    except subprocess.CalledProcessError:
+        raise ValueError(f"HEAD and {BASE} have no merge base") from None
+    listed = (git(root, "diff", "--name-only", "--no-renames", "-z",
+                  merge_base, "--", "tests")
+              + git(root, "ls-files", "--others", "-z", "--", "tests"))
+    return set(listed.split("\0"))
+
+
+def quick_files(root: Path, files: list[str]) -> list[str]:
+    changed = changed_paths(root)
+    return [path for path in files if path.startswith("tests/unit/")
+            or path.startswith("tests/integration/") and path in changed]
 
 
 def ran(tests: int, seconds: str | None) -> str:
@@ -133,12 +186,32 @@ def main() -> int:
         "--jobs", type=job_limit, default=os.cpu_count() or 1,
         help="the most test files that run at the same time "
              "(default: the number of CPUs)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--part", type=part_of, metavar="<i>/<n>",
+        help="run one of n parts: of all test files, largest first, the "
+             "file at position i and every nth file after it")
+    selection.add_argument(
+        "--quick", action="store_true",
+        help="run every test file under tests/unit/, and each one under "
+             "tests/integration/ that differs from the merge base of HEAD "
+             f"and {BASE}")
     args = parser.parse_args()
-    files = sorted(
-        path.relative_to(root).as_posix()
-        for path in (root / "tests").rglob("test_*.py") if path.is_file())
+    files = test_files(root)
     if not files:
         print(f"No test_*.py file under {root / 'tests'}", file=sys.stderr)
+        return 1
+    if args.part:
+        part, parts = args.part
+        files = files[part - 1::parts]
+    elif args.quick:
+        try:
+            files = quick_files(root, files)
+        except ValueError as error:
+            print(f"run-test-files --quick: {error}", file=sys.stderr)
+            return 1
+    if not files:
+        print("No test file is selected", file=sys.stderr)
         return 1
     src = str(root / "src")
     existing = os.environ.get("PYTHONPATH")

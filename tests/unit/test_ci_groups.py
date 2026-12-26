@@ -1,14 +1,6 @@
-"""Keep the explicit CI layout complete and its expensive group off PRs."""
+"""Keep the CI layout: the suite in four parts, and lint, on every run."""
 
-from collections import Counter
-import json
-import os
-from pathlib import Path
 import re
-import shutil
-import subprocess
-import sys
-import tempfile
 import unittest
 
 from tests._support import PROJECT_ROOT
@@ -17,67 +9,176 @@ WORKFLOW = PROJECT_ROOT / ".github/workflows/test.yml"
 # CI and make venv install this exact version, so a new release cannot
 # fail CI without a commit.
 PYCODESTYLE = "pycodestyle==2.15.0"
+# The lines before the jobs, without the cron line, which has its own guard.
+HEADER = """\
+name: Tests
+on:
+  pull_request:
+  schedule:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+"""
+MACOS_CONDITION = (
+    "    if: github.event_name == 'schedule' || "
+    "github.event_name == 'workflow_dispatch'\n")
+PARTS = """\
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '{python}'
+      - run: python -m pip install 'setuptools>=77' .
+      - run: python scripts/run-test-files --part ${{{{ matrix.part }}}}/4
+"""
+JOBS = {
+    "test": """\
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+""" + PARTS.format(python="3.11"),
+    # The commit subject check compares with origin/main, so lint fetches
+    # the whole history.
+    "lint": f"""\
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - run: python -m pip install '{PYCODESTYLE}'
+      - run: make lint
+""",
+    "macos": MACOS_CONDITION + """\
+    runs-on: macos-latest
+    timeout-minutes: 15
+""" + PARTS.format(python="3.12"),
+}
 
 
-class CIGroupingTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.groups = json.loads(
-            (PROJECT_ROOT / "tests/ci_groups.json").read_text(encoding="utf-8")
-        )
+def significant(text: str) -> list[str]:
+    """The lines that are neither blank nor a whole-line comment."""
+    return [line for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
 
-    def test_every_test_module_belongs_to_exactly_one_group(self) -> None:
-        discovered = {
-            path.relative_to(PROJECT_ROOT).as_posix()
-            for path in (PROJECT_ROOT / "tests").rglob("test_*.py")
-        }
-        assigned = Counter()
-        for group, modules in self.groups.items():
-            self.assertIsInstance(modules, list, group)
-            self.assertTrue(modules, group)
-            assigned.update(modules)
-        self.assertEqual(set(assigned), discovered)
-        self.assertEqual(
-            {module: count for module, count in assigned.items()
-             if count != 1},
-            {},
-            "Every test module must be assigned exactly once",
-        )
 
-    def test_main_only_modules_stay_in_the_main_only_group(self) -> None:
-        self.assertEqual(set(self.groups["main-only"]), {
-            "tests/integration/test_source_export.py",
-            "tests/unit/test_packaging.py",
-        })
-
-    def test_workflow_runs_each_group_with_the_required_event_policy(
+class CILayoutTests(unittest.TestCase):
+    def test_workflow_runs_four_parts_and_lint_with_the_event_policy(
         self,
     ) -> None:
         self.assert_workflow_layout(WORKFLOW.read_text(encoding="utf-8"))
 
-    def test_layout_guard_accepts_lint_and_rejects_other_extra_jobs(
-        self,
-    ) -> None:
+    def test_layout_guard_accepts_comments_and_blank_lines(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        lint = re.search(r"(?ms)^  lint:\n.*?(?=^  \S)", workflow)[0]
+        for place in ("jobs:\n", "  test:\n", "    strategy:\n", "on:\n"):
+            with self.subTest(after=place):
+                self.assertIn(place, workflow)
+                self.assert_workflow_layout(workflow.replace(
+                    place, place + "\n    # A note.\n"))
+
+    def test_layout_guard_rejects_other_layouts(self) -> None:
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        test, lint, macos = (
+            re.search(rf"(?ms)^  {name}:\n.*?(?=^  \S|\Z)", workflow)[0]
+            for name in ("test", "lint", "macos"))
+        concurrency = re.search(
+            r"(?m)^concurrency:\n(?:  .*\n)+", workflow)[0]
+        group = re.search(r"(?m)^  group: .*\n", concurrency)[0]
         install = f"      - run: python -m pip install '{PYCODESTYLE}'\n"
-        conditional = lint.replace(
-            "    runs-on:", "    if: github.event_name == 'push'\n"
-            "    runs-on:", 1)
+
+        def edited(block: str, old: str, new: str) -> str:
+            self.assertIn(old, block)
+            return workflow.replace(block, block.replace(old, new, 1))
+
+        def conditional(block: str) -> str:
+            return edited(block, "    runs-on:",
+                          "    if: github.event_name == 'schedule'\n"
+                          "    runs-on:")
+
         rejected = {
+            "push trigger": edited(
+                workflow, "  pull_request:\n",
+                "  pull_request:\n  push:\n    branches: [main]\n"),
+            "no pull request trigger": edited(
+                workflow, "  pull_request:\n", ""),
+            "filtered pull request trigger": edited(
+                workflow, "  pull_request:\n",
+                "  pull_request:\n    paths-ignore: ['**.md']\n"),
+            "no schedule": edited(
+                workflow, "  schedule:\n    - cron: '17 5 * * 1'\n", ""),
+            "daily schedule": edited(workflow, "17 5 * * 1", "17 5 * * *"),
+            "no manual trigger": edited(
+                workflow, "  workflow_dispatch:\n", ""),
+            "manual trigger with an input": edited(
+                workflow, "  workflow_dispatch:\n",
+                "  workflow_dispatch:\n    inputs:\n      part:\n"),
+            "no permissions": edited(
+                workflow, "permissions:\n  contents: read\n", ""),
+            "wider permissions": edited(
+                workflow, "  contents: read\n",
+                "  contents: read\n  checks: write\n"),
+            "no concurrency": edited(workflow, concurrency, ""),
+            "one group for every run": edited(
+                concurrency, group, "  group: tests\n"),
+            "one group for each ref": edited(
+                concurrency, group, "  group: tests-${{ github.ref }}\n"),
+            "older pull request run goes on": edited(
+                concurrency, "  cancel-in-progress: true\n", ""),
+            "missing part": edited(test, "[1, 2, 3, 4]", "[1, 2, 3]"),
+            "part twice": edited(test, "[1, 2, 3, 4]", "[1, 2, 3, 3]"),
+            "extra part": edited(test, "[1, 2, 3, 4]", "[1, 2, 3, 4, 4]"),
+            "excluded part": edited(
+                test, "        part: [1, 2, 3, 4]\n",
+                "        part: [1, 2, 3, 4]\n"
+                "        exclude: [{part: 4}]\n"),
+            "other number of parts": edited(test, "}}/4", "}}/5"),
+            "fixed part": edited(test, "${{ matrix.part }}", "1"),
+            "parts that stop each other": edited(
+                test, "      fail-fast: false\n", ""),
+            "conditional test job": conditional(test),
+            "conditional test step": edited(
+                test, "      - run: python scripts",
+                "      - if: github.event_name == 'schedule'\n"
+                "        run: python scripts"),
+            "test job that may fail": edited(
+                test, "    strategy:\n",
+                "    continue-on-error: true\n    strategy:\n"),
+            "no test job": edited(workflow, test, ""),
+            "other test time limit": edited(
+                test, "timeout-minutes: 10", "timeout-minutes: 20"),
+            "macos without its condition": edited(
+                macos, MACOS_CONDITION, ""),
+            "macos on the schedule only": edited(
+                macos, " || github.event_name == 'workflow_dispatch'", ""),
+            "macos on pull requests": edited(
+                macos, "github.event_name == 'schedule'",
+                "github.event_name == 'pull_request'"),
+            "macos with a missing part": edited(
+                macos, "[1, 2, 3, 4]", "[1, 2, 4]"),
+            "no macos job": edited(workflow, macos, ""),
             "unknown extra job": workflow + lint.replace(
                 "  lint:", "  format:", 1),
             "second lint job": workflow + lint,
-            "unpinned install": workflow.replace(
-                install, "      - run: python -m pip install pycodestyle\n"),
-            "other pinned version": workflow.replace(
-                PYCODESTYLE, "pycodestyle==2.14.0"),
-            "no install": workflow.replace(install, ""),
-            "conditional lint job": workflow.replace(lint, conditional),
-            "no make lint": workflow.replace("      - run: make lint\n", ""),
-            "shallow lint checkout": workflow.replace(
-                lint, lint.replace("          fetch-depth: 0\n", "")),
+            "unpinned install": edited(
+                lint, install,
+                "      - run: python -m pip install pycodestyle\n"),
+            "other pinned version": edited(
+                lint, PYCODESTYLE, "pycodestyle==2.14.0"),
+            "no install": edited(lint, install, ""),
+            "conditional lint job": conditional(lint),
+            "no make lint": edited(lint, "      - run: make lint\n", ""),
+            "shallow lint checkout": edited(
+                lint, "          fetch-depth: 0\n", ""),
         }
-        self.assert_workflow_layout(workflow)
         for label, text in rejected.items():
             with self.subTest(rejected=label):
                 self.assertNotEqual(text, workflow)
@@ -89,86 +190,23 @@ class CIGroupingTests(unittest.TestCase):
         self.assertIn(f"'{PYCODESTYLE}'", makefile.split("\nvenv:\n", 1)[1])
 
     def assert_workflow_layout(self, workflow: str) -> None:
-        # This guard requires explicit jobs, an inline macOS group matrix,
-        # and one-line commands,
-        # rather than attempting to parse general YAML or GitHub expressions.
-        jobs_text = workflow.split("\njobs:\n", 1)[1]
-        blocks = re.split(r"^  ([\w-]+):\n", jobs_text, flags=re.MULTILINE)
-        jobs = dict(zip(blocks[1::2], blocks[2::2]))
-        self.assertEqual(len(jobs), len(blocks[1::2]), "Duplicate job names")
-        self.assertEqual(set(self.groups), {
-            "doctor", "reviewer", "forge-commands", "smoke", "rest",
-            "main-only",
-        })
-        self.assertEqual(set(jobs), set(self.groups) | {"macos", "lint"})
-        main_condition = (
-            "    if: github.event_name == 'push' || "
-            "github.event_name == 'schedule'"
-        )
-        for name, block in jobs.items():
-            # No subTest here: it records a failure instead of raising it,
-            # and the rejected layouts in the lint test must raise.
-            conditions = re.findall(r"^    if:.*$", block, re.MULTILINE)
-            self.assertEqual(
-                conditions,
-                [main_condition] if name in {"main-only", "macos"} else [],
-                name,
-            )
-            self.assertIn(
-                "    runs-on: " + (
-                    "macos-latest" if name == "macos" else "ubuntu-26.04"
-                ) + "\n",
-                block, name,
-            )
-            self.assertRegex(block, r"(?m)^    timeout-minutes: [1-9]\d*$",
-                             name)
-            self.assertIn(
-                "          python-version: '" + (
-                    "3.12" if name == "macos" else "3.11"
-                ) + "'\n",
-                block, name,
-            )
-            if name == "lint":
-                # The commit subject check compares with origin/main.
-                self.assertIn("      - uses: actions/checkout@v7\n"
-                              "        with:\n          fetch-depth: 0\n",
-                              block, name)
-                self.assertEqual(
-                    re.findall(r"^      - run: (.+)$", block, re.MULTILINE),
-                    [f"python -m pip install '{PYCODESTYLE}'", "make lint"],
-                    name,
-                )
-                continue
-            groups = re.findall(
-                r"^      - run: python scripts/run-test-group (.+)$",
-                block, re.MULTILINE,
-            )
-            self.assertEqual(
-                groups,
-                ["${{ matrix.group }}"] if name == "macos" else [name],
-                name,
-            )
-            self.assertIn(
-                "      - run: python -m pip install 'setuptools>=77' .\n",
-                block, name,
-            )
-        macos = jobs["macos"]
-        matrices = re.findall(
-            r"^    strategy:\n      fail-fast: false\n      matrix:\n"
-            r"        group: \[([^\]\n]+)\]$",
-            macos, re.MULTILINE,
-        )
-        self.assertEqual(len(matrices), 1, "Expected one macOS group matrix")
-        self.assertEqual(
-            Counter(group.strip() for group in matrices[0].split(",")),
-            Counter(self.groups.keys()),
-            "The macOS matrix must run every group exactly once",
-        )
-        self.assertIn("    timeout-minutes: 15\n", macos)
-        self.assertIn("  pull_request:\n", workflow)
-        self.assertIn("  push:\n    branches: [main]\n", workflow)
+        # Rather than parse YAML or GitHub expressions, accept one explicit
+        # form of the header and of each job, apart from comments and blank
+        # lines. Any other key, condition, or step fails.
+        # No subTest here: it records a failure instead of raising it, and
+        # the rejected layouts above must raise.
+        header, jobs_text = workflow.split("\njobs:\n", 1)
         self.assert_one_weekly_schedule(workflow)
-        self.assertIn("permissions:\n  contents: read\n", workflow)
+        self.assertEqual(
+            [line for line in significant(header)
+             if not line.startswith("    - cron: ")],
+            HEADER.splitlines())
+        blocks = re.split(r"^  ([\w-]+):\n", jobs_text, flags=re.MULTILINE)
+        self.assertEqual(significant(blocks[0]), [])
+        self.assertEqual(sorted(blocks[1::2]), sorted(JOBS))
+        for name, block in zip(blocks[1::2], blocks[2::2]):
+            self.assertEqual(
+                significant(block), JOBS[name].splitlines(), name)
 
     def assert_one_weekly_schedule(self, workflow: str) -> None:
         # The scheduled run only catches changes outside the repository
@@ -242,7 +280,7 @@ class CIGroupingTests(unittest.TestCase):
         }
 
         def workflow(lines: list[str]) -> str:
-            return ("on:\n  push:\n    branches: [main]\n  schedule:\n"
+            return ("on:\n  pull_request:\n  schedule:\n"
                     + "".join(lines) + "permissions:\n  contents: read\n")
 
         for label, lines in accepted.items():
@@ -252,89 +290,3 @@ class CIGroupingTests(unittest.TestCase):
             with self.subTest(rejected=label):
                 with self.assertRaises(AssertionError):
                     self.assert_one_weekly_schedule(workflow(lines))
-
-
-class GroupRunnerTests(unittest.TestCase):
-    def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        (self.root / "scripts").mkdir()
-        (self.root / "tests").mkdir()
-        shutil.copyfile(PROJECT_ROOT / "scripts/run-test-group",
-                        self.root / "scripts/run-test-group")
-        (self.root / "tests/__init__.py").touch()
-        (self.root / "tests/ci_groups.json").write_text(json.dumps({
-            "passing": ["tests/test_passing.py"],
-            "failing": ["tests/test_failing.py"],
-        }), encoding="utf-8")
-        for name, outcome in (("passing", True), ("failing", False)):
-            (self.root / f"tests/test_{name}.py").write_text(
-                "import unittest\n\n"
-                "class Fixture(unittest.TestCase):\n"
-                "    def test_result(self):\n"
-                f"        self.assertTrue({outcome!r})\n",
-                encoding="utf-8",
-            )
-
-    def run_group(
-        self, group: str, env: dict[str, str] | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, str(self.root / "scripts/run-test-group"), group],
-            # The script must locate its checkout even from another cwd.
-            cwd=self.root.parent,
-            env=env,
-            text=True, capture_output=True, timeout=15, shell=False,
-        )
-
-    def test_runs_only_the_selected_group(self) -> None:
-        result = self.run_group("passing")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Ran 1 test", result.stderr)
-
-    def test_prepends_checkout_src_to_pythonpath(self) -> None:
-        src = self.root / "src"
-        external = self.root / "external"
-        for directory, value in ((src, "checkout"), (external, "external")):
-            directory.mkdir()
-            (directory / "runner_fixture.py").write_text(
-                f"VALUE = {value!r}\n", encoding="utf-8")
-        inherited = os.pathsep.join((str(external), str(self.root / "other")))
-        for existing in (None, "", inherited):
-            with self.subTest(pythonpath=existing):
-                env = dict(os.environ, RUNNER_SENTINEL="preserved")
-                env.pop("PYTHONPATH", None)
-                if existing is not None:
-                    env["PYTHONPATH"] = existing
-                expected = str(src.resolve())
-                if existing:
-                    expected += os.pathsep + existing
-                (self.root / "tests/test_passing.py").write_text(
-                    "import os\n"
-                    "import unittest\n"
-                    "import runner_fixture\n\n"
-                    "class Fixture(unittest.TestCase):\n"
-                    "    def test_source_and_environment(self):\n"
-                    "        self.assertEqual(runner_fixture.VALUE, "
-                    "'checkout')\n"
-                    "        self.assertEqual(os.environ['PYTHONPATH'], "
-                    f"{expected!r})\n"
-                    "        self.assertEqual(os.environ['RUNNER_SENTINEL'], "
-                    "'preserved')\n",
-                    encoding="utf-8",
-                )
-                result = self.run_group("passing", env=env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("Ran 1 test", result.stderr)
-
-    def test_propagates_test_failure(self) -> None:
-        result = self.run_group("failing")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("FAILED (failures=1)", result.stderr)
-
-    def test_rejects_an_unknown_group(self) -> None:
-        result = self.run_group("unknown")
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("invalid choice", result.stderr)
-        self.assertNotIn("Ran ", result.stderr)

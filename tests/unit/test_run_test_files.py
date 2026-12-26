@@ -116,7 +116,9 @@ def file_lines(output: str) -> list[str]:
     return sorted(normalized(line) for line in FILE_LINE.findall(output))
 
 
-class FileRunnerTests(unittest.TestCase):
+class RunnerFixture(unittest.TestCase):
+    """A checkout of fixture test files with a copy of the runner."""
+
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -185,6 +187,8 @@ class FileRunnerTests(unittest.TestCase):
             [lines[-4], normalized(lines[-3]), lines[-2], lines[-1]],
             ["-" * 70, ran, "", result], output)
 
+
+class FileRunnerTests(RunnerFixture):
     def test_all_files_pass_and_the_summary_adds_their_tests(self) -> None:
         self.write_module("tests/test_one.py", "pass")
         self.write_module("tests/test_two.py", "pass", "pass")
@@ -499,41 +503,67 @@ class FileRunnerTests(unittest.TestCase):
         loader.exec_module(module)
         return module
 
-    def test_starts_files_up_to_the_job_limit_and_never_more(self) -> None:
+    def started(
+        self, runner: ModuleType, *arguments: str,
+    ) -> tuple[list[str], int]:
+        """The files that a run starts, and the most it runs at once."""
         # In-process, a stand-in for Popen sees every start, which a test
         # file cannot: a process may start without having run any code yet.
+        live: list[object] = []
+        most: list[int] = []
+        paths: list[str] = []
+
+        class Process:
+            def __init__(self, arguments: list[str], **options) -> None:
+                options["stderr"].write(b"Ran 1 test in 0.001s\n\nOK\n")
+                paths.append(arguments[-1])
+                live.append(self)
+                most.append(len(live))
+                self.polls, self.returncode, self.pid = 3, None, 0
+
+            def poll(self) -> int | None:
+                self.polls -= 1
+                if self.polls == 0:
+                    self.returncode = 0
+                    live.remove(self)
+                return self.returncode
+
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+        with mock.patch.object(runner.subprocess, "Popen", Process), \
+                mock.patch.object(runner.time, "sleep"), \
+                mock.patch.object(sys, "argv", [RUNNER, *arguments]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.main(), 0, output.getvalue())
+        return paths, max(most)
+
+    def test_starts_files_up_to_the_job_limit_and_never_more(self) -> None:
         for index in range(5):
             (self.root / f"tests/test_{index}.py").touch()
         runner = self.load_runner()
-        for signum in (signal.SIGINT, signal.SIGTERM):
-            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
         for jobs in (1, 2, 3):
-            live: list[object] = []
-            most: list[int] = []
+            with self.subTest(jobs=jobs):
+                paths, most = self.started(runner, f"--jobs={jobs}")
+                self.assertEqual(len(paths), 5)
+                self.assertEqual(most, jobs)
 
-            class Process:
-                def __init__(self, arguments: list[str], **options) -> None:
-                    options["stderr"].write(b"Ran 1 test in 0.001s\n\nOK\n")
-                    live.append(self)
-                    most.append(len(live))
-                    self.polls, self.returncode, self.pid = 3, None, 0
-
-                def poll(self) -> int | None:
-                    self.polls -= 1
-                    if self.polls == 0:
-                        self.returncode = 0
-                        live.remove(self)
-                    return self.returncode
-
-            arguments = [RUNNER, f"--jobs={jobs}"]
-            with self.subTest(jobs=jobs), \
-                    mock.patch.object(runner.subprocess, "Popen", Process), \
-                    mock.patch.object(runner.time, "sleep"), \
-                    mock.patch.object(sys, "argv", arguments), \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(runner.main(), 0, output.getvalue())
-                self.assertEqual(len(most), 5)
-                self.assertEqual(max(most), jobs, most)
+    def test_the_parts_divide_the_test_files_of_the_repository(self) -> None:
+        every = sorted(
+            path.relative_to(PROJECT_ROOT).as_posix()
+            for path in (PROJECT_ROOT / "tests").rglob("test_*.py"))
+        self.assertGreater(len(every), 8)
+        runner = self.load_runner()
+        with mock.patch.object(
+                runner, "__file__", str(PROJECT_ROOT / RUNNER)):
+            for parts in range(1, 9):
+                with self.subTest(parts=parts):
+                    started = [
+                        path for part in range(1, parts + 1)
+                        for path in self.started(
+                            runner, "--part", f"{part}/{parts}")[0]]
+                    # Sorted lists are equal only when no file is missing
+                    # and none is in two parts.
+                    self.assertEqual(sorted(started), every)
 
     def test_stopping_tolerates_a_group_whose_leader_has_exited(self) -> None:
         # macOS answers EPERM to killpg when the group holds only its exited,
@@ -553,3 +583,240 @@ class FileRunnerTests(unittest.TestCase):
         if runner.poll() is None:
             runner.kill()
             runner.communicate()
+
+
+class SelectionTests(RunnerFixture):
+    """The options --part and --quick, and make check."""
+
+    def write_sized(self, relative: str, padding: int, body: str = "pass",
+                    ) -> None:
+        self.write_module(relative, body, top="#" * padding)
+
+    def git(self, *args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+             *args],
+            # The user's Git configuration may sign commits or run hooks.
+            cwd=self.root, env=self.git_environment(), check=True,
+            capture_output=True, shell=False)
+
+    def git_environment(self) -> dict[str, str]:
+        return dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                    GIT_CONFIG_NOSYSTEM="1")
+
+    def commit(self, message: str = "test: a commit") -> None:
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", message)
+
+    def start_branch(self) -> None:
+        """Commit the files and make that commit the branch's base."""
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def started_in_order(self, *arguments: str) -> list[str]:
+        # With one job, each file ends before the next one starts.
+        result = self.run_files("--jobs", "1", *arguments,
+                                env=self.git_environment())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return [line.partition(":")[0]
+                for line in FILE_LINE.findall(result.stdout)]
+
+    def test_files_start_in_order_of_size_largest_first(self) -> None:
+        # Neither the paths nor the file names are in the order of size. The
+        # two files of 200 have the same size, and their names are not in
+        # the order of their paths.
+        for relative, padding in (
+                ("tests/integration/test_a.py", 100),
+                ("tests/integration/test_z.py", 200),
+                ("tests/unit/test_b.py", 200),
+                ("tests/unit/test_c.py", 0),
+                ("tests/unit/test_d.py", 300)):
+            self.write_sized(relative, padding)
+        ordered = [
+            "tests/unit/test_d.py", "tests/integration/test_z.py",
+            "tests/unit/test_b.py", "tests/integration/test_a.py",
+            "tests/unit/test_c.py"]
+        self.start_branch()
+        # Every file differs from this base, so --quick selects them all.
+        self.git("rm", "-q", "-r", "--cached", "tests")
+        self.git("commit", "-q", "-m", "test: remove the files")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        for arguments, expected in (
+                ((), ordered), (("--quick",), ordered),
+                (("--part", "1/1"), ordered),
+                (("--part", "1/2"), ordered[0::2]),
+                (("--part", "2/2"), ordered[1::2]),
+                (("--part", "2/3"), ordered[1::3])):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.started_in_order(*arguments), expected)
+
+    def test_quick_selects_unit_files_and_changed_integration_files(
+        self,
+    ) -> None:
+        for name in ("unchanged", "main", "committed", "staged", "unstaged",
+                     "deleted", "removed"):
+            self.write_module(f"tests/integration/test_{name}.py", "pass")
+        self.write_module("tests/unit/test_unit.py", "pass")
+        self.start_branch()
+        # origin/main moves on and changes a file, which the branch does not.
+        self.git("switch", "-q", "-c", "ahead")
+        self.write_sized("tests/integration/test_main.py", 1)
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "main")
+        self.assertEqual(self.started_in_order("--quick"),
+                         ["tests/unit/test_unit.py"])
+
+        self.write_sized("tests/integration/test_committed.py", 1)
+        (self.root / "tests/integration/test_removed.py").unlink()
+        self.commit()
+        self.write_sized("tests/integration/test_staged.py", 1)
+        self.git("add", "--all")
+        self.write_sized("tests/integration/test_unstaged.py", 1)
+        self.write_module("tests/integration/test_untracked.py", "pass")
+        (self.root / "tests/integration/test_deleted.py").unlink()
+        # Neither file is a test file under tests/integration/.
+        self.write_module("tests/integration/support.py", "pass")
+        self.write_module("tests/other/test_elsewhere.py", "pass")
+
+        self.assertEqual(sorted(self.started_in_order("--quick")), [
+            "tests/integration/test_committed.py",
+            "tests/integration/test_staged.py",
+            "tests/integration/test_unstaged.py",
+            "tests/integration/test_untracked.py",
+            "tests/unit/test_unit.py"])
+
+    def test_quick_runs_nothing_without_a_base_to_compare_with(self) -> None:
+        self.write_module("tests/unit/test_unit.py", "pass")
+        self.start_branch()
+        self.git("switch", "-q", "--orphan", "unrelated")
+        self.git("commit", "-q", "--allow-empty", "-m", "test: unrelated")
+        self.git("switch", "-q", "main")
+        for label, update, message in (
+                ("unrelated", ("refs/remotes/origin/main", "unrelated"),
+                 "HEAD and origin/main have no merge base"),
+                # A local branch of that name is not the remote's branch.
+                ("missing", ("-d", "refs/remotes/origin/main"),
+                 "no origin/main to compare with")):
+            with self.subTest(base=label):
+                self.git("update-ref", *update)
+                if label == "missing":
+                    self.git("branch", "origin/main")
+                result = self.run_files("--quick", env=self.git_environment())
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr,
+                                 f"run-test-files --quick: {message}\n")
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.ran(), set())
+
+    def test_rejects_a_part_that_is_not_i_of_n(self) -> None:
+        self.write_module("tests/unit/test_unit.py", "pass")
+        for value in ("0/4", "5/4", "1/0", "0/0", "1", "a/4", "1/a", "1/",
+                      "-1/4", "1/4/4", " 1/4", ""):
+            with self.subTest(part=value):
+                result = self.run_files(f"--part={value}")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("argument --part", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.ran(), set())
+
+    def test_rejects_a_part_together_with_quick(self) -> None:
+        self.write_module("tests/unit/test_unit.py", "pass")
+        self.start_branch()
+        for arguments in (("--part", "1/1", "--quick"),
+                          ("--quick", "--part", "1/1")):
+            with self.subTest(arguments=arguments):
+                result = self.run_files(
+                    *arguments, env=self.git_environment())
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("not allowed with argument", result.stderr)
+                self.assertEqual(self.ran(), set())
+
+    def test_a_selection_without_a_file_fails(self) -> None:
+        self.write_module("tests/integration/test_one.py", "pass")
+        self.start_branch()
+        for arguments in (("--part", "2/2"), ("--quick",)):
+            with self.subTest(arguments=arguments):
+                result = self.run_files(
+                    *arguments, env=self.git_environment())
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr, "No test file is selected\n")
+                self.assertEqual(self.ran(), set())
+
+    def make_check(
+        self, *arguments: str, failing: str = "none", **extra: str,
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Run make check; return its result and the Python commands."""
+        shutil.copyfile(PROJECT_ROOT / "Makefile", self.root / "Makefile")
+        # The lint steps need the whole repository and pycodestyle, so a
+        # stand-in records them. It runs the test runner for real.
+        calls = self.base / "calls"
+        calls.write_text("", encoding="utf-8")
+        python = self.base / "bin/python"
+        python.parent.mkdir(exist_ok=True)
+        python.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >>\"$CHECK_CALLS\"\n"
+            "case \"$*\" in\n"
+            "  *\"$CHECK_FAILING\"*) exit 1;;\n"
+            "  scripts/run-test-files*) exec \"$CHECK_PYTHON\" \"$@\";;\n"
+            "esac\n", encoding="utf-8")
+        python.chmod(0o755)
+        # This test may itself run under make, whose options and variables
+        # would reach the make that it starts.
+        env = {name: value for name, value in self.environment(
+                   self.git_environment(), **extra).items()
+               if name not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL",
+                               "GNUMAKEFLAGS", "JOBS", "PYTHON"}}
+        result = subprocess.run(
+            ["make", "check", f"PYTHON={python}", *arguments],
+            cwd=self.root, text=True, capture_output=True, timeout=DEADLINE,
+            env={**env, "CHECK_CALLS": str(calls), "CHECK_FAILING": failing,
+                 "CHECK_PYTHON": sys.executable},
+            shell=False)
+        return result, calls.read_text(encoding="utf-8").splitlines()
+
+    def test_make_check_runs_lint_and_then_the_quick_run(self) -> None:
+        self.write_module("tests/unit/test_unit.py", "pass")
+        self.write_module("tests/integration/test_unchanged.py", "pass")
+        self.start_branch()
+        result, calls = self.make_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([call.split()[:2] for call in calls], [
+            ["-m", "pycodestyle"], ["scripts/check-commit-subjects"],
+            ["-m", "unittest"], ["scripts/run-test-files", "--quick"]])
+        self.assertEqual(file_lines(result.stdout), [
+            "tests/unit/test_unit.py: Ran 1 test in Xs, OK"])
+
+        for step in ("pycodestyle", "check-commit-subjects", "unittest"):
+            with self.subTest(failing=step):
+                self.reset_state()
+                result, calls = self.make_check(failing=step)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(step, calls[-1])
+                self.assertEqual(self.ran(), set())
+
+    def test_make_check_fails_when_a_selected_test_fails(self) -> None:
+        self.write_module("tests/unit/test_unit.py", "pass")
+        self.start_branch()
+        self.write_module("tests/integration/test_new.py", "self.fail()")
+        result, _ = self.make_check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assert_summary(
+            result.stdout, "Ran 2 tests in Xs",
+            "FAILED (1 of 2 files): tests/integration/test_new.py")
+
+    def test_make_check_passes_the_job_limit_on(self) -> None:
+        files = 5
+        for index in range(files):
+            self.write_module(
+                f"tests/unit/test_hold_{index}.py", f"hold(2, {files})")
+        self.start_branch()
+        result, calls = self.make_check("JOBS=2")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            calls[-1], "scripts/run-test-files --quick --jobs 2")
+        most = [int(path.read_text(encoding="utf-8"))
+                for path in (self.state / "most").iterdir()]
+        self.assertEqual((len(most), max(most)), (files, 2))
